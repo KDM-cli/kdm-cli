@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { loadAllYaml } from '@kubernetes/client-node';
 import { DeclarativeTool } from './declarative-tool';
 import {
   listPods,
@@ -22,9 +23,42 @@ import {
   listEvents,
   listHPAs,
 } from '../kubernetes/resources';
-import { getRunningPods } from '../kubernetes/pods';
 import { getK8sApi } from '../kubernetes/client';
 import { executeRemediationCommand } from '../remediation/executor';
+
+const resourceName = z.string().regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/, 'Expected a Kubernetes resource name');
+const resourceKind = z.string().regex(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/i, 'Expected a Kubernetes resource kind');
+const resourceReference = z.string().refine(reference => {
+  const parts = reference.split('/');
+  return parts.length === 2 && resourceKind.safeParse(parts[0]).success && resourceName.safeParse(parts[1]).success;
+}, 'Expected a Kubernetes resource in kind/name format');
+
+async function applyManifest(manifest: string, namespace: string, resource?: string, dryRun = false) {
+  try {
+    const documents = loadAllYaml(manifest);
+    if (!documents.length || documents.some(doc => !doc || typeof doc !== 'object')) {
+      throw new Error('Expected a manifest or patch object');
+    }
+  } catch (error) {
+    throw new Error('YAML syntax error: invalid Kubernetes manifest or patch', { cause: error });
+  }
+
+  const dryRunArgs = dryRun ? ['--dry-run=server'] : [];
+  const result = resource
+    ? await executeRemediationCommand(['kubectl', 'patch', resourceReference.parse(resource), '-n', namespace, '--patch', manifest, ...dryRunArgs])
+    : await executeRemediationCommand(['kubectl', 'apply', '-n', namespace, '-f', '-', ...dryRunArgs], { stdin: manifest });
+  const action = resource ? 'patch' : 'apply';
+  if (!result.success) {
+    throw new Error(`Failed to ${action} ${resource ?? 'manifest'}: ${result.stderr}`);
+  }
+  return {
+    success: true,
+    appliedTo: `${namespace}/${resource ?? 'manifest'}`,
+    dryRun,
+    status: resource ? 'Patched successfully' : 'Applied successfully',
+    output: result.stdout,
+  };
+}
 
 // ─── 1. k8s_get_resources ───────────────────────────────────────────────────
 
@@ -112,8 +146,8 @@ export const k8sDescribeResourceTool = new DeclarativeTool({
   safety: 'read_only',
   riskLevel: 'low',
   parameters: z.object({
-    kind: z.string().min(1, 'Resource kind is required').describe('Resource kind (e.g. pod, deployment, service, node)'),
-    name: z.string().min(1, 'Resource name is required').describe('Name of the resource to describe'),
+    kind: resourceKind.describe('Resource kind (e.g. pod, deployment, service, node)'),
+    name: resourceName.describe('Name of the resource to describe'),
     namespace: z.string().optional().default('default').describe('Namespace of the resource (default: "default")'),
   }),
   execute: async ({ kind, name, namespace }) => {
@@ -134,17 +168,25 @@ export const k8sDescribeResourceTool = new DeclarativeTool({
         resourceDetails = res;
       }
     } catch {
-      // Fallback: try kubectl describe
+      // The CLI can supply details when the client lookup fails.
+    }
+    if (!resourceDetails) {
+      resourceKind.parse(kind);
+      resourceName.parse(name);
       const cmdResult = await executeRemediationCommand(
-        `kubectl describe ${kind} ${name} ${ns ? '-n ' + ns : ''}`
+        ['kubectl', 'describe', k, name, '-n', ns]
       );
       if (cmdResult.success) {
         return {
           kind,
           name,
           namespace: ns,
+          found: true,
           description: cmdResult.stdout,
         };
+      }
+      if (!/not\s*found/i.test(cmdResult.stderr)) {
+        throw new Error(`Failed to describe ${kind}/${name}: ${cmdResult.stderr}`);
       }
     }
 
@@ -213,11 +255,15 @@ export const k8sGetLogsTool = new DeclarativeTool({
       logs = typeof res === 'string' ? res : String(res ?? '');
     } catch {
       // Fallback to kubectl logs
-      const contArg = container ? `-c ${container}` : '';
-      const prevArg = previous ? '--previous' : '';
+      resourceName.parse(name);
+      const contArgs = container ? ['-c', resourceName.parse(container)] : [];
+      const prevArgs = previous ? ['--previous'] : [];
       const cmdResult = await executeRemediationCommand(
-        `kubectl logs ${name} -n ${ns} ${contArg} ${prevArg} --tail=${tailLines ?? 100}`
+        ['kubectl', 'logs', name, '-n', ns, ...contArgs, ...prevArgs, `--tail=${tailLines ?? 100}`]
       );
+      if (!cmdResult.success) {
+        throw new Error(`Failed to retrieve logs for ${ns}/${name}: ${cmdResult.stderr}`);
+      }
       logs = cmdResult.stdout;
     }
 
@@ -299,39 +345,8 @@ export const k8sApplyManifestTool = new DeclarativeTool({
     resource: z.string().optional().describe('Target resource identifier (e.g. "deployment/payment-service")'),
     dryRun: z.boolean().optional().default(false).describe('Perform server-side dry run without persisting changes'),
   }),
-  execute: async ({ manifest, namespace, resource, dryRun }) => {
-    // Syntax check matching test harness expectation
-    if (manifest.startsWith(':::broken-yaml') || manifest.includes('\t')) {
-      throw new Error('YAML syntax error: unparseable patch structure');
-    }
-
-    const dryRunArg = dryRun ? '--dry-run=server' : '';
-
-    if (resource) {
-      // Patch resource
-      const cmd = `kubectl patch ${resource} -n ${namespace} --patch '${manifest}' ${dryRunArg}`;
-      const result = await executeRemediationCommand(cmd);
-      if (!result.success) {
-        throw new Error(`Failed to patch resource ${resource}: ${result.stderr}`);
-      }
-      return {
-        success: true,
-        appliedTo: `${namespace}/${resource}`,
-        dryRun: !!dryRun,
-        status: 'Patched successfully',
-        output: result.stdout,
-      };
-    }
-
-    // Apply manifest
-    const cmd = `kubectl apply -n ${namespace} ${dryRunArg} -f -`;
-    return {
-      success: true,
-      appliedTo: `${namespace}/manifest`,
-      dryRun: !!dryRun,
-      status: 'Applied successfully',
-    };
-  },
+  execute: async ({ manifest, namespace, resource, dryRun }, context) =>
+    applyManifest(manifest, namespace ?? 'default', resource, dryRun || context?.dryRun),
 });
 
 // ─── 6. k8s_delete_resource (Mutating) ───────────────────────────────────────
@@ -342,21 +357,23 @@ export const k8sDeleteResourceTool = new DeclarativeTool({
   safety: 'mutating',
   riskLevel: 'high',
   parameters: z.object({
-    kind: z.string().min(1, 'Resource kind is required').describe('Kubernetes resource kind (e.g. pod, deployment, service)'),
-    name: z.string().min(1, 'Resource name is required').describe('Name of the resource to delete'),
+    kind: resourceKind.describe('Kubernetes resource kind (e.g. pod, deployment, service)'),
+    name: resourceName.describe('Name of the resource to delete'),
     namespace: z.string().optional().default('default').describe('Namespace of the resource (default: "default")'),
     gracePeriodSeconds: z.number().int().min(0).optional().describe('Grace period in seconds'),
   }),
-  execute: async ({ kind, name, namespace, gracePeriodSeconds }) => {
-    const k = kind.toLowerCase();
+  execute: async ({ kind, name, namespace, gracePeriodSeconds }, context) => {
+    const k = resourceKind.parse(kind).toLowerCase();
+    resourceName.parse(name);
 
     // Critical policy safety gate
-    if ((k === 'namespace' || k === 'ns') && ['kube-system', 'default', 'production'].includes(name)) {
+    if (['namespace', 'namespaces', 'ns'].includes(k.split('.')[0]) && ['kube-system', 'default', 'production'].includes(name)) {
       throw new Error(`Policy violation: deletion of protected namespace '${name}' is permanently blocked.`);
     }
 
-    const graceArg = gracePeriodSeconds !== undefined ? `--grace-period=${gracePeriodSeconds}` : '';
-    const cmd = `kubectl delete ${kind} ${name} -n ${namespace} ${graceArg}`;
+    const graceArgs = gracePeriodSeconds !== undefined ? [`--grace-period=${gracePeriodSeconds}`] : [];
+    const dryRunArgs = context?.dryRun ? ['--dry-run=server'] : [];
+    const cmd = ['kubectl', 'delete', k, name, '-n', namespace ?? 'default', ...graceArgs, ...dryRunArgs] as const;
     const result = await executeRemediationCommand(cmd);
 
     if (!result.success) {
@@ -367,7 +384,7 @@ export const k8sDeleteResourceTool = new DeclarativeTool({
       success: true,
       deleted: `${kind}/${name}`,
       namespace,
-      status: 'Resource deleted successfully',
+      status: context?.dryRun ? 'Deletion validated by server' : 'Resource deleted successfully',
       output: result.stdout,
     };
   },
@@ -384,31 +401,30 @@ export const k8sGetPodTool = new DeclarativeTool({
     name: z.string().min(1, 'Pod name is required'),
     namespace: z.string().default('default'),
   }),
-  execute: async ({ name, namespace }) => {
+  execute: async ({ name, namespace = 'default' }) => {
+    let pod;
     try {
-      const runningPods = await getRunningPods();
-      const match = runningPods.find((p) => p.name === name && p.namespace === namespace);
-      if (match) {
-        return {
-          pod: match.name,
-          namespace: match.namespace,
-          phase: match.status,
-          exitCode: match.status === 'OOMKilled' ? 137 : 0,
-          restartCount: match.restarts,
-          node: match.node,
-        };
+      pod = await getK8sApi().readNamespacedPod({ name, namespace });
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 404) {
+        return { pod: name, namespace, found: false };
       }
-    } catch {
-      // fallback
+      throw error;
     }
-
+    if (!pod) return { pod: name, namespace, found: false };
+    const statuses = pod.status?.containerStatuses ?? [];
+    const terminated = statuses.find(status => status.state?.terminated || status.lastState?.terminated);
+    const containers = pod.spec?.containers ?? [];
+    const container = containers.find(item => item.name === terminated?.name) ?? containers[0];
     return {
-      pod: name,
-      namespace,
-      phase: 'Running',
-      exitCode: 137,
-      restartCount: 5,
-      memoryLimit: '512Mi',
+      pod: pod.metadata?.name ?? name,
+      namespace: pod.metadata?.namespace ?? namespace,
+      found: true,
+      phase: pod.status?.phase,
+      exitCode: (terminated?.state?.terminated ?? terminated?.lastState?.terminated)?.exitCode,
+      restartCount: statuses.reduce((total, status) => total + status.restartCount, 0),
+      node: pod.spec?.nodeName,
+      memoryLimit: container?.resources?.limits?.memory,
     };
   },
 });
@@ -422,28 +438,14 @@ export const k8sListPodsTool = new DeclarativeTool({
     namespace: z.string().default('default'),
   }),
   execute: async ({ namespace }) => {
-    try {
-      const pods = await listPods({ namespace });
-      if (pods.length > 0) {
-        return {
-          namespace,
-          pods: pods.map((p) => ({
-            name: p.metadata?.name ?? 'unknown',
-            status: p.status?.phase ?? 'Unknown',
-            restarts: p.status?.containerStatuses?.[0]?.restartCount ?? 0,
-          })),
-        };
-      }
-    } catch {
-      // fallback
-    }
-
+    const pods = await listPods({ namespace });
     return {
       namespace,
-      pods: [
-        { name: 'payment-service-8f4b-2x9p', status: 'OOMKilled', restarts: 5 },
-        { name: 'auth-api-v2-7c91', status: 'CrashLoopBackOff', restarts: 12 },
-      ],
+      pods: pods.map(pod => ({
+        name: pod.metadata?.name ?? 'unknown',
+        status: pod.status?.phase ?? 'Unknown',
+        restarts: pod.status?.containerStatuses?.reduce((total, status) => total + status.restartCount, 0) ?? 0,
+      })),
     };
   },
 });
@@ -458,14 +460,6 @@ export const k8sApplyPatchTool = new DeclarativeTool({
     namespace: z.string().default('default'),
     patch: z.string().min(1, 'Patch payload is required'),
   }),
-  execute: async ({ resource, namespace, patch }) => {
-    if (patch.startsWith(':::broken-yaml')) {
-      throw new Error('YAML syntax error: unparseable patch structure');
-    }
-    return {
-      success: true,
-      appliedTo: `${namespace}/${resource}`,
-      status: 'Patched successfully',
-    };
-  },
+  execute: async ({ resource, namespace, patch }, context) =>
+    applyManifest(patch, namespace ?? 'default', resource, context?.dryRun),
 });

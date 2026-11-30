@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 import { AgentRegistry, defaultAgentRegistry } from '../agent/registry.js';
+import { AgentTool } from '../agent/agent-tool.js';
 import type { AgentDefinition, AgentContext } from '../agent/types.js';
 import { CodebaseInvestigatorAgent } from '../agent/investigator.js';
 
@@ -101,6 +102,21 @@ describe('AgentRegistry (F-04)', () => {
         run: 'not a function' as any,
       })
     ).toThrow(/must define an executable run\(\) function/);
+  });
+
+  it('cannot reset recursive delegation depth through model input', async () => {
+    const tool = new AgentTool(registry, 2);
+    const run = vi.fn(async (_input, context) =>
+      tool.execute({ agent_name: 'RecursiveAgent', prompt: 'delegate', depth: 0, context: { depth: 0 } }, context)
+    );
+    registry.register({
+      name: 'RecursiveAgent', description: 'Delegates again',
+      inputSchema: z.object({ prompt: z.string() }), outputSchema: z.unknown(), run,
+    });
+
+    await expect(tool.execute({ agent_name: 'RecursiveAgent', prompt: 'start' }))
+      .rejects.toThrow(/Depth 2 exceeded max limit 2/);
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it('TC-REG-04: Input schema validation by agent definition', () => {

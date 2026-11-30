@@ -36,6 +36,7 @@ export interface ExecutionOptions {
   rollbackCommand?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  stdin?: string;
   execFileFn?: (
     file: string,
     args: string[],
@@ -252,11 +253,14 @@ function recordAuditEntry(
  * @returns Promise resolving to ExecutionResult with stdout, stderr, exit code, and duration.
  */
 export async function executeRemediationCommand(
-  commandStr: string,
+  command: string | readonly [string, ...string[]],
   options: ExecutionOptions = {}
 ): Promise<ExecutionResult> {
   const startTime = Date.now();
-  const { file, args } = splitCommand(commandStr);
+  const commandStr = typeof command === 'string' ? command : command.join(' ');
+  const { file, args } = typeof command === 'string'
+    ? splitCommand(command)
+    : { file: command[0], args: command.slice(1) };
   const rollback = options.rollbackCommand;
 
   if (!file) {
@@ -279,14 +283,21 @@ export async function executeRemediationCommand(
   }
 
   const timeout = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const execFn = options.execFileFn ?? execFileAsync;
-
   try {
-    const { stdout, stderr } = await execFn(file, args, {
+    const processOptions = {
       timeout,
       cwd: options.cwd,
       env: options.env,
+    };
+    const run = options.execFileFn ?? (() => {
+      const execution = execFileAsync(file, args, processOptions);
+      if (options.stdin !== undefined) {
+        execution.child.stdin?.on('error', () => {});
+        execution.child.stdin?.end(options.stdin);
+      }
+      return execution;
     });
+    const { stdout, stderr } = await run(file, args, processOptions);
     const result = createResult({
       success: true,
       exitCode: 0,

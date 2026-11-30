@@ -30,14 +30,13 @@ import {
   defaultToolRegistry,
 } from '../tools/tool-registry';
 import * as k8sResources from '../kubernetes/resources';
-import * as k8sPods from '../kubernetes/pods';
 import * as k8sClient from '../kubernetes/client';
 import * as dockerClient from '../docker/client';
 import * as remediationExecutor from '../remediation/executor';
 
 describe('Feature F-03: Declarative Cluster Tools', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.restoreAllMocks();
   });
 
   // ─── 1. BaseDeclarativeTool & Schema Validation ──────────────────────────
@@ -388,6 +387,64 @@ describe('Feature F-03: Declarative Cluster Tools', () => {
     expect(result.deleted).toBe('pod/stuck-pod');
   });
 
+  it.each(['namespace', 'namespaces', 'ns'])('blocks protected namespace deletion via %s', async kind => {
+    const execute = vi.spyOn(remediationExecutor, 'executeRemediationCommand');
+    await expect(k8sDeleteResourceTool.execute({ kind, name: 'production' })).rejects.toThrow(/protected namespace/);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('rejects a resource name that is not a single identifier', async () => {
+    const execute = vi.spyOn(remediationExecutor, 'executeRemediationCommand');
+    await expect(k8sDeleteResourceTool.execute({ kind: 'namespace', name: '-invalid' })).rejects.toThrow(/resource name/);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('submits an approved manifest via stdin and surfaces failed applies', async () => {
+    const execute = vi.spyOn(remediationExecutor, 'executeRemediationCommand').mockResolvedValue({
+      success: false, exitCode: 1, stdout: '', stderr: 'Forbidden', durationMs: 1,
+    });
+    const tools = new ToolRegistry();
+    tools.register(k8sApplyManifestTool);
+    const manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: test\ndata:\n  key: \"it's quoted\"";
+    const args = { manifest, namespace: 'test', dryRun: true };
+
+    await expect(tools.invoke('k8s_apply_manifest', args)).rejects.toThrow(/explicit approval/);
+    expect(execute).not.toHaveBeenCalled();
+
+    const approveMutation = vi.fn().mockResolvedValue(true);
+    await expect(tools.invoke('k8s_apply_manifest', args, { approveMutation })).rejects.toThrow(/Forbidden/);
+    expect(approveMutation).toHaveBeenCalledWith('k8s_apply_manifest', args);
+    expect(execute).toHaveBeenCalledWith(
+      ['kubectl', 'apply', '-n', 'test', '-f', '-', '--dry-run=server'], { stdin: manifest }
+    );
+  });
+
+  it('uses describe fallback for kinds without a direct SDK lookup', async () => {
+    vi.spyOn(remediationExecutor, 'executeRemediationCommand').mockResolvedValueOnce({
+      success: true, exitCode: 0, stdout: 'Name: cart', stderr: '', durationMs: 1,
+    });
+    const result = await k8sDescribeResourceTool.execute({ kind: 'deployment', name: 'cart', namespace: 'test' });
+    expect(result).toMatchObject({ found: true, description: 'Name: cart' });
+  });
+
+  it('keeps successful empty pod lists empty and surfaces list failures', async () => {
+    const listPods = vi.spyOn(k8sResources, 'listPods')
+      .mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('Kubernetes unavailable'));
+    await expect(k8sListPodsTool.execute({ namespace: 'test' })).resolves.toEqual({ namespace: 'test', pods: [] });
+    await expect(k8sListPodsTool.execute({ namespace: 'test' })).rejects.toThrow('Kubernetes unavailable');
+    expect(listPods).toHaveBeenCalledWith({ namespace: 'test' });
+  });
+
+  it('surfaces Docker inspection and log retrieval failures', async () => {
+    const failure = new Error('Docker unavailable');
+    vi.spyOn(dockerClient, 'getDockerClient').mockImplementation(() => { throw failure; });
+    vi.spyOn(remediationExecutor, 'executeRemediationCommand').mockResolvedValueOnce({
+      success: false, exitCode: 1, stdout: '', stderr: 'Permission denied', durationMs: 1,
+    });
+    await expect(dockerInspectContainerTool.execute({ containerId: 'redis' })).rejects.toThrow(failure);
+    await expect(dockerGetLogsTool.execute({ containerId: 'redis' })).rejects.toThrow('Permission denied');
+  });
+
   // ─── 5. Docker Tools ─────────────────────────────────────────────────────
 
   it('TC-TOOL-15: docker_list_containers lists containers with state filtering', async () => {
@@ -597,14 +654,19 @@ describe('Feature F-03: Declarative Cluster Tools', () => {
     const registry = new DeclarativeToolRegistry();
     registry.register(tool);
 
-    vi.spyOn(k8sPods, 'getRunningPods').mockResolvedValue([
-      { name: 'test-pod', namespace: 'default', status: 'Running', restarts: 0, node: 'node-1' },
-    ]);
+    vi.spyOn(k8sClient, 'getK8sApi').mockReturnValue({
+      readNamespacedPod: vi.fn().mockResolvedValue({
+        metadata: { name: 'test-pod', namespace: 'default' },
+        status: { phase: 'Running', containerStatuses: [{ name: 'app', restartCount: 3, lastState: { terminated: { exitCode: 42 } } }] },
+        spec: { containers: [{ name: 'app', resources: { limits: { memory: '256Mi' } } }] },
+      }),
+    } as ReturnType<typeof k8sClient.getK8sApi>);
 
     const res1 = await registry.invoke('k8s_get_pod', { name: 'test-pod' });
     const res2 = await registry.execute('k8s_get_pod', { name: 'test-pod' });
     expect(res1.pod).toBe('test-pod');
     expect(res2.pod).toBe('test-pod');
+    expect(res2).toMatchObject({ found: true, exitCode: 42, restartCount: 3, memoryLimit: '256Mi' });
 
     // Default tool registry has pre-populated standard tools
     expect(defaultToolRegistry.has('k8s_get_resources')).toBe(true);

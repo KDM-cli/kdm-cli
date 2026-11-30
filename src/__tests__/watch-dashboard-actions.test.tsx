@@ -8,13 +8,21 @@ const k8sApiMock = vi.hoisted(() => ({
   deleteNamespacedPod: vi.fn(async () => undefined),
   readNamespacedPodLog: vi.fn(async () => 'sample log'),
 }));
+const inspectDocker = vi.hoisted(() => vi.fn(async () => ({
+  Name: '/redis', State: { Status: 'exited', ExitCode: 42 },
+})));
+const getCompletion = vi.hoisted(() => vi.fn(async () => 'Container exited with code 42'));
+vi.mock('../ai/factory', () => ({ createAIClient: vi.fn(async () => ({ getCompletion })) }));
+vi.mock('../docker/client', () => ({
+  getDockerClient: () => ({ getContainer: () => ({ inspect: inspectDocker }) }),
+}));
 
 vi.mock('../kubernetes/pods', () => ({
   getRunningPods: vi.fn(async () => [{ name: 'api-pod', namespace: 'default', status: 'Running', restarts: 0, node: 'node-1' }]),
   getK8sClusterStats: vi.fn(async () => null),
 }));
 vi.mock('../docker/containers', () => ({
-  getRunningContainers: vi.fn(async () => []),
+  getRunningContainers: vi.fn(async () => [{ id: 'abcdef', name: 'redis', image: 'redis', state: 'exited', status: 'Exited (42)' }]),
   getDockerSystemStats: vi.fn(async () => null),
   formatDockerBytes: vi.fn(() => '0 B'),
 }));
@@ -85,5 +93,31 @@ describe('WatchDashboard actions', () => {
     await wait();
     expect(stdout.output).toContain('KDM Split-Pane Monitoring Dashboard');
 
+  });
+
+  it('keeps Docker troubleshooting in Copilot and inspects the selected container', async () => {
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    app = render(<WatchDashboard />, { stdin: stdin as any, stdout: stdout as any, debug: true });
+    await wait();
+    stdin.send('\t');
+    await wait();
+    stdin.send('t');
+    await wait();
+    stdout.output = '';
+    stdin.send('b');
+    await wait();
+    expect(stdout.output).toContain('KDM Copilot Shell');
+    expect(stdout.output).not.toContain('KDM Split-Pane Monitoring Dashboard');
+    // Clear the composer before invoking a diagnostic.
+    stdin.send('\x7f');
+    await wait();
+    stdin.send('/analyze ');
+    await wait();
+    stdin.send('\r');
+    await wait();
+    expect(inspectDocker).toHaveBeenCalledOnce();
+    expect(getCompletion).toHaveBeenCalledWith(expect.stringContaining('"exitCode":42'));
+    expect(stdout.output).toContain('Container exited with code 42');
   });
 });

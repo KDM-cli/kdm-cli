@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, type GoogleGenAIOptions } from '@google/genai';
 import { AIProviderConfig } from '../config/schema';
 import {
   AIClient,
@@ -58,9 +58,10 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
     this.customHeaders = config.customHeaders;
 
     if (!this.client) {
-      const options: any = { apiKey: this.apiKey };
-      if (this.baseUrl) options.baseUrl = this.baseUrl;
-      if (this.customHeaders) options.httpOptions = { headers: this.customHeaders };
+      const options: GoogleGenAIOptions = { apiKey: this.apiKey };
+      if (this.baseUrl || this.customHeaders) {
+        options.httpOptions = { baseUrl: this.baseUrl, headers: this.customHeaders };
+      }
       this.client = new GoogleGenAI(options);
     }
   }

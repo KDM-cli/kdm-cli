@@ -334,7 +334,7 @@ describe('Feature F-02: Google Gemini Modern SDK Provider', () => {
     expect(session.getHistory()[3].role).toBe('model');
   });
 
-  it('TC-AI-09: GeminiSession automated tool loop with toolHandler', async () => {
+  it.each(['sendMessage', 'sendMessageStream'] as const)('preserves signed tool calls in %s', async method => {
     let callStep = 0;
     const mockClient = {
       models: {
@@ -348,6 +348,7 @@ describe('Feature F-02: Google Gemini Modern SDK Provider', () => {
                     content: {
                       parts: [
                         {
+                          thoughtSignature: 'c2lnbmVk',
                           functionCall: {
                             name: 'k8s_get_resources',
                             args: { kind: 'pod', namespace: 'default' },
@@ -386,15 +387,25 @@ describe('Feature F-02: Google Gemini Modern SDK Provider', () => {
       toolHandler,
     });
 
-    const response = await session.sendMessage('Show pods');
+    if (method === 'sendMessage') {
+      const response = await session.sendMessage('Show pods');
+      expect(response.text).toBe('Found 2 pods in default namespace: payment-api and web.');
+    } else {
+      const text: string[] = [];
+      for await (const chunk of session.sendMessageStream('Show pods')) {
+        if (chunk.text) text.push(chunk.text);
+      }
+      expect(text.join('')).toBe('Found 2 pods in default namespace: payment-api and web.');
+    }
     expect(toolHandler).toHaveBeenCalledWith('k8s_get_resources', {
       kind: 'pod',
       namespace: 'default',
     });
-    expect(response.text).toBe('Found 2 pods in default namespace: payment-api and web.');
     const history = session.getHistory();
     // user -> model (functionCall) -> user (functionResponse) -> model (text)
     expect(history).toHaveLength(4);
+    expect(mockClient.models.generateContentStream.mock.calls[1][0].contents[1].parts[0])
+      .toMatchObject({ thoughtSignature: 'c2lnbmVk', functionCall: { id: 'call-abc' } });
     expect(history[2].role).toBe('user');
     expect(history[2].parts[0].functionResponse?.name).toBe('k8s_get_resources');
   });

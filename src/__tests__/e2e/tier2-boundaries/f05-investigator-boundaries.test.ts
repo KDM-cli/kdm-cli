@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { CodebaseInvestigatorAgent } from '../harness';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CodebaseInvestigatorAgent } from '../../../agent/investigator';
 
 describe('Tier 2: F-05 Codebase Investigator Boundaries & Corner Cases', () => {
   it('TC-E2E-T2-F05-01: Empty workspace directory (zero manifests) returns clean finding', async () => {
@@ -21,14 +24,17 @@ describe('Tier 2: F-05 Codebase Investigator Boundaries & Corner Cases', () => {
   });
 
   it('TC-E2E-T2-F05-03: Circular filesystem symlink loop detection and avoidance', async () => {
-    const mockFiles = {
-      '/workspace/charts/Chart.yaml': 'name: frontend\nversion: 1.0.0\n',
-      '/workspace/charts/sub/link-to-charts': ':::symlink-cycle:/workspace/charts',
-    };
-
-    const report = await CodebaseInvestigatorAgent.run({ workspaceFiles: mockFiles });
-    expect(report.discoveredManifests).toContain('/workspace/charts/Chart.yaml');
-    expect(report.findings.some((f) => f.issue.includes('Circular filesystem symlink loop'))).toBe(true);
+    const root = await mkdtemp(join(tmpdir(), 'kdm-investigator-'));
+    try {
+      await writeFile(join(root, 'Chart.yaml'), 'name: frontend\nversion: 1.0.0\n');
+      await symlink(root, join(root, 'loop'), 'dir');
+      await symlink(join(root, 'Chart.yaml'), join(root, 'linked.yaml'));
+      const report = await CodebaseInvestigatorAgent.run({ workspaceRoot: root });
+      expect(report.discoveredManifests).toEqual(['Chart.yaml']);
+      expect(report.ExplorationTrace).toContain('Skipping symbolic link: loop');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('TC-E2E-T2-F05-04: Giant binary files in repository root skipped safely', async () => {
@@ -46,14 +52,4 @@ describe('Tier 2: F-05 Codebase Investigator Boundaries & Corner Cases', () => {
     expect(report.discoveredManifests).not.toContain('archive.tar.gz');
   });
 
-  it('TC-E2E-T2-F05-05: Permission denied (EACCES, mode 000) manifest handling', async () => {
-    const mockFiles = {
-      'secret.yaml': ':::EACCES: permission denied, open secret.yaml',
-    };
-
-    const report = await CodebaseInvestigatorAgent.run({ workspaceFiles: mockFiles });
-    const eaccesFinding = report.findings.find((f) => f.issue.includes('EACCES'));
-    expect(eaccesFinding).toBeDefined();
-    expect(eaccesFinding?.issue).toContain('permission denied');
-  });
 });

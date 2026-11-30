@@ -59,6 +59,20 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
     unmount();
   });
 
+  it('renders updates from an empty diff to a change and back', async () => {
+    const { instance, wait, getLastFrame, unmount } = renderTUI(<DiffRenderer diff="" showLineNumbers />);
+    try {
+      instance.rerender(<DiffRenderer diff={'@@ -1 +1 @@\n-old\n+new'} showLineNumbers />);
+      await wait();
+      expect(getLastFrame()).toContain('+new');
+      instance.rerender(<DiffRenderer diff="" showLineNumbers />);
+      await wait();
+      expect(getLastFrame()).toContain('No configuration differences detected.');
+    } finally {
+      unmount();
+    }
+  });
+
   it('TC-DIFF-04: Line numbers gutter and parseDiffWithLineNumbers helper', () => {
     const sampleDiff =
       '@@ -5,2 +5,2 @@\n-old line\n+new line\n context line\n';

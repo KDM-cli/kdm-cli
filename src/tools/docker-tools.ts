@@ -11,6 +11,8 @@ import { getDockerClient } from '../docker/client';
 import { getRunningContainers } from '../docker/containers';
 import { executeRemediationCommand } from '../remediation/executor';
 
+const containerReference = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/i, 'Expected a Docker container ID or name');
+
 // ─── 1. docker_list_containers ──────────────────────────────────────────────
 
 export const dockerListContainersTool = new DeclarativeTool({
@@ -70,35 +72,24 @@ export const dockerInspectContainerTool = new DeclarativeTool({
     containerId: z.string().min(1, 'containerId is required').describe('Docker container ID or container name'),
   }),
   execute: async ({ containerId }) => {
-    try {
-      const docker = getDockerClient();
-      const container = docker.getContainer(containerId);
-      const info = await container.inspect();
+    const docker = getDockerClient();
+    const container = docker.getContainer(containerId);
+    const info = await container.inspect();
 
-      return {
-        containerId: info.Id ? info.Id.substring(0, 12) : containerId,
-        name: info.Name?.replace('/', '') || containerId,
-        image: info.Config?.Image,
-        state: info.State?.Status || 'running',
-        status: info.State?.Status ? `${info.State.Status}` : 'Up',
-        exitCode: info.State?.ExitCode ?? 0,
-        oomKilled: info.State?.OOMKilled ?? false,
-        restarting: info.State?.Restarting ?? false,
-        startedAt: info.State?.StartedAt,
-        finishedAt: info.State?.FinishedAt,
-        env: info.Config?.Env,
-        mounts: info.Mounts,
-      };
-    } catch {
-      // Fallback matching test scenario expectations
-      return {
-        containerId,
-        state: 'restarting',
-        exitCode: 1,
-        oomKilled: false,
-        status: 'Restarting (1) 3 seconds ago',
-      };
-    }
+    return {
+      containerId: info.Id ? info.Id.substring(0, 12) : containerId,
+      name: info.Name?.replace('/', '') || containerId,
+      image: info.Config?.Image,
+      state: info.State?.Status,
+      status: info.State?.Status,
+      exitCode: info.State?.ExitCode,
+      oomKilled: info.State?.OOMKilled,
+      restarting: info.State?.Restarting,
+      startedAt: info.State?.StartedAt,
+      finishedAt: info.State?.FinishedAt,
+      env: info.Config?.Env,
+      mounts: info.Mounts,
+    };
   },
 });
 
@@ -130,9 +121,12 @@ export const dockerGetLogsTool = new DeclarativeTool({
     } catch {
       // Fallback to docker logs CLI
       const cmdResult = await executeRemediationCommand(
-        `docker logs --tail ${tail ?? 100} ${containerId}`
+        ['docker', 'logs', '--tail', String(tail ?? 100), ...(timestamps ? ['--timestamps'] : []), containerReference.parse(containerId)]
       );
-      output = cmdResult.stdout;
+      if (!cmdResult.success) {
+        throw new Error(`Failed to retrieve logs for ${containerId}: ${cmdResult.stderr}`);
+      }
+      output = [stdout !== false ? cmdResult.stdout : '', stderr !== false ? cmdResult.stderr : ''].filter(Boolean).join('\n');
     }
 
     const lines = output.split('\n').filter((l) => l.trim().length > 0);
@@ -157,14 +151,15 @@ export const dockerRestartContainerTool = new DeclarativeTool({
     containerId: z.string().min(1, 'containerId is required').describe('Docker container ID or name to restart'),
     timeoutSeconds: z.number().int().min(0).optional().default(10).describe('Seconds to wait before killing the container'),
   }),
-  execute: async ({ containerId, timeoutSeconds }) => {
+  execute: async ({ containerId, timeoutSeconds }, context) => {
+    if (context?.dryRun) throw new Error('Docker restart does not support dry run.');
     try {
       const docker = getDockerClient();
       const container = docker.getContainer(containerId);
       await container.restart({ t: timeoutSeconds ?? 10 });
     } catch {
       // Fallback to docker restart CLI
-      const cmd = `docker restart -t ${timeoutSeconds ?? 10} ${containerId}`;
+      const cmd = ['docker', 'restart', '-t', String(timeoutSeconds ?? 10), containerReference.parse(containerId)] as const;
       const result = await executeRemediationCommand(cmd);
       if (!result.success) {
         throw new Error(`Failed to restart container ${containerId}: ${result.stderr}`);

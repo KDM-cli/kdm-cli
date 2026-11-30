@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -47,7 +47,11 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
     expect(report.driftDetected).toBe(true);
   });
 
-  it('TC-INV-03: Secret key reference discrepancy detection', async () => {
+  it.each([
+    { keys: ['DATABASE_URL'], missing: true },
+    { keys: ['db-url'], missing: false },
+    { keys: undefined, missing: false },
+  ])('checks references only against observed Secret keys ($keys)', async ({ keys, missing }) => {
     const mockFiles: Record<string, string> = {
       'k8s/auth-deployment.yaml':
         'apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: auth\n        env:\n        - name: DATABASE_URL\n          valueFrom:\n            secretKeyRef:\n              name: auth-secrets\n              key: db-url\n',
@@ -55,18 +59,20 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
 
     const report = await CodebaseInvestigatorAgent.run({
       workspaceFiles: mockFiles,
-      liveClusterState: { podName: 'auth-api-v2-7c91' },
+      liveClusterState: { secretKeys: keys && { 'auth-secrets': keys } },
     });
 
-    expect(report.driftDetected).toBe(true);
-    expect(report.findings[0].issue).toContain('db-url');
-    expect(report.findings[0].recommendation).toContain('DATABASE_URL');
+    expect(report.driftDetected).toBe(missing);
+    if (missing) {
+      expect(report.findings[0].issue).toContain('db-url');
+      expect(report.findings[0].patch).toBeUndefined();
+    }
   });
 
   it('TC-INV-04: Remediation unified diff patch generation', async () => {
     const mockFiles: Record<string, string> = {
       'deploy/payment-service.yaml':
-        'apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: payment\n        resources:\n          limits:\n            memory: 512Mi\n        env:\n        - name: JAVA_OPTS\n          value: "-Xmx768m"\n',
+        'apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      containers:\n      - name: payment\n        resources:\n          requests:\n            memory: 256Mi\n          limits:\n            memory: 512Mi\n        env:\n        - name: JAVA_OPTS\n          value: "-Xmx768m"\n',
     };
 
     const report = await CodebaseInvestigatorAgent.run({
@@ -77,7 +83,9 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
     expect(report.findings[0].patch).toBeDefined();
     expect(report.findings[0].patch).toContain('--- deploy/payment-service.yaml');
     expect(report.findings[0].patch).toContain('+++ deploy/payment-service.yaml.patched');
-    expect(report.findings[0].patch).toContain('1024Mi');
+    expect(report.findings[0].patch).toContain('-            memory: 512Mi');
+    expect(report.findings[0].patch).toContain('+            memory: 1024Mi');
+    expect(report.findings[0].patch).not.toContain('-            memory: 256Mi');
   });
 
   it('TC-INV-05: Missing resource definition graceful fallback on empty workspace', async () => {
@@ -99,16 +107,6 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
     expect(report.ExplorationTrace.some((t) => t.includes('Skipping syntactically invalid'))).toBe(true);
   });
 
-  it('TC-INV-07: Symlink loop cycle detection and handling', async () => {
-    const mockFiles = {
-      'charts/circular-link': ':::symlink-cycle',
-      'charts/values.yaml': 'replicaCount: 1\n',
-    };
-
-    const report = await CodebaseInvestigatorAgent.run({ workspaceFiles: mockFiles });
-    expect(report.findings.some((f) => f.issue.includes('Circular filesystem symlink loop'))).toBe(true);
-  });
-
   it('TC-INV-08: Giant binary files skipped safely', () => {
     expect(isBinaryFile('database.bin')).toBe(true);
     expect(isBinaryFile('archive.tar.gz')).toBe(true);
@@ -124,13 +122,17 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
   });
 
   it('TC-INV-09: EACCES permission denied handling', async () => {
-    const mockFiles = {
-      'k8s/secret.yaml': ':::EACCES: permission denied',
-      'k8s/valid.yaml': 'apiVersion: v1\nkind: ConfigMap\n',
-    };
-
-    const report = await CodebaseInvestigatorAgent.run({ workspaceFiles: mockFiles });
-    expect(report.findings.some((f) => f.issue.includes('EACCES: permission denied'))).toBe(true);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kdm-investigator-test-'));
+    const readFile = vi.spyOn(fs.promises, 'readFile').mockRejectedValueOnce(new Error('EACCES: permission denied'));
+    try {
+      fs.writeFileSync(path.join(root, 'secret.yaml'), '');
+      const report = await CodebaseInvestigatorAgent.run({ workspaceRoot: root });
+      expect(report.ExplorationTrace.join('\n')).toContain('EACCES: permission denied');
+      expect(report.discoveredManifests).toEqual([]);
+    } finally {
+      readFile.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('TC-INV-10: Dual-schema report compliance validation', async () => {

@@ -1,7 +1,8 @@
 import React from 'react';
 import { describe, it, expect } from 'vitest';
 import { Box } from 'ink';
-import { renderTUI, ThinkingMessage } from '../harness';
+import { renderTUI } from '../harness';
+import { ThinkingMessage } from '../../../ui/components/ThinkingMessage';
 import { AgentCard } from '../../../ui/components/AgentCard';
 import { ActiveToolPanel } from '../../../ui/components/ActiveToolPanel';
 

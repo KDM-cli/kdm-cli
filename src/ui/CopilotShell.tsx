@@ -5,7 +5,7 @@
  */
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text } from 'ink';
 import { AppContainer } from './AppContainer.js';
 import { Composer, DEFAULT_SLASH_COMMANDS } from './components/Composer.js';
 import { ThinkingMessage } from './components/ThinkingMessage.js';
@@ -18,7 +18,6 @@ import { defaultAgentRegistry } from '../agent/registry.js';
 import { CodebaseInvestigatorAgent } from '../agent/investigator.js';
 import { checkDockerConnection } from '../docker/client.js';
 import { checkK8sConnection } from '../kubernetes/client.js';
-import { checkMinikubeConnection } from '../minikube/client.js';
 import { WatchDashboard } from './WatchDashboard.js';
 import { createAIClient } from '../ai/factory.js';
 import { getRunningContainers } from '../docker/containers.js';
@@ -26,7 +25,48 @@ import { getRunningPods } from '../kubernetes/pods.js';
 import { runAnalysis, resolveBackend } from '../analysis/analysis.js';
 import { registry } from '../analyzers/index.js';
 import { formatTextOutput } from '../analysis/output.js';
-import { getAIConfig } from '../config/store.js';
+import { dockerInspectContainerTool } from '../tools/docker-tools.js';
+
+export type TroubleshootTarget =
+  | { kind: 'Pod'; name: string; namespace: string }
+  | { kind: 'Container'; name: string; id: string };
+
+async function complete(backend: string, prompt: string): Promise<string> {
+  const client = await createAIClient(backend);
+  try {
+    const reply = await client.getCompletion(prompt);
+    if (!reply?.trim()) throw new Error('Provider returned an empty response');
+    return reply;
+  } finally {
+    await client.close?.();
+  }
+}
+
+async function analyzeTarget(target: string | TroubleshootTarget | undefined, backend: string) {
+  const [kind, name] = typeof target === 'string'
+    ? (target.includes('/') ? target.split('/', 2) : ['Pod', target])
+    : [target?.kind ?? 'Pod', target?.name];
+  const selected = typeof target === 'object' ? target : undefined;
+
+  if (kind.toLowerCase() === 'container') {
+    const containerId = selected?.kind === 'Container' ? selected.id : name;
+    if (!containerId) throw new Error('Specify a container name or ID.');
+    const { state, exitCode, oomKilled, restarting } = await dockerInspectContainerTool.execute({ containerId });
+    const diagnostic = JSON.stringify({ state, exitCode, oomKilled, restarting });
+    return complete(backend, `Explain these Docker container diagnostics and suggest next steps: ${diagnostic}`);
+  }
+
+  const filter = registry.list().find(analyzer => analyzer.name.toLowerCase() === kind.toLowerCase());
+  if (target && !filter) throw new Error('Unknown workload kind: ' + kind);
+  const output = await runAnalysis({
+    multiAgent: true,
+    explain: true,
+    resourceName: name,
+    namespace: selected?.kind === 'Pod' ? selected.namespace : undefined,
+    filters: target && filter ? [filter.name] : undefined,
+  });
+  return formatTextOutput(output);
+}
 
 export interface ChatMessage {
   id: string;
@@ -40,7 +80,7 @@ export interface CopilotShellProps {
   onExit?: () => void;
   initialTab?: number;
   initialPrompt?: string;
-  targetResource?: string;
+  targetResource?: string | TroubleshootTarget;
 }
 
 export const CopilotShell: React.FC<CopilotShellProps> = ({
@@ -58,6 +98,7 @@ export const CopilotShell: React.FC<CopilotShellProps> = ({
   const [activeDiff, setActiveDiff] = useState<{ original: string; modified: string; filename?: string } | null>(null);
   const [watching, setWatching] = useState(false);
   const busy = useRef(false);
+  const targetLabel = typeof targetResource === 'string' ? targetResource : targetResource?.name;
 
   // Register CodebaseInvestigatorAgent if not present
   useEffect(() => {
@@ -71,8 +112,8 @@ export const CopilotShell: React.FC<CopilotShellProps> = ({
     const greeting: ChatMessage = {
       id: 'msg-0',
       role: 'system',
-      content: targetResource
-        ? `🤖 SRE Copilot initiated for workload: ${targetResource}. Type a question, run slash commands, or press [Alt+2] to see agent tasks.`
+      content: targetLabel
+        ? `🤖 SRE Copilot initiated for workload: ${targetLabel}. Type a question, run slash commands, or press [Alt+2] to see agent tasks.`
         : '🤖 Welcome to KDM Copilot Shell. Type /help for available slash commands, or ask any Kubernetes/Docker troubleshooting question.',
       timestamp: new Date(),
     };
@@ -132,17 +173,9 @@ export const CopilotShell: React.FC<CopilotShellProps> = ({
       if (command === '/investigate') {
         const investigator = defaultAgentRegistry.get(CodebaseInvestigatorAgent.NAME);
         if (!investigator) throw new Error('Investigator unavailable');
-        reply = JSON.stringify(await investigator.run({ query: args.join(' ') || 'Inspect local manifests' }), null, 2);
+        reply = JSON.stringify(await investigator.run({ objective: args.join(' ') || 'Inspect local manifests' }), null, 2);
       } else if (command === '/analyze') {
-        const target = args[0] || targetResource;
-        const [kind, name] = target?.includes('/') ? target.split('/') : ['Pod', target];
-        const filter = registry.list().find(a => a.name.toLowerCase() === kind.toLowerCase());
-        if (target && !filter) throw new Error('Unknown workload kind: ' + kind);
-        const output = await runAnalysis({
-          multiAgent: true, explain: true, resourceName: name,
-          filters: target && filter ? [filter.name] : undefined,
-        });
-        reply = formatTextOutput(output);
+        reply = await analyzeTarget(args[0] || targetResource, backend);
       } else if (command === '/pods') {
         const pods = await getRunningPods();
         reply = pods.filter(p => !args.length || (args[0] === '-n' && p.namespace === args[1]))
@@ -153,11 +186,7 @@ export const CopilotShell: React.FC<CopilotShellProps> = ({
         const [docker, kube] = await Promise.all([checkDockerConnection(), checkK8sConnection()]);
         reply = 'Docker connected: ' + docker + '\nKubernetes connected: ' + kube;
       } else {
-        const client = await createAIClient(backend);
-        try {
-          reply = await client.getCompletion(targetResource ? 'Workload: ' + targetResource + '\n' + trimmed : trimmed);
-          if (!reply?.trim()) throw new Error('Provider returned an empty response');
-        } finally { await client.close?.(); }
+        reply = await complete(backend, targetLabel ? 'Workload: ' + targetLabel + '\n' + trimmed : trimmed);
       }
       append('assistant', reply);
       setActiveSubagents([{ agentName: label, state: 'completed' }]);
@@ -170,7 +199,7 @@ export const CopilotShell: React.FC<CopilotShellProps> = ({
       setIsThinking(false);
       setThinkingThought(undefined);
     }
-  }, [onExit, targetResource]);
+  }, [onExit, targetResource, targetLabel]);
 
   const handleDecision = useCallback((decision: ConfirmationDecision, request: ConfirmationRequest) => {
     setPendingConfirmations(prev => prev.filter(r => r.id !== request.id));

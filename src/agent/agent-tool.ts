@@ -58,10 +58,12 @@ export class AgentTool extends BaseDeclarativeTool<DelegateToAgentInput, any> {
    * context propagation, and result schema validation.
    */
   async execute(input: DelegateToAgentInput, context?: ToolExecutionContext): Promise<any> {
-    const depth = input.depth ?? 0;
-    if (depth >= this.maxDepth) {
+    const depth = typeof context?.depth === 'number' ? context.depth : input.depth ?? 0;
+    const maxDepth = typeof context?.maxDepth === 'number'
+      ? Math.min(context.maxDepth, this.maxDepth) : this.maxDepth;
+    if (depth >= maxDepth) {
       throw new Error(
-        `MaxDelegationDepthExceededError: Depth ${depth} exceeded max limit ${this.maxDepth}`
+        `MaxDelegationDepthExceededError: Depth ${depth} exceeded max limit ${maxDepth}`
       );
     }
 
@@ -116,11 +118,11 @@ export class AgentTool extends BaseDeclarativeTool<DelegateToAgentInput, any> {
       clusterContext: input.context?.clusterContext as string | undefined,
       signal: context?.signal,
       dryRun: context?.dryRun,
-      depth: depth + 1,
-      maxDepth: this.maxDepth,
       registry: this.registry,
       ...input.context,
       ...context,
+      depth: depth + 1,
+      maxDepth,
     };
 
     // Execute subagent

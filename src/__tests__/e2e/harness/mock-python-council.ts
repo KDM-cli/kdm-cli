@@ -28,13 +28,22 @@ export class MockPythonCouncil {
       end: vi.fn(),
       destroyed: false,
     };
-    proc.kill = vi.fn().mockImplementation((signal?: string) => {
-      proc.emit('close', signal === 'SIGKILL' ? 137 : 143, signal || 'SIGTERM');
-    });
-
-    setTimeout(() => {
+    let closed = false;
+    let closeTimer: NodeJS.Timeout | undefined;
+    const finish = (code: number | null, signal: string | null, exited = true) => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(producer);
+      clearTimeout(closeTimer);
+      if (exited) proc.emit('exit', code, signal);
+      proc.emit('close', code, signal);
+    };
+    const producer = setTimeout(() => {
       if (emitError) {
         proc.emit('error', new Error('Python Council process crashed: spawn ENOENT'));
+        stdout.push(null);
+        stderr.push(null);
+        finish(-2, null, false);
         return;
       }
 
@@ -49,27 +58,17 @@ export class MockPythonCouncil {
       stdout.push(null);
       stderr.push(null);
 
-      let closed = false;
-      const emitClose = () => {
-        if (closed) return;
-        closed = true;
-        proc.emit('exit', exitCode, null);
-        proc.emit('close', exitCode, null);
-      };
-
-      // Guaranteed lifecycle ordering: data drained -> stdout emits 'end' -> close emitted
-      stdout.once('end', () => {
-        setImmediate(emitClose);
-      });
-
-      // Flow stream in case no active data listener was attached
-      setImmediate(() => {
-        stdout.resume();
-      });
-
-      // Safety timeout fallback
-      setTimeout(emitClose, 50);
+      stdout.once('end', () => setImmediate(() => finish(exitCode, null)));
+      setImmediate(() => stdout.resume());
+      closeTimer = setTimeout(() => finish(exitCode, null), 50);
     }, delayMs);
+    proc.kill = vi.fn().mockImplementation((signal = 'SIGTERM') => {
+      if (closed) return false;
+      stdout.destroy();
+      stderr.destroy();
+      finish(null, signal);
+      return true;
+    });
 
     return proc;
   }

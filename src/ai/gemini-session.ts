@@ -1,3 +1,4 @@
+import type { Part } from '@google/genai';
 import {
   FunctionCallPart,
   GeminiSessionOptions,
@@ -18,26 +19,12 @@ export type {
 
 export function normalizeTools(tools?: any[]): any[] | undefined {
   if (!tools || tools.length === 0) return undefined;
-  if ('functionDeclarations' in tools[0] || 'googleSearch' in tools[0] || 'codeExecution' in tools[0]) {
-    return tools;
-  }
-  return [{ functionDeclarations: tools }];
+  return tools.every(tool => typeof tool?.name === 'string')
+    ? [{ functionDeclarations: tools }]
+    : tools;
 }
 
-export interface ContentPart {
-  text?: string;
-  thought?: boolean;
-  functionCall?: {
-    name: string;
-    args: Record<string, unknown>;
-    id?: string;
-  };
-  functionResponse?: {
-    name: string;
-    response: Record<string, unknown>;
-    id?: string;
-  };
-}
+export type ContentPart = Part;
 
 export interface SessionContent {
   role: 'user' | 'model';
@@ -96,6 +83,7 @@ export class GeminiSession {
       roundtrips++;
       currentText = '';
       pendingFunctionCalls = [];
+      const modelParts: ContentPart[] = [];
 
       const stream = await this.client.models.generateContentStream({
         model: this.model,
@@ -110,8 +98,10 @@ export class GeminiSession {
       });
 
       for await (const chunk of stream) {
-        if (chunk.candidates && chunk.candidates[0]?.content?.parts) {
-          for (const part of chunk.candidates[0].content.parts) {
+        const parts: ContentPart[] = chunk.candidates?.[0]?.content?.parts ?? [];
+        modelParts.push(...parts);
+        if (parts.length) {
+          for (const part of parts) {
             if (part.thought && part.text) {
               allThoughts.push(part.text);
               options?.onThought?.(part.text);
@@ -129,13 +119,15 @@ export class GeminiSession {
           }
         }
 
-        if (!currentText && chunk.text) {
+        if (!parts.length && chunk.text) {
           currentText += chunk.text;
+          modelParts.push({ text: chunk.text });
           options?.onText?.(chunk.text);
         }
 
-        if (chunk.functionCalls && pendingFunctionCalls.length === 0) {
+        if (chunk.functionCalls && !parts.some(part => part.functionCall)) {
           for (const fc of chunk.functionCalls) {
+            modelParts.push({ functionCall: fc });
             pendingFunctionCalls.push({
               name: fc.name ?? '',
               args: (fc.args as Record<string, unknown>) ?? {},
@@ -145,26 +137,8 @@ export class GeminiSession {
         }
       }
 
-      if (pendingFunctionCalls.length === 0) {
-        this.history.push({
-          role: 'model',
-          parts: [{ text: currentText }],
-        });
-        break;
-      }
-
-      this.history.push({
-        role: 'model',
-        parts: pendingFunctionCalls.map((fc) => ({
-          functionCall: {
-            name: fc.name,
-            args: fc.args,
-            id: fc.id,
-          },
-        })),
-      });
-
-      if (!this.toolHandler) {
+      this.history.push({ role: 'model', parts: modelParts });
+      if (pendingFunctionCalls.length === 0 || !this.toolHandler) {
         break;
       }
 
@@ -213,8 +187,8 @@ export class GeminiSession {
     let roundtrips = 0;
     while (roundtrips < this.maxToolRoundtrips) {
       roundtrips++;
-      let currentText = '';
       const pendingFunctionCalls: FunctionCallPart[] = [];
+      const modelParts: ContentPart[] = [];
 
       const stream = await this.client.models.generateContentStream({
         model: this.model,
@@ -233,14 +207,15 @@ export class GeminiSession {
         let textDelta = '';
         const chunkFunctionCalls: FunctionCallPart[] = [];
 
-        if (chunk.candidates && chunk.candidates[0]?.content?.parts) {
-          for (const part of chunk.candidates[0].content.parts) {
+        const parts: ContentPart[] = chunk.candidates?.[0]?.content?.parts ?? [];
+        modelParts.push(...parts);
+        if (parts.length) {
+          for (const part of parts) {
             if (part.thought && part.text) {
               thoughtDelta += part.text;
               options?.onThought?.(part.text);
             } else if (!part.thought && part.text) {
               textDelta += part.text;
-              currentText += part.text;
               options?.onText?.(part.text);
             }
             if (part.functionCall) {
@@ -255,14 +230,15 @@ export class GeminiSession {
           }
         }
 
-        if (!textDelta && chunk.text && !thoughtDelta) {
+        if (!parts.length && chunk.text) {
           textDelta = chunk.text;
-          currentText += chunk.text;
+          modelParts.push({ text: chunk.text });
           options?.onText?.(chunk.text);
         }
 
         if (chunk.functionCalls && chunkFunctionCalls.length === 0) {
           for (const fc of chunk.functionCalls) {
+            modelParts.push({ functionCall: fc });
             const partFc: FunctionCallPart = {
               name: fc.name ?? '',
               args: (fc.args as Record<string, unknown>) ?? {},
@@ -282,26 +258,8 @@ export class GeminiSession {
         };
       }
 
-      if (pendingFunctionCalls.length === 0) {
-        this.history.push({
-          role: 'model',
-          parts: [{ text: currentText }],
-        });
-        break;
-      }
-
-      this.history.push({
-        role: 'model',
-        parts: pendingFunctionCalls.map((fc) => ({
-          functionCall: {
-            name: fc.name,
-            args: fc.args,
-            id: fc.id,
-          },
-        })),
-      });
-
-      if (!this.toolHandler) {
+      this.history.push({ role: 'model', parts: modelParts });
+      if (pendingFunctionCalls.length === 0 || !this.toolHandler) {
         break;
       }
 

@@ -3,7 +3,7 @@ import { registry } from '../analyzers';
 import { measureDuration } from './stats';
 import { getActiveFilters, getAIConfig, getCacheConfig, getConfig } from '../config/store';
 import type { Analyzer, AnalyzerResult } from '../analyzers/types';
-import { createAIClient } from '../ai/factory';
+import { createAIClient, resolveAIProviderConfig } from '../ai/factory';
 import { buildPrompt } from '../ai/prompts';
 import { anonymize, deanonymize } from '../utils/text';
 import { createCacheProvider } from '../cache';
@@ -375,7 +375,7 @@ export async function explainSingleResult(params: ExplainSingleParams): Promise<
   });
 
   const client = await createAIClient(params.backend, params.model, params.customHeaders);
-  const model = params.model || getAIConfig().providers.find(p => p.name.toLowerCase() === params.backend.toLowerCase())?.model || '';
+  const model = params.model || resolveAIProviderConfig(params.backend)?.model || '';
 
   const cacheKey = await buildCacheKey({
     provider: params.backend,

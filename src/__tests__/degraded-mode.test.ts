@@ -172,12 +172,13 @@ describe('Graceful Degradation & Fallback Ladder (Phase 18)', () => {
       expect(result.details).toContain("Exit code 137 detected in container 'checkout'");
       expect(result.details).toContain('Memory limit 256Mi exceeded');
       expect(result.details).toContain('Confidence: 100%');
-      expect(loggerInfoSpy).toHaveBeenCalledWith(
+      expect(loggerWarnSpy).toHaveBeenCalledWith(
         expect.stringContaining('Python 3 or ollama package is not available')
       );
-      expect(loggerInfoSpy).toHaveBeenCalledWith(
+      expect(loggerWarnSpy).toHaveBeenCalledWith(
         expect.stringContaining('Running in Deterministic Rule Mode')
       );
+      expect(loggerInfoSpy).not.toHaveBeenCalled();
     });
 
     it('simulates Ollama connection refused -> cleanly falls back to Deterministic Rule Engine', async () => {
@@ -194,9 +195,10 @@ describe('Graceful Degradation & Fallback Ladder (Phase 18)', () => {
       expect(result.details).toContain('Exit code 1 detected');
       expect(result.details).toContain('Restart count: 8');
       expect(result.details).toContain('Confidence: 100%');
-      expect(loggerInfoSpy).toHaveBeenCalledWith(
+      expect(loggerWarnSpy).toHaveBeenCalledWith(
         expect.stringContaining('Local Ollama service is unreachable')
       );
+      expect(loggerInfoSpy).not.toHaveBeenCalled();
     });
 
     it('simulates ImagePull failure under Ollama outage -> triggers ImagePull rule', async () => {

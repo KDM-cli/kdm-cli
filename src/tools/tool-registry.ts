@@ -121,6 +121,9 @@ export class ToolRegistry {
 
     // Parameter schema validation before execution
     const validated = tool.validate(rawArgs);
+    if (tool.safetyLevel === 'mutating' && !(await context?.approveMutation?.(name, validated))) {
+      throw new Error(`Tool '${name}' requires explicit approval.`);
+    }
     return await tool.execute(validated, context);
   }
 

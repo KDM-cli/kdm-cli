@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { CodebaseInvestigatorAgent } from '../harness';
+import { CodebaseInvestigatorAgent } from '../../../agent/investigator';
 
 describe('Tier 1: F-05 Codebase Investigator Agent Port', () => {
   it('TC-E2E-T1-F05-01: Workspace manifest discovery (Kubernetes YAML & Helm values)', async () => {
@@ -40,12 +40,12 @@ describe('Tier 1: F-05 Codebase Investigator Agent Port', () => {
 
     const report = await CodebaseInvestigatorAgent.run({
       workspaceFiles: mockFiles,
-      liveClusterState: { podName: 'auth-api-v2-7c91' },
+      liveClusterState: { secretKeys: { 'auth-secrets': ['DATABASE_URL'] } },
     });
 
     expect(report.driftDetected).toBe(true);
     expect(report.findings[0].issue).toContain('db-url');
-    expect(report.findings[0].recommendation).toContain('DATABASE_URL');
+    expect(report.findings[0].patch).toBeUndefined();
   });
 
   it('TC-E2E-T1-F05-04: Remediation patch generation for local workspace manifest', async () => {
@@ -61,9 +61,11 @@ describe('Tier 1: F-05 Codebase Investigator Agent Port', () => {
     expect(report.findings[0].patch).toBeDefined();
     expect(report.findings[0].patch).toContain('--- deploy/payment-service.yaml');
     expect(report.findings[0].patch).toContain('+++ deploy/payment-service.yaml.patched');
+    expect(report.findings[0].patch).toContain('-            memory: 512Mi');
+    expect(report.findings[0].patch).toContain('+            memory: 1024Mi');
   });
 
-  it('TC-E2E-T1-F05-05: Missing resource definition graceful fallback to live cluster inspection', async () => {
+  it('TC-E2E-T1-F05-05: Reports an empty workspace', async () => {
     // Empty workspace directory with 0 manifests
     const report = await CodebaseInvestigatorAgent.run({ workspaceFiles: {} });
     expect(report.discoveredManifests).toHaveLength(0);

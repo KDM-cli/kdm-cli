@@ -120,14 +120,6 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
 
   const normalizedDiff = rawDiff.replace(/\\n/g, '\n').trim();
 
-  if (!normalizedDiff) {
-    return (
-      <Box padding={1} width={safeTerminalWidth}>
-        <Text dimColor>No configuration differences detected.</Text>
-      </Box>
-    );
-  }
-
   const rawLines = normalizedDiff.split('\n');
   const totalLineCount = rawLines.length;
   const effectiveMaxLines = disableTruncation ? totalLineCount : maxLines;
@@ -147,6 +139,14 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
   }, [showLineNumbers, parsedLines]);
 
   const gutterWidth = maxLineNum > 0 ? maxLineNum.toString().length + 1 : 3;
+
+  if (!normalizedDiff) {
+    return (
+      <Box padding={1} width={safeTerminalWidth}>
+        <Text dimColor>No configuration differences detected.</Text>
+      </Box>
+    );
+  }
 
   return (
     <Box

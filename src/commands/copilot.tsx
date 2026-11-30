@@ -16,6 +16,11 @@ export const registerCopilotCommand = (program: Command) => {
     .description('Interactive AI SRE Copilot Shell with Gemini & Multi-Agent Council')
     .option('-t, --tab <number>', 'Initial tab (1: Monitor, 2: Agents, 3: Diffs, 4: Settings)', '1')
     .action(async (resource, options) => {
+      if ((process.env.CI && !/^(false|0)$/i.test(process.env.CI))
+        || process.env.GITHUB_ACTIONS === 'true'
+        || !process.stdin.isTTY || !process.stdout.isTTY) {
+        program.error('kdm copilot requires an interactive terminal and cannot run in CI.');
+      }
       // Clear terminal screen before launching the shell
       process.stdout.write('\x1Bc');
 

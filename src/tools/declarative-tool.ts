@@ -15,6 +15,7 @@ export interface ToolExecutionContext {
   signal?: AbortSignal;
   dryRun?: boolean;
   namespace?: string;
+  approveMutation?: (name: string, input: unknown) => Promise<boolean>;
   auditTrail?: any;
   [key: string]: unknown;
 }

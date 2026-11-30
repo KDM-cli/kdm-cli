@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Command } from 'commander';
 import { registerCopilotCommand } from '../commands/copilot';
 import React from 'react';
@@ -24,11 +24,23 @@ vi.mock('../ui/CopilotShell', () => ({
 
 describe('copilot command', () => {
   let program: Command;
+  const stdin = process.stdin;
+  const stdout = process.stdout;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    program = new Command();
+    vi.stubEnv('CI', 'false');
+    vi.stubEnv('GITHUB_ACTIONS', 'false');
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(Object.create(stdin, { isTTY: { value: true } }));
+    vi.spyOn(process, 'stdout', 'get').mockReturnValue(Object.create(stdout, { isTTY: { value: true } }));
+    program = new Command().exitOverride();
     registerCopilotCommand(program);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.spyOn(process, 'stdin', 'get').mockRestore();
+    vi.spyOn(process, 'stdout', 'get').mockRestore();
   });
 
   it('should register copilot command and aliases', () => {
@@ -42,5 +54,11 @@ describe('copilot command', () => {
     await program.parseAsync(['node', 'test', 'copilot', 'deployment/checkout-api', '--tab', '2']);
     expect(stdoutWriteSpy).toHaveBeenCalledWith('\x1Bc');
     expect(render).toHaveBeenCalled();
+  });
+
+  it('rejects interactive startup in CI even when a terminal is attached', async () => {
+    vi.stubEnv('CI', 'true');
+    await expect(program.parseAsync(['node', 'test', 'copilot'])).rejects.toThrow(/interactive terminal/);
+    expect(render).not.toHaveBeenCalled();
   });
 });

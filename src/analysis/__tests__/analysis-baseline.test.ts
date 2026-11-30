@@ -77,6 +77,7 @@ vi.mock('../../kubernetes/resources', () => ({
 const mockGetCompletion = vi.fn();
 
 vi.mock('../../ai/factory', () => ({
+  resolveAIProviderConfig: vi.fn(),
   createAIClient: vi.fn(async () => ({
     getCompletion: mockGetCompletion,
     model: 'test-model',

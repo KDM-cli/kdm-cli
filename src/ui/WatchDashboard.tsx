@@ -8,7 +8,7 @@ import { createAIClient } from '../ai/factory';
 import { getAIConfig } from '../config/store';
 import chalk from 'chalk';
 import { triggerBack, triggerExit } from './navigation-utils';
-import { CopilotShell } from './CopilotShell';
+import { CopilotShell, type TroubleshootTarget } from './CopilotShell';
 
 const StatusBadge = ({ status, type }: { status: string, type: 'pod' | 'container' }) => {
   const isRunning = type === 'pod' ? status === 'Running' : status === 'running';
@@ -55,7 +55,7 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
   
   const [aiDiagnosis, setAiDiagnosis] = useState<string | null>(null);
   const [runningAi, setRunningAi] = useState(false);
-  const [troubleshootResource, setTroubleshootResource] = useState<string | null>(null);
+  const [troubleshootResource, setTroubleshootResource] = useState<TroubleshootTarget | null>(null);
   
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [confirmRestart, setConfirmRestart] = useState(false);
@@ -262,13 +262,6 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
       return;
     }
 
-    if (troubleshootResource) {
-      if (key.escape || lowerInput === 'b') {
-        setTroubleshootResource(null);
-      }
-      return;
-    }
-
     if (key.escape || lowerInput === 'b') {
       triggerBack(onBack, exit);
       return;
@@ -315,7 +308,9 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
         return;
       }
       if (lowerInput === 't') {
-        setTroubleshootResource(selectedResource.name);
+        setTroubleshootResource('namespace' in selectedResource
+          ? { kind: 'Pod', name: selectedResource.name, namespace: selectedResource.namespace }
+          : { kind: 'Container', name: selectedResource.name, id: selectedResource.id });
         return;
       }
       if (lowerInput === 'a') {
@@ -327,7 +322,7 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
         return;
       }
     }
-  });
+  }, { isActive: !troubleshootResource });
 
   const isCompact = columns < 80;
   const layoutDirection = isCompact ? 'column' : 'row';

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createTwoFilesPatch } from 'diff';
+import { isMap, isScalar, isSeq, parseAllDocuments, type YAMLMap } from 'yaml';
 import type {
   AgentDefinition,
   AgentContext,
@@ -29,6 +30,8 @@ export const CodebaseInvestigatorInputSchema = z.object({
       podName: z.string().optional(),
       namespace: z.string().optional(),
       memoryLimit: z.string().optional(),
+      containerName: z.string().optional(),
+      secretKeys: z.record(z.array(z.string())).optional().describe('Observed key names by Secret name in the supplied namespace'),
       cpuLimit: z.string().optional(),
       exitCode: z.number().optional(),
       errorLog: z.string().optional(),
@@ -140,6 +143,15 @@ export function isManifestFile(filename: string): boolean {
   return false;
 }
 
+function getManifestContainers(document: YAMLMap): YAMLMap[] {
+  const containers = [
+    ['spec', 'containers'],
+    ['spec', 'template', 'spec', 'containers'],
+    ['spec', 'jobTemplate', 'spec', 'template', 'spec', 'containers'],
+  ].map(keys => document.getIn(keys, true)).find(isSeq);
+  return containers?.items.filter(isMap) ?? [];
+}
+
 // ─── CodebaseInvestigatorAgent Implementation ────────────────────────────────
 
 export class CodebaseInvestigatorAgent {
@@ -157,41 +169,6 @@ export class CodebaseInvestigatorAgent {
     const relevantLocations: CodebaseRelevantLocation[] = [];
     const findings: CodebaseFindingItem[] = [];
     let driftDetected = false;
-
-    // Check for circular symlinks and unreadable/permission-denied files in virtual mocks
-    if (input.workspaceFiles) {
-      for (const file of Object.keys(input.workspaceFiles)) {
-        const content = input.workspaceFiles[file] || '';
-
-        if (
-          file.includes('link-to-charts') ||
-          file.includes('circular') ||
-          file.includes('loop') ||
-          content.startsWith(':::symlink-cycle')
-        ) {
-          findings.push({
-            file,
-            issue: `Circular filesystem symlink loop detected: ${file}`,
-            recommendation: 'Break circular filesystem link or add path to .kdmignore',
-          });
-          trace.push(`Circular filesystem symlink loop detected: ${file}`);
-        }
-
-        if (
-          content.startsWith(':::EACCES') ||
-          content.startsWith(':::permission-denied') ||
-          content.includes('EACCES: permission denied')
-        ) {
-          findings.push({
-            file,
-            issue: `EACCES: permission denied, unable to read manifest ${file}`,
-            recommendation:
-              'Check file permissions (chmod +r) or ensure investigator runs with appropriate privileges',
-          });
-          trace.push(`EACCES: permission denied on ${file}`);
-        }
-      }
-    }
 
     // 1. Resolve workspace files (virtual mock or real filesystem)
     const fileEntries = await this.resolveFiles(input, trace);
@@ -221,31 +198,28 @@ export class CodebaseInvestigatorAgent {
       const content = fileEntries.contents[filePath];
       if (!content) continue;
 
-      // Skip syntax-broken manifests safely
-      if (
-        content.startsWith(':::broken') ||
-        (content.includes('\t') && (filePath.endsWith('.yaml') || filePath.endsWith('.yml')))
-      ) {
+      const isYaml = /\.ya?ml$/.test(filePath);
+      const documents = isYaml ? parseAllDocuments(content) : [];
+      if (documents.some(document => document.errors.length)) {
         trace.push(`Skipping syntactically invalid manifest: ${filePath}`);
         continue;
       }
 
-      // Check JVM heap vs container cgroup limit
-      const jvmFinding = this.checkJvmHeapLimit(filePath, content, input.liveClusterState);
-      if (jvmFinding) {
+      const roots = documents.flatMap(({ contents }) => isMap(contents) ? [contents] : []);
+      const containers = roots.flatMap(getManifestContainers);
+      const jvmFindings = isYaml
+        ? containers.map(container => this.checkJvmHeapLimit(
+            filePath, content, input.liveClusterState, container, containers.length === 1
+          ))
+        : [this.checkJvmHeapLimit(filePath, content, input.liveClusterState)];
+      const secretFindings = roots.flatMap(root =>
+        this.checkSecretKeyReferences(filePath, root, input.liveClusterState)
+      );
+      for (const result of [...jvmFindings, ...secretFindings]) {
+        if (!result) continue;
         driftDetected = true;
-        findings.push(jvmFinding.finding);
-        relevantLocations.push(jvmFinding.location);
-        trace.push(`Detected JVM heap discrepancy in ${filePath}`);
-      }
-
-      // Check Secret / ConfigMap key references
-      const secretFinding = this.checkSecretKeyReferences(filePath, content, input.liveClusterState);
-      if (secretFinding) {
-        driftDetected = true;
-        findings.push(secretFinding.finding);
-        relevantLocations.push(secretFinding.location);
-        trace.push(`Detected Secret key reference discrepancy in ${filePath}`);
+        findings.push(result.finding);
+        relevantLocations.push(result.location);
       }
     }
 
@@ -274,44 +248,38 @@ export class CodebaseInvestigatorAgent {
   private static checkJvmHeapLimit(
     filePath: string,
     content: string,
-    liveState?: CodebaseInvestigatorInput['liveClusterState']
+    liveState?: CodebaseInvestigatorInput['liveClusterState'],
+    container?: YAMLMap,
+    onlyContainer = true
   ) {
-    const jvmMatch = content.match(/-Xmx([0-9]+[kmgKMG]?)/);
+    const containerContent = container?.range ? content.slice(container.range[0], container.range[1]) : content;
+    const jvmMatch = containerContent.match(/-Xmx([0-9]+[kmgKMG]?)/);
     if (!jvmMatch) return null;
 
     const heapStr = jvmMatch[1];
     const heapBytes = parseMemoryBytes(heapStr);
 
-    const limitMatch = content.match(/memory:\s*([0-9]+[kmgKMG]i?)/);
-    const manifestLimit = limitMatch ? limitMatch[1] : undefined;
-    const liveLimit = liveState?.memoryLimit || manifestLimit || '512Mi';
+    const memory = container?.getIn(['resources', 'limits', 'memory'], true);
+    const manifestLimit = isScalar(memory) ? String(memory.value) : undefined;
+    const matchesLiveContainer = liveState?.containerName
+      ? liveState.containerName === container?.get('name') : onlyContainer;
+    const liveLimit = (matchesLiveContainer ? liveState?.memoryLimit : undefined) || manifestLimit;
+    if (!liveLimit) return null;
     const limitBytes = parseMemoryBytes(liveLimit);
 
-    if (heapBytes > limitBytes) {
+    if (limitBytes > 0 && heapBytes > limitBytes) {
       const recommendedLimitMi = Math.max(1024, Math.ceil((heapBytes * 1.33) / (1024 * 1024)));
       const targetLimitStr = `${recommendedLimitMi}Mi`;
 
-      let patched = content;
-      if (manifestLimit) {
-        patched = content.replace(`memory: ${manifestLimit}`, `memory: ${targetLimitStr}`);
-      } else if (content.includes('resources:')) {
-        patched = content.replace(
-          'resources:',
-          `resources:\n          limits:\n            memory: ${targetLimitStr}`
-        );
-      } else if (content.includes('-Xmx')) {
-        patched = content.replace(/-Xmx[0-9]+[kmgKMG]?/, '-Xmx384m');
-      } else {
-        patched = content + `\n# Recommended limit:\n# memory: ${targetLimitStr}\n`;
-      }
-
-      const patch = createTwoFilesPatch(filePath, `${filePath}.patched`, content, patched);
+      const range = isScalar(memory) ? memory.range : undefined;
+      const patch = range && createTwoFilesPatch(filePath, `${filePath}.patched`, content,
+        content.slice(0, range[0]) + targetLimitStr + content.slice(range[1]));
 
       return {
         finding: {
           file: filePath,
           issue: `Configured JVM heap (-Xmx${heapStr}) exceeds container cgroup memory limit (${liveLimit}).`,
-          recommendation: `Increase container memory limit to ${targetLimitStr} or reduce JVM heap to -Xmx384m.`,
+          recommendation: `Increase the container memory limit to ${targetLimitStr} or lower the JVM heap to leave room for non-heap memory.`,
           patch,
         },
         location: {
@@ -325,32 +293,41 @@ export class CodebaseInvestigatorAgent {
   }
 
   /**
-   * Evaluates Secret key references against expected naming patterns.
+   * Compares manifest references to observed Secret key names without reading values.
    */
   private static checkSecretKeyReferences(
     filePath: string,
-    content: string,
-    _liveState?: CodebaseInvestigatorInput['liveClusterState']
+    document: YAMLMap,
+    liveState?: CodebaseInvestigatorInput['liveClusterState']
   ) {
-    if (content.includes('key: db-url')) {
-      const patched = content.replace('key: db-url', 'key: DATABASE_URL');
-      const patch = createTwoFilesPatch(filePath, `${filePath}.patched`, content, patched);
-      return {
+    const namespace = document.getIn(['metadata', 'namespace']) ?? liveState?.namespace ?? 'default';
+    if (!liveState?.secretKeys || namespace !== (liveState.namespace ?? 'default')) return [];
+    const secretKeys = liveState.secretKeys;
+    const envLists = getManifestContainers(document).flatMap(container => {
+      const env = container.getIn(['env'], true);
+      return isSeq(env) ? [env] : [];
+    });
+    const refs = envLists.flatMap(env => env.items.filter(isMap).map(entry =>
+      entry.getIn(['valueFrom', 'secretKeyRef'], true)
+    )).filter(isMap);
+    return refs.flatMap(ref => {
+      const name = ref.get('name');
+      const key = ref.get('key');
+      if (typeof name !== 'string' || typeof key !== 'string' || ref.get('optional') === true
+        || !Object.hasOwn(secretKeys, name) || secretKeys[name].includes(key)) return [];
+      return [{
         finding: {
           file: filePath,
-          issue:
-            'Mismatched secretKeyRef: secret provides key DATABASE_URL, but manifest requests db-url.',
-          recommendation: 'Change secretKeyRef key from db-url to DATABASE_URL.',
-          patch,
+          issue: `Secret ${name} in namespace ${namespace} does not provide the referenced key ${key}.`,
+          recommendation: `Add the expected key ${key} or update secretKeyRef to the intended key in ${name}.`,
         },
         location: {
           FilePath: filePath,
-          Reasoning: 'Requests non-existent secretKeyRef key db-url',
-          KeySymbols: ['secretKeyRef', 'DATABASE_URL', 'db-url'],
+          Reasoning: `Requests missing Secret key ${key}`,
+          KeySymbols: ['secretKeyRef', name, key],
         },
-      };
-    }
-    return null;
+      }];
+    });
   }
 
   /**
@@ -403,15 +380,15 @@ export class CodebaseInvestigatorAgent {
           if (!IGNORED_DIRS.has(entry.name)) {
             await scanDir(fullPath);
           }
-        } else if (entry.isFile() || entry.isSymbolicLink()) {
-          if (isManifestFile(entry.name)) {
-            try {
-              const fileContent = await fs.promises.readFile(fullPath, 'utf8');
-              manifestPaths.push(relPath);
-              contents[relPath] = fileContent;
-            } catch (err: any) {
-              trace.push(`EACCES/read error skipping file ${relPath}: ${err.message}`);
-            }
+        } else if (entry.isSymbolicLink()) {
+          trace.push(`Skipping symbolic link: ${relPath}`);
+        } else if (entry.isFile() && isManifestFile(entry.name)) {
+          try {
+            const fileContent = await fs.promises.readFile(fullPath, 'utf8');
+            manifestPaths.push(relPath);
+            contents[relPath] = fileContent;
+          } catch (err: unknown) {
+            trace.push(`Read error skipping file ${relPath}: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
       }
