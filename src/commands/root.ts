@@ -15,7 +15,6 @@ import { registerCacheCommand } from './cache';
 import { registerServeCommand } from './serve';
 import { registerCustomAnalyzerCommand } from './custom-analyzer';
 import { registerCopilotCommand } from './copilot';
-import { logger } from '../utils/logger';
 import { showWelcomeBanner } from '../ui/banner';
 import { createSpinner } from '../ui/spinner';
 import { checkForUpdates, getInstalledVersion } from '../utils/version-check';

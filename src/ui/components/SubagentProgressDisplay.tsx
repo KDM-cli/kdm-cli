@@ -1,6 +1,5 @@
 import React, { useState, type FC } from 'react';
 import { Box, Text, useInput } from 'ink';
-import { AgentCard } from './AgentCard.js';
 import { ThinkingMessage } from './ThinkingMessage.js';
 import { InkSpinner } from './InkSpinner.js';
 import { getAgentDisplayName, getAgentIcon } from '../council-state.js';

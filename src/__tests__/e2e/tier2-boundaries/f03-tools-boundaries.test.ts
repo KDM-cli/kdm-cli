@@ -1,9 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import {
   k8sApplyPatchTool,
   k8sGetPodTool,
   k8sGetLogsTool,
-  DeclarativeToolRegistry,
   MockClusterEnvironment,
 } from '../harness';
 

@@ -91,7 +91,7 @@ export class GeminiSession {
       const stream = await this.openStream(options);
 
       for await (const chunk of stream) {
-        const delta = readChunk(chunk);
+        const delta = parseGeminiChunk(chunk);
         parts.push(...delta.parts);
         functionCalls.push(...delta.calls);
         text += delta.text;
@@ -145,7 +145,7 @@ export class GeminiSession {
   }
 }
 
-function readChunk(chunk: GenerateContentResponse) {
+export function parseGeminiChunk(chunk: GenerateContentResponse) {
   const candidate = chunk.candidates?.[0];
   const parts: ContentPart[] = [...(candidate?.content?.parts ?? [])];
   if (!parts.length && chunk.text) parts.push({ text: chunk.text });

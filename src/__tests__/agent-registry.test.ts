@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 import { AgentRegistry, defaultAgentRegistry } from '../agent/registry.js';
 import { AgentTool } from '../agent/agent-tool.js';
-import type { AgentDefinition, AgentContext } from '../agent/types.js';
+import type { AgentDefinition } from '../agent/types.js';
 import { CodebaseInvestigatorAgent } from '../agent/investigator.js';
 
 describe('AgentRegistry (F-04)', () => {

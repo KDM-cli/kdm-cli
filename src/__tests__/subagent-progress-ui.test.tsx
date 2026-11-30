@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { describe, it, expect } from 'vitest';
-import { Box, Text } from 'ink';
+import { Text } from 'ink';
 import { renderTUI, stripAnsi } from './e2e/harness/tui-test-utils.js';
 import {
   ThinkingMessage,

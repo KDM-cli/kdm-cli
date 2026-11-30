@@ -3,11 +3,8 @@ import { z } from 'zod';
 import { AgentRegistry } from '../agent/registry.js';
 import { AgentTool } from '../agent/agent-tool.js';
 import { CodebaseInvestigatorAgent } from '../agent/investigator.js';
-import {
-  EventTranslator,
-  translateNDJSONToSubagentProgress,
-} from '../agent/event-translator.js';
-import type { AgentDefinition, AgentContext, NDJSONEvent } from '../agent/types.js';
+import { EventTranslator } from '../agent/event-translator.js';
+import type { AgentContext, NDJSONEvent } from '../agent/types.js';
 
 describe('Multi-Agent Coordination Protocol (F-04, F-05)', () => {
   let registry: AgentRegistry;

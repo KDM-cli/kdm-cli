@@ -257,7 +257,7 @@ export const Composer: FC<ComposerProps> = ({
         <Text bold color="green">
           ❯{' '}
         </Text>
-        <Text>{buffer || <Text dimColor>{placeholder}</Text>}</Text>
+        <Text>{buffer.length > 0 ? buffer : <Text dimColor>{placeholder}</Text>}</Text>
       </Box>
 
       {/* Error Message */}

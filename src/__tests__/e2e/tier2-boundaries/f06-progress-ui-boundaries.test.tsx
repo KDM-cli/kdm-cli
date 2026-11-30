@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect } from 'vitest';
-import { Box, Text } from 'ink';
+import { Box } from 'ink';
 import { renderTUI, ThinkingMessage, stripAnsi, translateNDJSONToSubagentProgress } from '../harness';
 import { AgentCard } from '../../../ui/components/AgentCard';
 

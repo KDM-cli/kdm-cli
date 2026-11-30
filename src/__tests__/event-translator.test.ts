@@ -6,7 +6,7 @@ import {
   translateSubagentProgressToNDJSON,
   EventTranslator,
 } from '../agent/event-translator.js';
-import type { NDJSONEvent, SubagentProgress, AgentEvent } from '../agent/types.js';
+import type { NDJSONEvent, SubagentProgress } from '../agent/types.js';
 
 describe('EventTranslator (F-04)', () => {
   const timestamp = '2026-11-15T12:00:00Z';

@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GoogleGenAIClient } from '../ai/google-genai';
 import { GeminiSession } from '../ai/gemini-session';
 import { createAIClient } from '../ai/factory';
-import { GoogleGeminiAIClient } from '../ai/google-gemini';
 import { AIProviderConfig } from '../config/schema';
 import { z } from 'zod';
 

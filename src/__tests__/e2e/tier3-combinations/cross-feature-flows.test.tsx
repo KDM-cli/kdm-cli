@@ -209,16 +209,13 @@ describe('Tier 3: Cross-Feature Interactions & Pairwise Integration Flows', () =
       contents: 'Inspect postgres-local',
     });
 
-    const callPart = response.candidates?.[0]?.content?.parts?.find((p: any) => p.functionCall);
-    expect(callPart).toBeDefined();
+    const call = response.candidates?.[0]?.content?.parts?.find(part => part.functionCall)?.functionCall;
+    if (!call?.name) throw new Error('Gemini should request a Docker inspection');
 
     const registry = new DeclarativeToolRegistry();
     registry.register(dockerInspectContainerTool);
 
-    const toolResult = await registry.invoke(
-      callPart!.functionCall!.name,
-      callPart!.functionCall!.args
-    );
+    const toolResult = await registry.invoke(call.name, call.args);
 
     expect(toolResult.containerId).toBe('postgres-local');
     expect(toolResult.state).toBe('restarting');

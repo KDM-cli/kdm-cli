@@ -155,6 +155,19 @@ function getManifestContainers(document: YAMLMap): YAMLMap[] {
 
 type LiveState = CodebaseInvestigatorInput['liveClusterState'];
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function readManifest(filename: string, relative: string, trace: string[]) {
+  try {
+    return await fs.promises.readFile(filename, 'utf8');
+  } catch (error) {
+    trace.push(`Read error skipping file ${relative}: ${errorMessage(error)}`);
+    return undefined;
+  }
+}
+
 function getWorkloadMemory(root: YAMLMap, container: YAMLMap, count: number, liveState: LiveState) {
   if (!liveState?.memoryLimit) return undefined;
   const target = liveState.workloadName ?? liveState.podName;
@@ -182,7 +195,6 @@ export class CodebaseInvestigatorAgent {
     const trace: string[] = [];
     const relevantLocations: CodebaseRelevantLocation[] = [];
     const findings: CodebaseFindingItem[] = [];
-    let driftDetected = false;
 
     // 1. Resolve workspace files (virtual mock or real filesystem)
     const fileEntries = await this.resolveFiles(input, trace);
@@ -207,40 +219,15 @@ export class CodebaseInvestigatorAgent {
       };
     }
 
-    // 2. Pattern matching and discrepancy detection
-    for (const filePath of discoveredManifests) {
-      const content = fileEntries.contents[filePath];
-      if (!content) continue;
-
-      const isYaml = /\.ya?ml$/.test(filePath);
-      const documents = isYaml ? parseAllDocuments(content) : [];
-      if (documents.some(document => document.errors.length)) {
-        trace.push(`Skipping syntactically invalid manifest: ${filePath}`);
-        continue;
-      }
-
-      const roots = documents.flatMap(({ contents }) => isMap(contents) ? [contents] : []);
-      const jvmFindings = isYaml
-        ? roots.flatMap(root => {
-            if (/^values(?:[-.][\w-]+)?\.ya?ml$/i.test(path.basename(filePath))) {
-              return [this.checkJvmHeapLimit(filePath, content, undefined, root)];
-            }
-            const containers = getManifestContainers(root);
-            return containers.map(container => this.checkJvmHeapLimit(
-              filePath, content, getWorkloadMemory(root, container, containers.length, input.liveClusterState), container
-            ));
-          })
-        : [this.checkJvmHeapLimit(filePath, content, input.liveClusterState?.memoryLimit)];
-      const secretFindings = roots.flatMap(root =>
-        this.checkSecretKeyReferences(filePath, root, input.liveClusterState)
-      );
-      for (const result of [...jvmFindings, ...secretFindings]) {
-        if (!result) continue;
-        driftDetected = true;
+    for (const file of discoveredManifests) {
+      const results = this.inspectManifest(file, fileEntries.contents[file], input.liveClusterState, trace);
+      for (const result of results) {
         findings.push(result.finding);
         relevantLocations.push(result.location);
       }
     }
+
+    const driftDetected = findings.length > 0;
 
     // 3. Optional Git History Check for affected manifests
     if (input.workspaceRoot && findings.length > 0 && findings[0].file !== 'none') {
@@ -261,9 +248,35 @@ export class CodebaseInvestigatorAgent {
     };
   }
 
-  /**
-   * Evaluates JVM heap (-Xmx) against container memory limits and generates unified diff patch.
-   */
+  private static inspectManifest(file: string, content: string, liveState: LiveState, trace: string[]) {
+    if (!content) return [];
+    if (!/\.ya?ml$/.test(file)) {
+      const finding = this.checkJvmHeapLimit(file, content, liveState?.memoryLimit);
+      return finding ? [finding] : [];
+    }
+
+    const documents = parseAllDocuments(content);
+    if (documents.some(doc => doc.errors.length)) {
+      trace.push(`Skipping syntactically invalid manifest: ${file}`);
+      return [];
+    }
+    return documents.flatMap(({ contents }) =>
+      isMap(contents) ? this.inspectYaml(file, content, contents, liveState) : []
+    );
+  }
+
+  private static inspectYaml(file: string, content: string, document: YAMLMap, liveState: LiveState) {
+    const isValuesFile = /^values(?:[-.][\w-]+)?\.ya?ml$/i.test(path.basename(file));
+    const containers = getManifestContainers(document);
+    const jvmFindings = isValuesFile
+      ? [this.checkJvmHeapLimit(file, content, undefined, document)]
+      : containers.map(container =>
+          this.checkJvmHeapLimit(file, content, getWorkloadMemory(document, container, containers.length, liveState), container)
+        );
+    return [...jvmFindings.filter(finding => finding !== null), ...this.checkSecretKeyReferences(file, document, liveState)];
+  }
+
+  /** Compares a manifest's JVM heap with its container limit and proposes a scoped patch. */
   private static checkJvmHeapLimit(
     filePath: string,
     content: string,
@@ -365,58 +378,30 @@ export class CodebaseInvestigatorAgent {
     const rootDir = input.workspaceRoot || process.cwd();
     const manifestPaths: string[] = [];
     const contents: Record<string, string> = {};
-    const visitedPaths = new Set<string>();
-
-    const scanDir = async (dir: string) => {
-      let realDir: string;
-      try {
-        realDir = fs.realpathSync(dir);
-      } catch (err: any) {
-        trace.push(`Warning: could not resolve path ${dir}: ${err.message}`);
-        return;
-      }
-
-      if (visitedPaths.has(realDir)) {
-        trace.push(`Cycle detected, skipping visited directory: ${realDir}`);
-        return;
-      }
-      visitedPaths.add(realDir);
-
-      let entries: fs.Dirent[];
-      try {
-        entries = await fs.promises.readdir(dir, { withFileTypes: true });
-      } catch (err: any) {
-        trace.push(`Permission/read error on ${dir}: ${err.message}`);
-        return;
-      }
-
+    const scanDir = async (directory: string) => {
+      const entries = await fs.promises.readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+        trace.push(`Read error on ${directory}: ${errorMessage(error)}`);
+        return [];
+      });
       for (const entry of entries) {
-        const fullPath = path.join(dir, entry.name);
-        const relPath = path.relative(rootDir, fullPath);
-
-        if (entry.isDirectory()) {
-          if (!IGNORED_DIRS.has(entry.name)) {
-            await scanDir(fullPath);
-          }
-        } else if (entry.isSymbolicLink()) {
-          trace.push(`Skipping symbolic link: ${relPath}`);
-        } else if (entry.isFile() && isManifestFile(entry.name)) {
-          try {
-            const fileContent = await fs.promises.readFile(fullPath, 'utf8');
-            manifestPaths.push(relPath);
-            contents[relPath] = fileContent;
-          } catch (err: unknown) {
-            trace.push(`Read error skipping file ${relPath}: ${err instanceof Error ? err.message : String(err)}`);
-          }
+        const filename = path.join(directory, entry.name);
+        const relative = path.relative(rootDir, filename);
+        if (entry.isSymbolicLink()) {
+          trace.push(`Skipping symbolic link: ${relative}`);
+          continue;
         }
+        if (entry.isDirectory()) {
+          if (!IGNORED_DIRS.has(entry.name)) await scanDir(filename);
+          continue;
+        }
+        if (!entry.isFile() || !isManifestFile(entry.name)) continue;
+        const content = await readManifest(filename, relative, trace);
+        if (content === undefined) continue;
+        manifestPaths.push(relative);
+        contents[relative] = content;
       }
     };
-
-    try {
-      await scanDir(rootDir);
-    } catch (err: any) {
-      trace.push(`Failed scanning directory ${rootDir}: ${err.message}`);
-    }
+    await scanDir(rootDir);
 
     return { manifestPaths, contents };
   }

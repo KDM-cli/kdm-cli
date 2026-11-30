@@ -2,8 +2,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { z } from 'zod';
 import { Type } from '@google/genai';
 import {
-  BaseDeclarativeTool,
-  DeclarativeTool,
   createDeclarativeTool,
   zodToGenAiSchema,
 } from '../tools/declarative-tool';

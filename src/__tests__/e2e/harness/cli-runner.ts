@@ -129,7 +129,6 @@ export async function runCLI(
     stderr += msgs.map((m) => (typeof m === 'object' ? JSON.stringify(m) : String(m))).join(' ') + '\n';
   });
 
-  const origStdoutWrite = process.stdout.write.bind(process.stdout);
   const stdoutWriteSpy = vi
     .spyOn(process.stdout, 'write')
     .mockImplementation(((chunk: any, encoding?: any, cb?: any) => {
@@ -139,7 +138,6 @@ export async function runCLI(
       return true;
     }) as any);
 
-  const origStderrWrite = process.stderr.write.bind(process.stderr);
   const stderrWriteSpy = vi
     .spyOn(process.stderr, 'write')
     .mockImplementation(((chunk: any, encoding?: any, cb?: any) => {

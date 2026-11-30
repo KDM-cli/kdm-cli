@@ -1,47 +1,29 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   MockPythonCouncil,
   translateNDJSONToSubagentProgress,
 } from '../harness';
+import { runAgentCouncilProcess, type CouncilBridgeOptions } from '../../../agent/python-bridge';
 
 describe('Tier 4: Scenario 5 — Multi-Agent Synthesis: Cross-Module Root Cause Analysis', () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it('correlates multi-agent evidence across ingress, cgroups, and liveness probes to diagnose cascading 502 failure', async () => {
     // 1. Generate realistic multi-agent cascading failure sequence
     const events = MockPythonCouncil.createCascadingFailureCouncilEvents();
     const proc = MockPythonCouncil.createMockProcess(events);
 
-    const agentActivity: Record<string, string[]> = {};
-    let finalConsensus: any = null;
-
-    await new Promise<void>((resolve, reject) => {
-      proc.on('error', reject);
-      proc.stdout.on('data', (chunk: Buffer) => {
-        const lines = chunk.toString().trim().split('\n');
-        for (const line of lines) {
-          if (!line) continue;
-          const parsed = JSON.parse(line);
-          const prog = translateNDJSONToSubagentProgress(parsed);
-          if (prog) {
-            if (!agentActivity[prog.agentName]) agentActivity[prog.agentName] = [];
-            if (prog.thought) agentActivity[prog.agentName].push(prog.thought);
-            if (prog.result) agentActivity[prog.agentName].push(prog.result);
-          }
-          if (parsed.event === 'diagnosis_ready') {
-            finalConsensus = parsed.consensus;
-          }
-        }
-      });
-      proc.on('close', () => resolve());
+    const agents = new Set<string>();
+    const finalConsensus = await runAgentCouncilProcess({
+      failureText: 'Ingress reports 502',
+      context: { kind: 'Deployment', name: 'checkout' },
+      spawnFn: vi.fn(() => proc) as CouncilBridgeOptions['spawnFn'],
+      onEvent: event => {
+        const progress = translateNDJSONToSubagentProgress(event);
+        if (progress?.state === 'completed') agents.add(progress.agentName);
+      },
     });
 
     // 2. Verify all 3 specialist agents contributed findings
-    expect(agentActivity['runtime']).toBeDefined();
-    expect(agentActivity['resource']).toBeDefined();
-    expect(agentActivity['config']).toBeDefined();
+    expect(agents).toEqual(new Set(['runtime', 'resource', 'config', 'SynthesizerAgent']));
 
     // 3. Verify consensus diagnosis correlates all three tiers into root cause
     expect(finalConsensus).not.toBeNull();

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { BaseDeclarativeTool, type ToolExecutionContext } from '../tools/declarative-tool.js';
 import { AgentRegistry, defaultAgentRegistry } from './registry.js';
-import type { AgentContext, DelegateToAgentParams } from './types.js';
+import type { AgentContext } from './types.js';
 
 export const DelegateToAgentInputSchema = z.object({
   agent_name: z
@@ -31,6 +31,16 @@ export const DelegateToAgentInputSchema = z.object({
 });
 
 export type DelegateToAgentInput = z.infer<typeof DelegateToAgentInputSchema>;
+
+function parseAgentInput(schema: z.ZodType, raw: unknown, prompt: string): unknown {
+  const result = schema.safeParse(raw);
+  if (result.success) return result.data;
+  for (const candidate of [{ prompt }, prompt]) {
+    const fallback = schema.safeParse(candidate);
+    if (fallback.success) return fallback.data;
+  }
+  throw result.error;
+}
 
 /**
  * AgentTool (`delegate_to_agent`) — Declarative tool enabling orchestrators
@@ -75,41 +85,9 @@ export class AgentTool extends BaseDeclarativeTool<DelegateToAgentInput, any> {
       );
     }
 
-    const { agent_name: _, depth: _d, input: directInput, context: directContext, prompt, ...rest } = input as any;
-
-    let rawInput: unknown;
-    if (directInput !== undefined) {
-      rawInput = directInput;
-    } else if (Object.keys(rest).length > 0) {
-      rawInput = { prompt, ...rest, ...(directContext || {}) };
-    } else {
-      rawInput = { prompt, ...(directContext || {}) };
-    }
-
-    // Validate subagent input against agent's inputSchema
-    let validatedInput: any;
-    try {
-      validatedInput = agent.inputSchema.parse(rawInput);
-    } catch (err) {
-      // Fallback strategies for flexible agent inputs
-      let parsed = false;
-      if (prompt !== undefined) {
-        try {
-          validatedInput = agent.inputSchema.parse({ prompt });
-          parsed = true;
-        } catch {
-          try {
-            validatedInput = agent.inputSchema.parse(prompt);
-            parsed = true;
-          } catch {
-            // keep parsed false
-          }
-        }
-      }
-      if (!parsed) {
-        throw err;
-      }
-    }
+    const { agent_name: _, depth: _d, input: directInput, context: directContext, prompt, ...rest } = input;
+    const rawInput = directInput ?? { prompt, ...rest, ...directContext };
+    const validatedInput = parseAgentInput(agent.inputSchema, rawInput, prompt);
 
     // Construct subagent context
     const agentContext: AgentContext = {

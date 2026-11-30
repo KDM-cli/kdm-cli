@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Command } from 'commander';
 import { registerCopilotCommand } from '../commands/copilot';
-import React from 'react';
 import { render } from 'ink';
 
 // Mock process.stdout.write

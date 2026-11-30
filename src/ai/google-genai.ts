@@ -2,7 +2,6 @@ import { GoogleGenAI, type GoogleGenAIOptions } from '@google/genai';
 import { AIProviderConfig } from '../config/schema';
 import {
   AIClient,
-  FunctionCallPart,
   GeminiSessionOptions,
   GenerateContentOptions,
   ModernAIClient,
@@ -10,7 +9,7 @@ import {
   StructuredOutputOptions,
   ThinkingConfig,
 } from './types';
-import { GeminiSession, normalizeTools } from './gemini-session';
+import { GeminiSession, normalizeTools, parseGeminiChunk } from './gemini-session';
 
 export { normalizeTools };
 
@@ -123,55 +122,11 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
     });
 
     for await (const chunk of stream) {
-      let thoughtDelta = '';
-      let textDelta = '';
-      const functionCalls: FunctionCallPart[] = [];
-
-      if (chunk.candidates && chunk.candidates[0]?.content?.parts) {
-        for (const part of chunk.candidates[0].content.parts) {
-          if (part.thought && part.text) {
-            thoughtDelta += part.text;
-            options?.onThought?.(part.text);
-          } else if (!part.thought && part.text) {
-            textDelta += part.text;
-            options?.onText?.(part.text);
-          }
-          if (part.functionCall) {
-            const fc: FunctionCallPart = {
-              name: part.functionCall.name ?? '',
-              args: (part.functionCall.args as Record<string, unknown>) ?? {},
-              id: part.functionCall.id,
-            };
-            functionCalls.push(fc);
-            options?.onFunctionCall?.(fc);
-          }
-        }
-      }
-
-      if (!textDelta && chunk.text && !thoughtDelta) {
-        textDelta = chunk.text;
-        options?.onText?.(chunk.text);
-      }
-
-      if (chunk.functionCalls && functionCalls.length === 0) {
-        for (const fc of chunk.functionCalls) {
-          const partFc: FunctionCallPart = {
-            name: fc.name ?? '',
-            args: (fc.args as Record<string, unknown>) ?? {},
-            id: fc.id,
-          };
-          functionCalls.push(partFc);
-          options?.onFunctionCall?.(partFc);
-        }
-      }
-
-      yield {
-        text: textDelta || undefined,
-        thought: thoughtDelta || undefined,
-        isThought: Boolean(thoughtDelta),
-        functionCalls: functionCalls.length > 0 ? functionCalls : undefined,
-        finishReason: chunk.candidates?.[0]?.finishReason,
-      };
+      const delta = parseGeminiChunk(chunk);
+      delta.textParts.forEach(text => options?.onText?.(text));
+      delta.thoughts.forEach(thought => options?.onThought?.(thought));
+      delta.calls.forEach(call => options?.onFunctionCall?.(call));
+      yield delta.event;
     }
   }
 
