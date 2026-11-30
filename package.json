@@ -55,7 +55,7 @@
     "commander": "^15.0.0",
     "conf": "^16.0.0",
     "cosmiconfig": "^10.0.1",
-    "diff": "^8.0.3",
+    "diff": "^9.0.0",
     "dockerode": "^5.0.0",
     "ink": "^8.0.0",
     "ink-spinner": "^5.0.0",
