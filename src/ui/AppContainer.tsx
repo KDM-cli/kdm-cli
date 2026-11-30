@@ -49,7 +49,7 @@ export const AppContainer: React.FC<AppContainerProps> = ({
       }
 
       // Tab switching 1 - 4
-      if ((activeTab !== 1 || key.meta) && input >= '1' && input <= '4') {
+      if ((activeTab !== 1 || key.meta) && /^[1-4]$/.test(input)) {
         const nextTab = parseInt(input, 10);
         setActiveTab(nextTab);
         onTabChange?.(nextTab);

@@ -707,4 +707,55 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
     expect(onDecision).toHaveBeenCalledWith('conf-close-001', 'DENY');
     unmount();
   });
+
+  it('advances confirmation focus and restores the composer when the queue empties', async () => {
+    const onDecision = vi.fn();
+    const first: ConfirmationRequest = {
+      id: 'first', toolName: 'k8s_apply_patch', args: {}, riskLevel: 'medium', prompt: 'Apply first?',
+    };
+    const second = { ...first, id: 'second', prompt: 'Apply second?' };
+    let session: ReturnType<typeof useUIState>;
+    function Consumer() {
+      session = useUIState();
+      return <Text>{session.focusedComponent} {session.activeConfirmation?.id}</Text>;
+    }
+    const { wait, getLastFrame, unmount } = renderTUI(
+      <UIStateProvider onDecision={onDecision}><Consumer /></UIStateProvider>
+    );
+    try {
+      session!.enqueueConfirmation(first);
+      session!.enqueueConfirmation(first);
+      session!.openConfirmation(second);
+      await wait();
+      expect(session!.confirmationQueue).toHaveLength(2);
+      expect(getLastFrame()).toContain('confirmationQueue first');
+
+      session!.resolveConfirmation('first', 'ALLOW');
+      await wait();
+      expect(getLastFrame()).toContain('confirmationQueue second');
+      session!.closeConfirmation();
+      await wait();
+      expect(getLastFrame()).toContain('composer');
+      expect(onDecision.mock.calls).toEqual([['first', 'ALLOW'], ['second', 'DENY']]);
+
+      session!.toggleHelp();
+      session!.setCardExpanded('runtime', false);
+      session!.toggleCardExpansion('config');
+      session!.setActiveTab(2);
+      session!.setTerminalDimensions({ columns: 90, rows: 25 });
+      session!.expandAllCards();
+      await wait();
+      expect(session!.isHelpOpen).toBe(true);
+      expect(session!.expandedCards).toEqual({ runtime: true, config: true });
+      expect(session!.terminalDimensions).toEqual({ columns: 90, rows: 25 });
+      expect(session!.activeTab).toBe(2);
+      session!.collapseAllCards();
+      session!.toggleHelp();
+      await wait();
+      expect(session!.expandedCards).toEqual({});
+      expect(session!.isHelpOpen).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
 });

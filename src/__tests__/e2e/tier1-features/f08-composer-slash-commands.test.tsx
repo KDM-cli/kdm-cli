@@ -31,7 +31,7 @@ describe('Tier 1: F-08 Interactive Prompt & Slash Command Composer', () => {
     await wait(50);
 
     const output = getCleanOutput();
-    expect(output).toContain('Available Slash Commands:');
+    expect(output).toContain('Available Commands:');
     expect(output).toContain('/pods');
     expect(output).toContain('/containers');
     expect(output).toContain('/watch');
@@ -89,14 +89,14 @@ describe('Tier 1: F-08 Interactive Prompt & Slash Command Composer', () => {
     // Type partial slash command
     sendKey('/po');
     await wait(20);
-    expect(getLastFrame()).toContain('Available Slash Commands:');
+    expect(getLastFrame()).toContain('Available Commands:');
 
     // Press Escape
     stdin.sendEscape();
     await wait(50);
 
     const output = getLastFrame();
-    expect(output).not.toContain('Available Slash Commands:');
+    expect(output).not.toContain('Available Commands:');
     expect(output).toContain('/po'); // Buffer preserved
     unmount();
   });

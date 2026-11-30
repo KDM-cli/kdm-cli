@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, type FC } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useInput, type Key } from 'ink';
 
 export interface SlashCommandDefinition {
   command: string;
@@ -71,6 +71,18 @@ export interface ComposerProps {
   terminalWidth?: number;
 }
 
+function isSlashPrefix(buffer: string) {
+  return buffer.startsWith('/') && !buffer.includes(' ');
+}
+
+function isNewline(input: string, key: Key) {
+  return key.return ? key.shift || key.meta : input === '\n';
+}
+
+function isPrintable(input: string, key: Key) {
+  return Boolean(input) && !key.ctrl && !key.meta;
+}
+
 /**
  * Composer component:
  * Interactive multiline command prompt with history traversal (Up/Down),
@@ -90,14 +102,20 @@ export const Composer: FC<ComposerProps> = ({
   maxBufferLength = 10000,
   terminalWidth,
 }) => {
-  const [buffer, setBuffer] = useState(initialValue);
-  const [draftBuffer, setDraftBuffer] = useState('');
-  const [historyIndex, setHistoryIndex] = useState(-1);
+  const [buffer, renderBuffer] = useState(initialValue);
+  const inputBuffer = useRef(initialValue);
+  const draftBuffer = useRef('');
+  const historyIndex = useRef(-1);
   const [showAutocomplete, setShowAutocomplete] = useState(false);
   const [autocompleteIndex, setAutocompleteIndex] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const isSubmittingRef = useRef(false);
+
+  function setBuffer(value: string) {
+    inputBuffer.current = value;
+    renderBuffer(value);
+  }
 
   // Normalize commands list
   const allCommands: SlashCommandDefinition[] = (commands ??
@@ -108,7 +126,7 @@ export const Composer: FC<ComposerProps> = ({
   const registeredCommandNames = allCommands.map((c) => c.command);
 
   // Filter commands by active buffer prefix
-  const filteredCommands = buffer.startsWith('/') && !buffer.includes(' ')
+  const filteredCommands = isSlashPrefix(buffer)
     ? allCommands.filter((c) => c.command.startsWith(buffer.trim()))
     : [];
 
@@ -120,155 +138,93 @@ export const Composer: FC<ComposerProps> = ({
     }
   }, [filteredCommands.length, autocompleteIndex]);
 
-  useInput((input, key) => {
-    if (disabled || !isFocused) return;
+  const menuOpen = showAutocomplete && filteredCommands.length > 0;
 
-    // 1. Shift+Enter / Alt+Enter multiline insertion OR explicit newline character
-    if ((key.return && (key.shift || key.meta)) || (input === '\n' && !key.return)) {
-      setBuffer((prev) => {
-        if (prev.length >= maxBufferLength) return prev;
-        return prev + '\n';
-      });
+  function completeCommand() {
+    const selected = filteredCommands[autocompleteIndex] ?? filteredCommands[0];
+    if (!menuOpen || !selected) return false;
+    setBuffer(selected.command + ' ');
+    setShowAutocomplete(false);
+    return true;
+  }
+
+  function submit() {
+    if (completeCommand() || isSubmittingRef.current) return;
+    const trimmed = inputBuffer.current.trim();
+    if (!trimmed) return;
+    const parsed = parseSlashCommand(trimmed);
+    if (parsed) {
+      const validation = executeSlashCommand(parsed.command, registeredCommandNames);
+      if (!validation.success) {
+        setErrorMessage(validation.error ?? 'Unknown command');
+        return;
+      }
+      onSlashCommand?.(parsed.command, parsed.args);
+    }
+    isSubmittingRef.current = true;
+    onSubmit(trimmed);
+    setBuffer('');
+    draftBuffer.current = '';
+    historyIndex.current = -1;
+    setShowAutocomplete(false);
+    setErrorMessage(null);
+    setTimeout(() => { isSubmittingRef.current = false; }, 50);
+  }
+
+  function navigate(direction: -1 | 1) {
+    if (menuOpen) {
+      const count = filteredCommands.length;
+      setAutocompleteIndex(index => (index + direction + count) % count);
       return;
     }
+    navigateHistory(direction);
+  }
 
-    // 2. Pure Enter (Submit or Complete Autocomplete)
-    if (key.return) {
-      if (showAutocomplete && filteredCommands.length > 0 && autocompleteIndex >= 0) {
-        const selected = filteredCommands[autocompleteIndex]?.command || filteredCommands[0]?.command;
-        if (selected) {
-          setBuffer(selected + ' ');
-          setShowAutocomplete(false);
-          return;
-        }
-      }
+  function navigateHistory(direction: -1 | 1) {
+    const index = historyIndex.current;
+    if (!history.length || (direction === 1 && index === -1)) return;
+    if (index === -1) draftBuffer.current = inputBuffer.current;
+    const current = index === -1 ? history.length : Math.min(index, history.length - 1);
+    const next = Math.max(0, current + direction);
+    if (next >= history.length) {
+      historyIndex.current = -1;
+      setBuffer(draftBuffer.current);
+      return;
+    }
+    historyIndex.current = next;
+    setBuffer(history[next]);
+  }
 
-      // Debounce rapid double Enter
-      if (isSubmittingRef.current) return;
+  function append(input: string, showSuggestions: boolean) {
+    const next = (inputBuffer.current + input).slice(0, maxBufferLength);
+    setBuffer(next);
+    setShowAutocomplete(showSuggestions && isSlashPrefix(next));
+    setErrorMessage(null);
+  }
 
-      const trimmed = buffer.trim();
-      if (!trimmed) return; // Ignore whitespace-only
-
-      // Slash command evaluation
-      if (trimmed.startsWith('/')) {
-        const parsed = parseSlashCommand(trimmed);
-        if (parsed) {
-          const validation = executeSlashCommand(parsed.command, registeredCommandNames);
-          if (!validation.success) {
-            setErrorMessage(validation.error || 'Unknown command');
-            return;
-          }
-          onSlashCommand?.(parsed.command, parsed.args);
-        }
-      }
-
-      isSubmittingRef.current = true;
-      onSubmit(trimmed);
-      setBuffer('');
-      setDraftBuffer('');
-      setHistoryIndex(-1);
+  useInput((input, key) => {
+    if (isNewline(input, key)) return append('\n', false);
+    if (key.return || /^\r+$/.test(input)) return submit();
+    if (key.tab) {
+      completeCommand();
+      return;
+    }
+    if (key.escape) {
       setShowAutocomplete(false);
       setErrorMessage(null);
-
-      setTimeout(() => {
-        isSubmittingRef.current = false;
-      }, 50);
       return;
     }
-
-    // 3. Tab: Complete active slash command
-    if (key.tab) {
-      if (showAutocomplete && filteredCommands.length > 0) {
-        const selected = filteredCommands[autocompleteIndex]?.command || filteredCommands[0]?.command;
-        if (selected) {
-          setBuffer(selected + ' ');
-          setShowAutocomplete(false);
-          return;
-        }
-      }
-      return;
-    }
-
-    // 4. Escape: Dismiss autocomplete and clear errors, preserve buffer
-    if (key.escape) {
-      if (showAutocomplete) {
-        setShowAutocomplete(false);
-        return;
-      }
-      setErrorMessage(null);
-      return;
-    }
-
-    // 5. Up Arrow: Autocomplete navigation or history traversal
-    if (key.upArrow) {
-      if (showAutocomplete && filteredCommands.length > 0) {
-        setAutocompleteIndex((prev) => (prev > 0 ? prev - 1 : filteredCommands.length - 1));
-        return;
-      }
-
-      if (history.length > 0) {
-        if (historyIndex === -1) {
-          setDraftBuffer(buffer);
-          const nextIdx = history.length - 1;
-          setHistoryIndex(nextIdx);
-          setBuffer(history[nextIdx]);
-        } else if (historyIndex > 0) {
-          const nextIdx = historyIndex - 1;
-          setHistoryIndex(nextIdx);
-          setBuffer(history[nextIdx]);
-        }
-      }
-      return;
-    }
-
-    // 6. Down Arrow: Autocomplete navigation or history forward traversal
-    if (key.downArrow) {
-      if (showAutocomplete && filteredCommands.length > 0) {
-        setAutocompleteIndex((prev) => (prev < filteredCommands.length - 1 ? prev + 1 : 0));
-        return;
-      }
-
-      if (historyIndex !== -1) {
-        const nextIdx = historyIndex + 1;
-        if (nextIdx >= history.length) {
-          setHistoryIndex(-1);
-          setBuffer(draftBuffer);
-        } else {
-          setHistoryIndex(nextIdx);
-          setBuffer(history[nextIdx]);
-        }
-      }
-      return;
-    }
-
-    // 7. Backspace / Delete
+    if (key.upArrow) return navigate(-1);
+    if (key.downArrow) return navigate(1);
     if (key.backspace || key.delete) {
-      setBuffer((prev) => {
-        const next = prev.slice(0, -1);
-        if (!next.startsWith('/') || next.includes(' ')) {
-          setShowAutocomplete(false);
-        }
-        return next;
-      });
+      const next = inputBuffer.current.slice(0, -1);
+      setBuffer(next);
+      setShowAutocomplete(isSlashPrefix(next));
       setErrorMessage(null);
       return;
     }
-
-    // 8. Printable character typing
-    if (input && !key.ctrl && !key.meta) {
-      setErrorMessage(null);
-      setBuffer((prev) => {
-        if (prev.length >= maxBufferLength) return prev;
-        const next = (prev + input).slice(0, maxBufferLength);
-        if (next.startsWith('/') && !next.includes(' ')) {
-          setShowAutocomplete(true);
-        } else {
-          setShowAutocomplete(false);
-        }
-        return next;
-      });
-    }
-  });
+    if (isPrintable(input, key)) append(input, true);
+  }, { isActive: isFocused && !disabled });
 
   const safeTerminalWidth = terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
 
@@ -281,7 +237,7 @@ export const Composer: FC<ComposerProps> = ({
       width={safeTerminalWidth}
     >
       {/* Slash Autocomplete Suggestions Dropdown */}
-      {showAutocomplete && filteredCommands.length > 0 ? (
+      {menuOpen ? (
         <Box flexDirection="column" marginBottom={1} borderStyle="single" borderColor="blue" paddingX={1}>
           <Text dimColor>Available Commands:</Text>
           {filteredCommands.map((item, idx) => (

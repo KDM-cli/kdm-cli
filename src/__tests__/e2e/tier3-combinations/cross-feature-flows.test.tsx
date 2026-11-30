@@ -55,13 +55,13 @@ describe('Tier 3: Cross-Feature Interactions & Pairwise Integration Flows', () =
     expect(submittedCommand).toBe('/pods -n staging');
 
     const parsed = parseSlashCommand(submittedCommand);
-    expect(parsed.command).toBe('/pods');
-    expect(parsed.options.namespace).toBe('staging');
+    expect(parsed?.command).toBe('/pods');
+    expect(parsed?.args).toEqual(['-n', 'staging']);
 
     const registry = new DeclarativeToolRegistry();
     registry.register(k8sListPodsTool);
 
-    const result = await registry.invoke('k8s_list_pods', { namespace: parsed.options.namespace });
+    const result = await registry.invoke('k8s_list_pods', { namespace: parsed?.args[1] });
     expect(result.namespace).toBe('staging');
     expect(result.pods).toHaveLength(2);
   });
@@ -224,7 +224,7 @@ describe('Tier 3: Cross-Feature Interactions & Pairwise Integration Flows', () =
     expect(toolResult.state).toBe('restarting');
   });
 
-  it('TC-E2E-T3-PAIR-07: Composer Autocomplete -> Slash Command /analyze with Target Flag (F-08 + F-10)', async () => {
+  it('TC-E2E-T3-PAIR-07: Composer accepts /analyze with an explicit workload', async () => {
     let submittedCommand = '';
     const { sendKey, stdin, wait, unmount, getLastFrame } = renderTUI(
       <ComposerView onSubmit={(cmd) => { submittedCommand = cmd; }} />
@@ -232,31 +232,22 @@ describe('Tier 3: Cross-Feature Interactions & Pairwise Integration Flows', () =
 
     sendKey('/an');
     await wait(20);
-    expect(getLastFrame()).toContain('Available Slash Commands:');
+    expect(getLastFrame()).toContain('Available Commands:');
     expect(getLastFrame()).toContain('/analyze');
 
-    sendKey('alyze --target pod/payment-service -n production');
+    sendKey('alyze pod/payment-service');
     await wait(20);
-    expect(getLastFrame()).toContain('/analyze --target pod/payment-service -n production');
+    expect(getLastFrame()).toContain('/analyze pod/payment-service');
 
     stdin.sendEnter();
     await wait(50);
     unmount();
 
-    expect(submittedCommand).toBe('/analyze --target pod/payment-service -n production');
+    expect(submittedCommand).toBe('/analyze pod/payment-service');
 
     const parsed = parseSlashCommand(submittedCommand);
-    expect(parsed.command).toBe('/analyze');
-    expect(parsed.options.target).toBe('pod/payment-service');
-    expect(parsed.options.namespace).toBe('production');
-
-    const triageContext = {
-      targetResource: parsed.options.target,
-      namespace: parsed.options.namespace,
-      initiatedFrom: 'composer_slash_command',
-    };
-    expect(triageContext.targetResource).toBe('pod/payment-service');
-    expect(triageContext.namespace).toBe('production');
+    expect(parsed?.command).toBe('/analyze');
+    expect(parsed?.args).toEqual(['pod/payment-service']);
   });
 
   it('TC-E2E-T3-PAIR-08: Codebase Investigator -> Multi-Agent Council Synthesis (F-05 + F-04)', async () => {

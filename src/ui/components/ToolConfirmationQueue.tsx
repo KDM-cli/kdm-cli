@@ -38,7 +38,7 @@ export interface ToolConfirmationQueueProps {
 export function evaluateSafetyPolicy(command: string): { allowed: boolean; violation?: string } {
   const destructivePatterns = [
     /\brm\s+(?:.*?\s+)?(-[a-z0-9]*r[a-z0-9]*f[a-z0-9]*|-[a-z0-9]*f[a-z0-9]*r[a-z0-9]*|-[a-z0-9]*r[a-z0-9]*\s+-[a-z0-9]*f[a-z0-9]*|-[a-z0-9]*f[a-z0-9]*\s+-[a-z0-9]*r[a-z0-9]*|--recursive\s+--force|--force\s+--recursive)(?:\s+.*?)*\s+\//i,
-    /\bkubectl\s+delete\s+(namespace|ns)\s+(kube-system|default|production)\b/i,
+    /\bkubectl\s+delete\s+(namespaces?|ns)\s+(kube-system|default|production)\b/i,
     /mkfs/i,
     /dd\s+if=/i,
   ];
@@ -78,12 +78,10 @@ export const ToolConfirmationQueue: FC<ToolConfirmationQueueProps> = ({
   const [internalIndex, setInternalIndex] = useState(currentIndex);
   const currentRequest = allRequests[internalIndex];
 
-  const [decided, setDecided] = useState<ConfirmationDecision | null>(null);
   const handledRef = useRef(false);
 
   useEffect(() => {
     handledRef.current = false;
-    setDecided(null);
     setInternalIndex((prev) => {
       const maxIndex = Math.max(0, allRequests.length - 1);
       return Math.min(prev, maxIndex);
@@ -111,7 +109,6 @@ export const ToolConfirmationQueue: FC<ToolConfirmationQueueProps> = ({
 
     const applyDecision = (decision: ConfirmationDecision) => {
       handledRef.current = true;
-      setDecided(decision);
       const decidingId = currentRequest.id;
       onDecision(decision, currentRequest);
       onResolve?.(currentRequest.id, decision);
@@ -125,34 +122,23 @@ export const ToolConfirmationQueue: FC<ToolConfirmationQueueProps> = ({
             const maxIndex = Math.max(0, currentList.length - 1);
             return Math.min(next, maxIndex);
           });
-          setDecided(null);
           handledRef.current = false;
         }, 30);
       }
     };
 
-    if (!policy.allowed) {
-      // Destructive command blocked by policy: only DENY keystrokes allowed
-      if (lower === 'n' || key.escape || key.return) {
-        applyDecision('DENY');
-      } else if (key.ctrl && lower === 'c') {
-        onAbort?.();
-        applyDecision('DENY');
-      }
-      return;
-    }
-
-    if (lower === 'y') {
-      applyDecision('ALLOW');
-    } else if (lower === 'n' || key.escape || key.return) {
-      applyDecision('DENY');
-    } else if (lower === 'e') {
-      applyDecision('EDIT');
-    } else if (key.ctrl && lower === 'c') {
+    if (key.ctrl && lower === 'c') {
       onAbort?.();
       applyDecision('DENY');
+      return;
     }
-    // Unrecognized keystrokes are ignored; prompt remains active
+    if (lower === 'n' || key.escape || key.return) {
+      applyDecision('DENY');
+      return;
+    }
+    if (!policy.allowed) return;
+    if (lower === 'y') applyDecision('ALLOW');
+    if (lower === 'e') applyDecision('EDIT');
   });
 
   const safeTerminalWidth = terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;

@@ -73,14 +73,30 @@ export function parseDiffWithLineNumbers(diffText: string): DiffLine[] {
         newLine: currentNewLine,
         content: line,
       });
-    } else if (line.startsWith('\\')) {
-      result.push({ type: 'other', content: line });
     } else {
       result.push({ type: 'other', content: line });
     }
   }
 
   return result;
+}
+
+const diffColors: Record<string, string> = { '+': 'green', '-': 'red', '@@': 'cyan', '---': 'yellow', '+++': 'yellow' };
+
+function diffLineColor(line: string) {
+  return diffColors[line.slice(0, 3)] ?? diffColors[line.slice(0, 2)] ?? diffColors[line[0]];
+}
+
+function renderDiffLine(line: string, index: number, color?: string, parsed?: DiffLine, width = 0) {
+  const key = `diff-line-${index}`;
+  if (!parsed) return <Text key={key} color={color}>{line}</Text>;
+  const number = parsed.newLine ?? parsed.oldLine ?? '';
+  return (
+    <Box key={key} flexDirection="row">
+      <Text dimColor>{String(number).padStart(width)} </Text>
+      <Text color={color}>{line}</Text>
+    </Box>
+  );
 }
 
 /**
@@ -165,40 +181,9 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
       </Box>
 
       {/* Diff Lines */}
-      {displayLines.map((line, idx) => {
-        let color: string | undefined = undefined;
-
-        if (!disableColor) {
-          if (line.startsWith('+') && !line.startsWith('+++')) {
-            color = 'green';
-          } else if (line.startsWith('-') && !line.startsWith('---')) {
-            color = 'red';
-          } else if (line.startsWith('@@')) {
-            color = 'cyan';
-          } else if (line.startsWith('---') || line.startsWith('+++')) {
-            color = 'yellow';
-          }
-        }
-
-        if (showLineNumbers && idx < parsedLines.length) {
-          const parsed = parsedLines[idx];
-          const lineNum = parsed?.newLine || parsed?.oldLine || '';
-          const gutter = lineNum ? String(lineNum).padStart(gutterWidth) : ' '.repeat(gutterWidth);
-
-          return (
-            <Box key={`diff-line-${idx}`} flexDirection="row">
-              <Text dimColor>{gutter} </Text>
-              <Text color={color}>{line}</Text>
-            </Box>
-          );
-        }
-
-        return (
-          <Text key={`diff-line-${idx}`} color={color}>
-            {line}
-          </Text>
-        );
-      })}
+      {displayLines.map((line, index) =>
+        renderDiffLine(line, index, disableColor ? undefined : diffLineColor(line), parsedLines[index], gutterWidth)
+      )}
 
       {/* Truncation notice */}
       {remainingCount > 0 ? (

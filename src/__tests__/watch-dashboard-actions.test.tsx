@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'ink';
 import { Readable, Writable } from 'node:stream';
 import { WatchDashboard } from '../ui/WatchDashboard';
+import { CopilotShell } from '../ui/CopilotShell';
 
 const k8sApiMock = vi.hoisted(() => ({
   deleteNamespacedPod: vi.fn(async () => undefined),
@@ -15,6 +16,7 @@ const getCompletion = vi.hoisted(() => vi.fn(async () => 'Container exited with 
 vi.mock('../ai/factory', () => ({ createAIClient: vi.fn(async () => ({ getCompletion })) }));
 vi.mock('../docker/client', () => ({
   getDockerClient: () => ({ getContainer: () => ({ inspect: inspectDocker }) }),
+  checkDockerConnection: vi.fn(async () => true),
 }));
 
 vi.mock('../kubernetes/pods', () => ({
@@ -28,6 +30,7 @@ vi.mock('../docker/containers', () => ({
 }));
 vi.mock('../kubernetes/client', () => ({
   getK8sApi: vi.fn(() => k8sApiMock),
+  checkK8sConnection: vi.fn(async () => false),
 }));
 
 class TestStdout extends Writable {
@@ -119,5 +122,23 @@ describe('WatchDashboard actions', () => {
     expect(inspectDocker).toHaveBeenCalledOnce();
     expect(getCompletion).toHaveBeenCalledWith(expect.stringContaining('"exitCode":42'));
     expect(stdout.output).toContain('Container exited with code 42');
+  });
+
+  it.each([
+    ['/pods -n default', 'default/api-pod'],
+    ['/pods -n missing', 'No matching pods.'],
+    ['/containers', 'redis  Exited (42)'],
+    ['/health', 'Kubernetes connected: false'],
+    ['/help', 'Inspect Kubernetes pods'],
+  ])('renders the result of %s in the Copilot composer', async (command, result) => {
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    app = render(<CopilotShell />, { stdin: stdin as any, stdout: stdout as any, debug: true });
+    await wait();
+    stdin.send(command + ' ');
+    await wait();
+    stdin.send('\r');
+    await wait();
+    expect(stdout.output).toContain(result);
   });
 });

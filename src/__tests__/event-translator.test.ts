@@ -11,6 +11,26 @@ import type { NDJSONEvent, SubagentProgress, AgentEvent } from '../agent/types.j
 describe('EventTranslator (F-04)', () => {
   const timestamp = '2026-11-15T12:00:00Z';
 
+  it('assembles an event when a multibyte character spans chunks', () => {
+    const translator = new EventTranslator();
+    const message = 'Reading logs 🔍';
+    const data = Buffer.from(JSON.stringify({ event: 'agent_progress', role: 'runtime', message, timestamp }) + '\n');
+    const boundary = data.indexOf(Buffer.from('🔍')) + 2;
+    expect(translator.pushChunk(data.subarray(0, boundary))).toEqual([]);
+    expect(translator.pushChunk(data.subarray(boundary))).toEqual([
+      { agentName: 'runtime', state: 'running', thought: message },
+    ]);
+  });
+
+  it.each([
+    [{ type: 'progress', agent: 'runtime', message: 'working' }, { state: 'running', thought: 'working' }],
+    [{ type: 'agent_completed', finding: { role: 'config', summary: 'checked' } }, { agentName: 'config', state: 'completed', result: 'checked' }],
+    [{ type: 'complete', consensus: { rootCause: 'Memory limit' } }, { agentName: 'SynthesizerAgent', result: 'Memory limit' }],
+    [{ type: 'error', message: 'disconnected' }, { agentName: 'council', state: 'error', result: 'disconnected' }],
+  ])('interprets legacy council event %#', (event, expected) => {
+    expect(translateNDJSONToSubagentProgress(JSON.stringify(event))).toMatchObject(expected);
+  });
+
   it('TC-EVT-01: Translate agent_start to SubagentProgress', () => {
     const event: NDJSONEvent = {
       event: 'agent_start',

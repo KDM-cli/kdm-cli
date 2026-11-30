@@ -10,11 +10,12 @@
  * - Complete compliance with PROJECT.md § Interface Contracts.
  */
 
-import { parseNDJSONLine } from './event-schema.js';
+import { StringDecoder } from 'node:string_decoder';
 import type {
   NDJSONEvent,
   SubagentProgress,
   AgentEvent,
+  AgentRole,
   ConsensusDiagnosis,
 } from './types.js';
 
@@ -30,371 +31,167 @@ function utcIso(): string {
  * @param event Parsed NDJSONEvent object or raw line string.
  * @returns SubagentProgress object or null if event is non-subagent or unparseable.
  */
-export function translateNDJSONToSubagentProgress(event: any): SubagentProgress | null {
+export function translateNDJSONToSubagentProgress(event: unknown): SubagentProgress | null {
+  return translateProgress(readEvent(event));
+}
+
+type EventFields = Record<string, unknown>;
+type ProgressTranslator = (event: EventFields) => SubagentProgress | null;
+
+function asFields(value: unknown): EventFields | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as EventFields : undefined;
+}
+
+function startProgress(event: EventFields): SubagentProgress {
+  return { agentName: String(event.role ?? 'council'), state: 'running', thought: String(event.message ?? '') };
+}
+
+function toolProgress(event: EventFields, toolCall: NonNullable<SubagentProgress['toolCall']>): SubagentProgress {
+  return { agentName: String(event.role ?? 'council'), state: 'running', toolCall };
+}
+
+function completedDiagnosis(event: EventFields, fallback: string): SubagentProgress {
+  const rootCause = asFields(event.consensus)?.rootCause;
+  return { agentName: 'SynthesizerAgent', state: 'completed', result: String(rootCause ?? fallback) };
+}
+
+const councilProgress: Record<string, ProgressTranslator> = {
+  agent_start: startProgress,
+  agent_progress: startProgress,
+  agent_tool_call: event => toolProgress(event, {
+    name: String(event.tool ?? ''),
+    args: asFields(event.args) ?? {},
+    status: 'running',
+  }),
+  agent_tool_result: event => toolProgress(event, {
+    name: String(event.tool ?? ''),
+    args: {},
+    status: 'success',
+    output: `completed in ${event.durationMs}ms`,
+  }),
+  agent_complete: event => ({
+    agentName: String(event.role ?? 'council'), state: 'completed', result: String(event.summary ?? ''),
+  }),
+  agent_failed: event => ({
+    agentName: String(event.role ?? 'council'), state: 'error', result: String(event.error ?? ''),
+  }),
+  diagnosis_ready: event => completedDiagnosis(event, 'Consensus diagnosis formulated'),
+  error: event => event.fatal === true
+    ? { agentName: 'council', state: 'error', result: String(event.message ?? '') }
+    : null,
+};
+
+const legacyProgress: Record<string, ProgressTranslator> = {
+  progress: event => startProgress({ role: event.agent || event.role, message: event.message }),
+  agent_completed: event => {
+    const finding = asFields(event.finding);
+    const agentName = String(event.agent || finding?.role || 'council');
+    return { agentName, state: 'completed', result: String(finding?.summary || `${agentName} finished inspection`) };
+  },
+  complete: event => completedDiagnosis(event, 'Consensus complete'),
+  error: event => ({ agentName: 'council', state: 'error', result: String(event.message || 'Unknown error') }),
+};
+
+function translateProgress(event: EventFields | undefined): SubagentProgress | null {
   if (!event) return null;
+  const modern = typeof event.event === 'string';
+  const label = modern ? event.event : event.type;
+  const translators = modern ? councilProgress : legacyProgress;
+  if (typeof label !== 'string' || !Object.hasOwn(translators, label)) return null;
+  return translators[label](event);
+}
 
-  let resolvedEvent: any = event;
-  if (typeof event === 'string') {
-    resolvedEvent = parseNDJSONLine(event);
-    if (!resolvedEvent) {
-      try {
-        resolvedEvent = JSON.parse(event.trim());
-      } catch {
-        return null;
-      }
-    }
+function readEvent(event: unknown): EventFields | undefined {
+  if (typeof event !== 'string') return asFields(event);
+  try {
+    return asFields(JSON.parse(event));
+  } catch {
+    return undefined;
   }
+}
 
-  if (typeof resolvedEvent !== 'object' || resolvedEvent === null) {
-    return null;
+/** Translates a KDM NDJSON event into a gemini-cli AgentEvent. */
+export function translateNDJSONToAgentEvent(input: unknown): AgentEvent | null {
+  const event = readEvent(input);
+  const progress = translateProgress(event);
+  if (!event || !progress) return null;
+
+  const common = { agentName: progress.agentName, timestamp: typeof event.timestamp === 'string' ? event.timestamp : utcIso() };
+  const translated = progress.toolCall
+    ? makeToolEvent(progress.toolCall)
+    : makeAgentEvent(event, progress);
+  return { ...common, ...translated };
+}
+
+function makeToolEvent(tool: NonNullable<SubagentProgress['toolCall']>): Pick<AgentEvent, 'type' | 'payload'> {
+  return tool.status === 'running'
+    ? { type: 'tool_call', payload: { tool: tool.name, args: tool.args } }
+    : { type: 'tool_result', payload: { tool: tool.name, output: tool.output } };
+}
+
+function makeAgentEvent(event: EventFields, progress: SubagentProgress): Pick<AgentEvent, 'type' | 'payload'> {
+  const { thought, result } = progress;
+  if (event.event === 'agent_start') return { type: 'agent_start', payload: { message: thought } };
+  if (event.event === 'diagnosis_ready') {
+    return { type: 'diagnosis_ready', payload: { result, consensus: event.consensus as ConsensusDiagnosis } };
   }
-
-  // Handle standard Phase 11 NDJSON events
-  if ('event' in resolvedEvent && typeof resolvedEvent.event === 'string') {
-    switch (resolvedEvent.event) {
-      case 'agent_start':
-        return {
-          agentName: resolvedEvent.role,
-          state: 'running',
-          thought: resolvedEvent.message,
-        };
-
-      case 'agent_tool_call':
-        return {
-          agentName: resolvedEvent.role,
-          state: 'running',
-          toolCall: {
-            name: resolvedEvent.tool,
-            args:
-              resolvedEvent.args &&
-              typeof resolvedEvent.args === 'object' &&
-              !Array.isArray(resolvedEvent.args)
-                ? resolvedEvent.args
-                : {},
-            status: 'running',
-          },
-        };
-
-      case 'agent_tool_result':
-        return {
-          agentName: resolvedEvent.role,
-          state: 'running',
-          toolCall: {
-            name: resolvedEvent.tool,
-            args: {},
-            status: 'success',
-            output: `completed in ${resolvedEvent.durationMs}ms`,
-          },
-        };
-
-      case 'agent_progress':
-        return {
-          agentName: resolvedEvent.role,
-          state: 'running',
-          thought: resolvedEvent.message,
-        };
-
-      case 'agent_complete':
-        return {
-          agentName: resolvedEvent.role,
-          state: 'completed',
-          result: resolvedEvent.summary,
-        };
-
-      case 'agent_failed':
-        return {
-          agentName: resolvedEvent.role,
-          state: 'error',
-          result: resolvedEvent.error,
-        };
-
-      case 'diagnosis_ready':
-        return {
-          agentName: 'SynthesizerAgent',
-          state: 'completed',
-          result: resolvedEvent.consensus?.rootCause ?? 'Consensus diagnosis formulated',
-        };
-
-      case 'analysis_start':
-      case 'evidence_collected':
-      case 'rule_matched':
-        return null;
-
-      case 'error':
-        return resolvedEvent.fatal
-          ? {
-              agentName: 'council',
-              state: 'error',
-              result: resolvedEvent.message,
-            }
-          : null;
-
-      default:
-        return null;
-    }
-  }
-
-  // Handle backward-compatible legacy Python council events (type: progress / agent_completed / complete)
-  if ('type' in resolvedEvent && typeof resolvedEvent.type === 'string') {
-    switch (resolvedEvent.type) {
-      case 'progress':
-        return {
-          agentName: String(resolvedEvent.agent || resolvedEvent.role || 'council'),
-          state: 'running',
-          thought: String(resolvedEvent.message || ''),
-        };
-
-      case 'agent_completed': {
-        const finding = resolvedEvent.finding || {};
-        return {
-          agentName: String(resolvedEvent.agent || finding.role || 'council'),
-          state: 'completed',
-          result: String(finding.summary || `${resolvedEvent.agent} finished inspection`),
-        };
-      }
-
-      case 'complete':
-        return {
-          agentName: 'SynthesizerAgent',
-          state: 'completed',
-          result: resolvedEvent.consensus?.rootCause ?? 'Consensus complete',
-        };
-
-      case 'error':
-        return {
-          agentName: 'council',
-          state: 'error',
-          result: String(resolvedEvent.message || 'Unknown error'),
-        };
-
-      default:
-        return null;
-    }
-  }
-
-  return null;
+  const states: Record<SubagentProgress['state'], Pick<AgentEvent, 'type' | 'payload'>> = {
+    running: { type: 'thought', payload: { thought } },
+    completed: { type: 'agent_complete', payload: { summary: result, result } },
+    error: { type: 'agent_error', payload: { error: result } },
+    cancelled: { type: 'agent_cancelled', payload: { message: result } },
+  };
+  return states[progress.state];
 }
 
 /**
  * Translates a KDM NDJSON event into a gemini-cli AgentEvent.
  */
-export function translateNDJSONToAgentEvent(event: any): AgentEvent | null {
-  const progress = translateNDJSONToSubagentProgress(event);
-  if (!progress) return null;
-
-  const timestamp = event?.timestamp || utcIso();
-
-  if (progress.toolCall) {
-    if (progress.toolCall.status === 'running') {
-      return {
-        agentName: progress.agentName,
-        type: 'tool_call',
-        timestamp,
-        payload: {
-          tool: progress.toolCall.name,
-          args: progress.toolCall.args,
-        },
-      };
-    }
-    return {
-      agentName: progress.agentName,
-      type: 'tool_result',
-      timestamp,
-      payload: {
-        tool: progress.toolCall.name,
-        output: progress.toolCall.output,
-      },
-    };
-  }
-
-  if (progress.state === 'running') {
-    if (event?.event === 'agent_start') {
-      return {
-        agentName: progress.agentName,
-        type: 'agent_start',
-        timestamp,
-        payload: { message: progress.thought },
-      };
-    }
-    return {
-      agentName: progress.agentName,
-      type: 'thought',
-      timestamp,
-      payload: { thought: progress.thought },
-    };
-  }
-
-  if (progress.state === 'completed') {
-    if (event?.event === 'diagnosis_ready') {
-      return {
-        agentName: progress.agentName,
-        type: 'diagnosis_ready',
-        timestamp,
-        payload: {
-          consensus: event.consensus,
-          result: progress.result,
-        },
-      };
-    }
-    return {
-      agentName: progress.agentName,
-      type: 'agent_complete',
-      timestamp,
-      payload: {
-        summary: progress.result,
-        result: progress.result,
-      },
-    };
-  }
-
-  if (progress.state === 'error') {
-    return {
-      agentName: progress.agentName,
-      type: 'agent_error',
-      timestamp,
-      payload: { error: progress.result },
-    };
-  }
-
-  if (progress.state === 'cancelled') {
-    return {
-      agentName: progress.agentName,
-      type: 'agent_cancelled',
-      timestamp,
-      payload: { message: progress.result },
-    };
-  }
-
-  return null;
-}
 
 /**
  * Translates a gemini-cli AgentEvent into a KDM NDJSONEvent.
  */
+type AgentEventTranslator = (event: AgentEvent, timestamp: string) => NDJSONEvent | null;
+
+const agentToCouncil: Partial<Record<AgentEvent['type'], AgentEventTranslator>> = {
+  agent_start: ({ agentName, payload }, timestamp) => ({
+    event: 'agent_start', role: agentName as AgentRole, message: payload.message || `Agent ${agentName} started`, timestamp,
+  }),
+  thought: ({ agentName, payload }, timestamp) => ({
+    event: 'agent_progress', role: agentName, message: payload.thought || '', timestamp,
+  }),
+  tool_call: ({ agentName, payload }, timestamp) => ({
+    event: 'agent_tool_call', role: agentName, tool: payload.tool || 'unknown_tool', args: payload.args || {}, timestamp,
+  }),
+  tool_result: ({ agentName, payload }, timestamp) => ({
+    event: 'agent_tool_result', role: agentName, tool: payload.tool || 'unknown_tool', durationMs: payload.durationMs ?? 0, timestamp,
+  }),
+  agent_complete: ({ agentName, payload }, timestamp) => ({
+    event: 'agent_complete', role: agentName, summary: payload.summary || payload.result || `Agent ${agentName} completed`, timestamp,
+  }),
+  agent_error: ({ agentName, payload }, timestamp) => ({
+    event: 'agent_failed', role: agentName, error: payload.error || 'Agent failed', timestamp,
+  }),
+  diagnosis_ready: ({ payload }, timestamp) => payload.consensus
+    ? { event: 'diagnosis_ready', consensus: payload.consensus, timestamp }
+    : null,
+};
+
 export function translateAgentEventToNDJSON(agentEvent: AgentEvent): NDJSONEvent | null {
-  if (!agentEvent || !agentEvent.type) return null;
-  const timestamp = agentEvent.timestamp || utcIso();
-
-  switch (agentEvent.type) {
-    case 'agent_start':
-      return {
-        event: 'agent_start',
-        role: agentEvent.agentName as any,
-        message: agentEvent.payload.message || `Agent ${agentEvent.agentName} started`,
-        timestamp,
-      };
-
-    case 'thought':
-      return {
-        event: 'agent_progress',
-        role: agentEvent.agentName,
-        message: agentEvent.payload.thought || '',
-        timestamp,
-      };
-
-    case 'tool_call':
-      return {
-        event: 'agent_tool_call',
-        role: agentEvent.agentName,
-        tool: agentEvent.payload.tool || 'unknown_tool',
-        args: agentEvent.payload.args || {},
-        timestamp,
-      };
-
-    case 'tool_result':
-      return {
-        event: 'agent_tool_result',
-        role: agentEvent.agentName,
-        tool: agentEvent.payload.tool || 'unknown_tool',
-        durationMs: agentEvent.payload.durationMs ?? 0,
-        timestamp,
-      };
-
-    case 'agent_complete':
-      return {
-        event: 'agent_complete',
-        role: agentEvent.agentName,
-        summary:
-          agentEvent.payload.summary ||
-          agentEvent.payload.result ||
-          `Agent ${agentEvent.agentName} completed`,
-        timestamp,
-      };
-
-    case 'agent_error':
-      return {
-        event: 'agent_failed',
-        role: agentEvent.agentName,
-        error: agentEvent.payload.error || 'Agent failed',
-        timestamp,
-      };
-
-    case 'diagnosis_ready':
-      return {
-        event: 'diagnosis_ready',
-        consensus: agentEvent.payload.consensus as ConsensusDiagnosis,
-        timestamp,
-      };
-
-    default:
-      return null;
-  }
+  if (!agentEvent || !Object.hasOwn(agentToCouncil, agentEvent.type)) return null;
+  const translate = agentToCouncil[agentEvent.type];
+  return translate?.(agentEvent, agentEvent.timestamp || utcIso()) ?? null;
 }
 
-/**
- * Translates SubagentProgress into a corresponding KDM NDJSONEvent.
- */
+/** Translates SubagentProgress into a KDM council event. */
 export function translateSubagentProgressToNDJSON(progress: SubagentProgress): NDJSONEvent | null {
   if (!progress) return null;
-  const timestamp = utcIso();
-
-  if (progress.toolCall) {
-    if (progress.toolCall.status === 'running') {
-      return {
-        event: 'agent_tool_call',
-        role: progress.agentName,
-        tool: progress.toolCall.name,
-        args: progress.toolCall.args,
-        timestamp,
-      };
-    }
-    return {
-      event: 'agent_tool_result',
-      role: progress.agentName,
-      tool: progress.toolCall.name,
-      durationMs: 0,
-      timestamp,
-    };
-  }
-
-  if (progress.state === 'running') {
-    return {
-      event: 'agent_progress',
-      role: progress.agentName,
-      message: progress.thought || '',
-      timestamp,
-    };
-  }
-
-  if (progress.state === 'completed') {
-    return {
-      event: 'agent_complete',
-      role: progress.agentName,
-      summary: progress.result || 'Completed',
-      timestamp,
-    };
-  }
-
-  if (progress.state === 'error') {
-    return {
-      event: 'agent_failed',
-      role: progress.agentName,
-      error: progress.result || 'Failed',
-      timestamp,
-    };
-  }
-
-  return null;
+  const { agentName, toolCall, state, result } = progress;
+  const event = toolCall ? makeToolEvent(toolCall) : makeAgentEvent({}, {
+    ...progress, result: result || (state === 'completed' ? 'Completed' : 'Failed'),
+  });
+  return translateAgentEventToNDJSON({ ...event, agentName });
 }
 
 /**
@@ -403,6 +200,7 @@ export function translateSubagentProgressToNDJSON(progress: SubagentProgress): N
  */
 export class EventTranslator {
   private buffer = '';
+  private decoder = new StringDecoder('utf8');
 
   /**
    * Ingests a raw stdout or network chunk, reassembles lines split across chunk boundaries,
@@ -412,7 +210,7 @@ export class EventTranslator {
    * @returns Array of translated SubagentProgress objects.
    */
   public pushChunk(chunk: string | Buffer): SubagentProgress[] {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+    const text = typeof chunk === 'string' ? this.decoder.end() + chunk : this.decoder.write(chunk);
     this.buffer += text;
 
     const lines = this.buffer.split(/\r?\n/);
@@ -435,7 +233,7 @@ export class EventTranslator {
    * Flushes and processes any remaining line in buffer when stream ends.
    */
   public flush(): SubagentProgress[] {
-    const remaining = this.buffer.trim();
+    const remaining = (this.buffer + this.decoder.end()).trim();
     this.buffer = '';
     if (!remaining) return [];
     const progress = this.translateLine(remaining);
@@ -446,20 +244,7 @@ export class EventTranslator {
    * Translates a single line string to SubagentProgress, returning null on corrupt/invalid input.
    */
   public translateLine(line: string): SubagentProgress | null {
-    const trimmed = line.trim();
-    if (!trimmed) return null;
-
-    const ndjson = parseNDJSONLine(trimmed);
-    if (ndjson) {
-      return translateNDJSONToSubagentProgress(ndjson);
-    }
-
-    try {
-      const raw = JSON.parse(trimmed);
-      return translateNDJSONToSubagentProgress(raw);
-    } catch {
-      return null;
-    }
+    return translateNDJSONToSubagentProgress(line);
   }
 
   /**

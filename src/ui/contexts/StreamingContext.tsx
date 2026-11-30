@@ -1,18 +1,8 @@
 import React, { createContext, useContext, useReducer, useMemo, type FC, type ReactNode } from 'react';
-import type { NDJSONEvent } from '../../agent/types.js';
+import type { NDJSONEvent, SubagentProgress } from '../../agent/types.js';
+import { translateNDJSONToSubagentProgress } from '../../agent/event-translator.js';
 
-export interface SubagentProgress {
-  agentName: string;
-  state: 'running' | 'completed' | 'error' | 'cancelled';
-  thought?: string;
-  toolCall?: {
-    name: string;
-    args: Record<string, unknown>;
-    status: 'running' | 'success' | 'error';
-    output?: string;
-  };
-  result?: string;
-}
+export type { SubagentProgress } from '../../agent/types.js';
 
 export interface ActiveToolCall {
   id: string;
@@ -59,10 +49,9 @@ export interface StreamingActions {
   processNDJSON: (event: NDJSONEvent) => void;
 }
 
-export interface StreamingContextValue {
+export interface StreamingContextValue extends StreamingActions {
   state: StreamingState;
   actions: StreamingActions;
-  // Flat convenience accessors
   subagents: SubagentProgress[];
   subagentsMap: Record<string, SubagentProgress>;
   subagentOrder: string[];
@@ -72,28 +61,6 @@ export interface StreamingContextValue {
   activeTools: ActiveToolCall[];
   isStreaming: boolean;
   streamError: string | null;
-  updateSubagentProgress: (progress: SubagentProgress) => void;
-  appendSubagentProgress: (progress: SubagentProgress) => void;
-  appendThought: (agentName: string, chunk: string) => void;
-  setThought: (agentName: string, thought: string) => void;
-  setStreamingThought: (thought: string) => void;
-  startToolCall: (params: {
-    agentName: string;
-    toolName: string;
-    args: Record<string, unknown>;
-  }) => string;
-  finishToolCall: (params: {
-    toolName: string;
-    status: 'success' | 'error';
-    output?: string;
-    durationMs?: number;
-  }) => void;
-  setActiveTool: (tool: ActiveToolCall | null) => void;
-  clearStream: () => void;
-  clearStreaming: () => void;
-  setStreaming: (isStreaming: boolean) => void;
-  setStreamError: (error: string | null) => void;
-  processNDJSON: (event: NDJSONEvent) => void;
 }
 
 type StreamingAction =
@@ -237,6 +204,37 @@ function streamingReducer(state: StreamingState, action: StreamingAction): Strea
 
 export const StreamingContext = createContext<StreamingContextValue | null>(null);
 
+function recordCouncilProgress(event: NDJSONEvent, dispatch: React.Dispatch<StreamingAction>) {
+  const progress = translateNDJSONToSubagentProgress(event);
+  if (!progress) return;
+  dispatch({ type: 'UPDATE_SUBAGENT_PROGRESS', payload: progress });
+  if (event.event === 'agent_tool_call') {
+    const time = Date.now();
+    dispatch({
+      type: 'START_TOOL_CALL',
+      payload: {
+        id: `ndjson-${time}`,
+        agentName: event.role,
+        toolName: event.tool,
+        args: event.args,
+        status: 'running',
+        startTime: time,
+      },
+    });
+  }
+  if (event.event === 'agent_tool_result') {
+    dispatch({
+      type: 'FINISH_TOOL_CALL',
+      payload: {
+        toolName: event.tool,
+        status: 'success',
+        durationMs: event.durationMs,
+        output: progress.toolCall?.output,
+      },
+    });
+  }
+}
+
 export interface StreamingProviderProps {
   children: ReactNode;
   initialState?: Partial<StreamingState>;
@@ -281,91 +279,7 @@ export const StreamingProvider: FC<StreamingProviderProps> = ({ children, initia
       clearStreaming: () => dispatch({ type: 'CLEAR_STREAM' }),
       setStreaming: (isStreaming) => dispatch({ type: 'SET_STREAMING', payload: isStreaming }),
       setStreamError: (error) => dispatch({ type: 'SET_STREAM_ERROR', payload: error }),
-      processNDJSON: (event: NDJSONEvent) => {
-        if (!event || typeof event !== 'object' || !('event' in event)) return;
-
-        switch (event.event) {
-          case 'agent_start':
-            dispatch({
-              type: 'UPDATE_SUBAGENT_PROGRESS',
-              payload: { agentName: event.role, state: 'running', thought: event.message },
-            });
-            break;
-          case 'agent_tool_call':
-            dispatch({
-              type: 'START_TOOL_CALL',
-              payload: {
-                id: `ndjson-${Date.now()}`,
-                agentName: event.role,
-                toolName: event.tool,
-                args: event.args,
-                status: 'running',
-                startTime: Date.now(),
-              },
-            });
-            dispatch({
-              type: 'UPDATE_SUBAGENT_PROGRESS',
-              payload: {
-                agentName: event.role,
-                state: 'running',
-                toolCall: { name: event.tool, args: event.args, status: 'running' },
-              },
-            });
-            break;
-          case 'agent_tool_result':
-            dispatch({
-              type: 'FINISH_TOOL_CALL',
-              payload: {
-                toolName: event.tool,
-                status: 'success',
-                durationMs: event.durationMs,
-                output: `completed in ${event.durationMs}ms`,
-              },
-            });
-            dispatch({
-              type: 'UPDATE_SUBAGENT_PROGRESS',
-              payload: {
-                agentName: event.role,
-                state: 'running',
-                toolCall: {
-                  name: event.tool,
-                  args: {},
-                  status: 'success',
-                  output: `completed in ${event.durationMs}ms`,
-                },
-              },
-            });
-            break;
-          case 'agent_progress':
-            dispatch({
-              type: 'UPDATE_SUBAGENT_PROGRESS',
-              payload: { agentName: event.role, state: 'running', thought: event.message },
-            });
-            break;
-          case 'agent_complete':
-            dispatch({
-              type: 'UPDATE_SUBAGENT_PROGRESS',
-              payload: { agentName: event.role, state: 'completed', result: event.summary },
-            });
-            break;
-          case 'agent_failed':
-            dispatch({
-              type: 'UPDATE_SUBAGENT_PROGRESS',
-              payload: { agentName: event.role, state: 'error', result: event.error },
-            });
-            break;
-          case 'diagnosis_ready':
-            dispatch({
-              type: 'UPDATE_SUBAGENT_PROGRESS',
-              payload: {
-                agentName: 'SynthesizerAgent',
-                state: 'completed',
-                result: event.consensus.rootCause,
-              },
-            });
-            break;
-        }
-      },
+      processNDJSON: event => recordCouncilProgress(event, dispatch),
     };
   }, []);
 
@@ -392,19 +306,7 @@ export const StreamingProvider: FC<StreamingProviderProps> = ({ children, initia
       activeTools: state.activeTools,
       isStreaming: state.isStreaming,
       streamError: state.streamError,
-      updateSubagentProgress: actions.updateSubagentProgress,
-      appendSubagentProgress: actions.appendSubagentProgress,
-      appendThought: actions.appendThought,
-      setThought: actions.setThought,
-      setStreamingThought: actions.setStreamingThought,
-      startToolCall: actions.startToolCall,
-      finishToolCall: actions.finishToolCall,
-      setActiveTool: actions.setActiveTool,
-      clearStream: actions.clearStream,
-      clearStreaming: actions.clearStreaming,
-      setStreaming: actions.setStreaming,
-      setStreamError: actions.setStreamError,
-      processNDJSON: actions.processNDJSON,
+      ...actions,
     };
   }, [state, actions]);
 

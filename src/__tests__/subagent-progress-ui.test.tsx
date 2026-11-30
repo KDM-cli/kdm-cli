@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { describe, it, expect } from 'vitest';
-import { Box } from 'ink';
+import { Box, Text } from 'ink';
 import { renderTUI, stripAnsi } from './e2e/harness/tui-test-utils.js';
 import {
   ThinkingMessage,
@@ -422,5 +422,41 @@ describe('F-06: Subagent Progress & Thought UI', () => {
     expect(output).toContain('completed in 45ms');
     expect(output).toContain('✔'); // Green checkmark for toolCall success
     unmount();
+  });
+
+  it('tracks tool output, errors, and stream reset through the provider', async () => {
+    let session: ReturnType<typeof useStreaming>;
+    function Consumer() {
+      session = useStreaming();
+      return <Text>{session.activeThought}</Text>;
+    }
+    const { wait, unmount } = renderTUI(<StreamingProvider><Consumer /></StreamingProvider>);
+    try {
+      session!.updateSubagentProgress({ agentName: 'runtime', state: 'running' });
+      session!.setThought('runtime', 'Reading');
+      session!.appendThought('runtime', ' pod status');
+      const id = session!.startToolCall({ agentName: 'runtime', toolName: 'list', args: {} });
+      session!.finishToolCall({ toolName: 'list', status: 'error', output: 'Unavailable' });
+      await wait();
+      expect(session!.activeThought).toBe('Reading pod status');
+      expect(session!.activeTool).toMatchObject({ id, status: 'error', output: 'Unavailable' });
+      expect(session!.isStreaming).toBe(true);
+
+      session!.setStreamingThought('Finishing');
+      session!.setStreamError('Connection closed');
+      session!.setActiveTool(null);
+      await wait();
+      expect(session!.activeThought).toBe('Finishing');
+      expect(session!.activeTool).toBeNull();
+      expect(session!.streamError).toBe('Connection closed');
+      expect(session!.isStreaming).toBe(false);
+
+      session!.clearStream();
+      await wait();
+      expect(session!.streamError).toBeNull();
+      expect(session!.subagents).toEqual([]);
+    } finally {
+      unmount();
+    }
   });
 });
