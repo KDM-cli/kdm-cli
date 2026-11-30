@@ -90,7 +90,7 @@ describe('Tier 3: Cross-Feature Interactions & Pairwise Integration Flows', () =
 
   it('TC-E2E-T3-PAIR-03: Codebase Investigator -> Manifest Diff Generation -> DiffRenderer (F-05 + F-07)', async () => {
     const mockFiles = {
-      'charts/payment/values.yaml': 'limits:\n    memory: 512Mi\nJAVA_OPTS: "-Xmx768m"\n',
+      'charts/payment/values.yaml': 'resources:\n  limits:\n    memory: 512Mi\nJAVA_OPTS: "-Xmx768m"\n',
     };
 
     const report = await CodebaseInvestigatorAgent.run({

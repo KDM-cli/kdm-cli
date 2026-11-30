@@ -84,7 +84,8 @@ vi.mock('../../ai/factory', () => ({
   })),
 }));
 
-vi.mock('../../agent/python-bridge', () => ({
+vi.mock('../../agent/python-bridge', async importOriginal => ({
+  ...await importOriginal<typeof import('../../agent/python-bridge')>(),
   runAgentCouncilProcess: vi.fn(),
   runPythonAgentCouncil: vi.fn(),
   isPythonAgentAvailable: vi.fn(async () => false),

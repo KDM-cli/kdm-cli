@@ -34,119 +34,52 @@ export interface DeclarativeToolDefinition<TInput = any, TOutput = any> {
 /**
  * Converts a Zod schema into a @google/genai OpenAPI 3.03 Schema object.
  */
-export function zodToGenAiSchema(schema: z.ZodType<any>): Schema {
-  let current: any = schema;
-  let isNullable = false;
-  let defaultValue: unknown = undefined;
-  let description = schema.description;
+export function zodToGenAiSchema(schema: z.ZodTypeAny): Schema {
+  const value = schemaForType(schema);
+  return schema.description ? { ...value, description: schema.description } : value;
+}
 
-  // Unwrap wrapper types
-  while (current) {
-    if (current.description && !description) {
-      description = current.description;
-    }
+function schemaForType(schema: z.ZodTypeAny): Schema {
+  if (schema instanceof z.ZodOptional) return zodToGenAiSchema(schema.unwrap());
+  if (schema instanceof z.ZodNullable) return { ...zodToGenAiSchema(schema.unwrap()), nullable: true };
+  if (schema instanceof z.ZodDefault) return defaultSchema(schema);
+  if (schema instanceof z.ZodEffects) return zodToGenAiSchema(schema.innerType());
+  return schemaForValue(schema);
+}
 
-    if (current._def.typeName === 'ZodOptional') {
-      current = current._def.innerType;
-    } else if (current._def.typeName === 'ZodNullable') {
-      isNullable = true;
-      current = current._def.innerType;
-    } else if (current._def.typeName === 'ZodDefault') {
-      try {
-        defaultValue = current._def.defaultValue();
-      } catch {
-        // ignore default evaluation errors
-      }
-      current = current._def.innerType;
-    } else if (current._def.typeName === 'ZodEffects') {
-      current = current._def.schema;
-    } else {
-      break;
-    }
+function defaultSchema(schema: z.ZodDefault<z.ZodTypeAny>): Schema {
+  const inner = zodToGenAiSchema(schema.removeDefault());
+  try {
+    return { ...inner, default: schema._def.defaultValue() };
+  } catch {
+    return inner;
   }
+}
 
-  const typeName = current._def.typeName;
-  const baseSchema: Schema = {};
-  if (description) baseSchema.description = description;
-  if (isNullable) baseSchema.nullable = true;
-  if (defaultValue !== undefined) baseSchema.default = defaultValue;
-
-  switch (typeName) {
-    case 'ZodString':
-      baseSchema.type = Type.STRING;
-      break;
-
-    case 'ZodNumber': {
-      const isInt = current._def.checks?.some((c: any) => c.kind === 'int');
-      baseSchema.type = isInt ? Type.INTEGER : Type.NUMBER;
-      break;
-    }
-
-    case 'ZodBoolean':
-      baseSchema.type = Type.BOOLEAN;
-      break;
-
-    case 'ZodEnum':
-      baseSchema.type = Type.STRING;
-      baseSchema.enum = current._def.values;
-      break;
-
-    case 'ZodNativeEnum':
-      baseSchema.type = Type.STRING;
-      baseSchema.enum = Object.values(current._def.values);
-      break;
-
-    case 'ZodArray':
-      baseSchema.type = Type.ARRAY;
-      baseSchema.items = zodToGenAiSchema(current._def.type);
-      break;
-
-    case 'ZodObject': {
-      baseSchema.type = Type.OBJECT;
-      const shape = current._def.shape();
-      const properties: Record<string, Schema> = {};
-      const required: string[] = [];
-
-      for (const [key, fieldSchema] of Object.entries(shape)) {
-        const fieldZod = fieldSchema as z.ZodType<any>;
-        properties[key] = zodToGenAiSchema(fieldZod);
-
-        // Check if field is required (not optional and does not have default)
-        let isFieldOptional = false;
-        let checkField: any = fieldZod;
-        while (checkField) {
-          if (
-            checkField._def.typeName === 'ZodOptional' ||
-            checkField._def.typeName === 'ZodDefault'
-          ) {
-            isFieldOptional = true;
-            break;
-          }
-          if (checkField._def.typeName === 'ZodNullable' || checkField._def.typeName === 'ZodEffects') {
-            checkField = checkField._def.innerType || checkField._def.schema;
-          } else {
-            break;
-          }
-        }
-
-        if (!isFieldOptional) {
-          required.push(key);
-        }
-      }
-
-      baseSchema.properties = properties;
-      if (required.length > 0) {
-        baseSchema.required = required;
-      }
-      break;
-    }
-
-    default:
-      baseSchema.type = Type.STRING;
-      break;
+function schemaForValue(schema: z.ZodTypeAny): Schema {
+  if (schema instanceof z.ZodObject) return objectSchema(schema.shape);
+  if (schema instanceof z.ZodArray) return { type: Type.ARRAY, items: zodToGenAiSchema(schema.element) };
+  if (schema instanceof z.ZodNumber) return { type: schema.isInt ? Type.INTEGER : Type.NUMBER };
+  if (schema instanceof z.ZodBoolean) return { type: Type.BOOLEAN };
+  if (schema instanceof z.ZodEnum) return { type: Type.STRING, enum: schema.options };
+  if (schema instanceof z.ZodNativeEnum) {
+    return { type: Type.STRING, enum: Object.values(schema.enum).filter(value => typeof value === 'string') };
   }
+  return { type: Type.STRING };
+}
 
-  return baseSchema;
+function objectSchema(shape: z.ZodRawShape): Schema {
+  const fields = Object.entries(shape);
+  const properties = Object.fromEntries(fields.map(([name, field]) => [name, zodToGenAiSchema(field)]));
+  const required = fields.filter(([, field]) => requiresInput(field)).map(([name]) => name);
+  return { type: Type.OBJECT, properties, ...(required.length ? { required } : {}) };
+}
+
+function requiresInput(schema: z.ZodTypeAny): boolean {
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodDefault) return false;
+  if (schema instanceof z.ZodNullable) return requiresInput(schema.unwrap());
+  if (schema instanceof z.ZodEffects) return requiresInput(schema.innerType());
+  return true;
 }
 
 /**

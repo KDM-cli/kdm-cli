@@ -28,6 +28,7 @@ export const CodebaseInvestigatorInputSchema = z.object({
   liveClusterState: z
     .object({
       podName: z.string().optional(),
+      workloadName: z.string().optional(),
       namespace: z.string().optional(),
       memoryLimit: z.string().optional(),
       containerName: z.string().optional(),
@@ -152,6 +153,19 @@ function getManifestContainers(document: YAMLMap): YAMLMap[] {
   return containers?.items.filter(isMap) ?? [];
 }
 
+type LiveState = CodebaseInvestigatorInput['liveClusterState'];
+
+function getWorkloadMemory(root: YAMLMap, container: YAMLMap, count: number, liveState: LiveState) {
+  if (!liveState?.memoryLimit) return undefined;
+  const target = liveState.workloadName ?? liveState.podName;
+  if (target && target !== root.getIn(['metadata', 'name'])) return undefined;
+  if (liveState.namespace && liveState.namespace !== (root.getIn(['metadata', 'namespace']) ?? 'default')) return undefined;
+  const sameContainer = liveState.containerName
+    ? liveState.containerName === container.get('name')
+    : count === 1;
+  return sameContainer ? liveState.memoryLimit : undefined;
+}
+
 // ─── CodebaseInvestigatorAgent Implementation ────────────────────────────────
 
 export class CodebaseInvestigatorAgent {
@@ -206,12 +220,17 @@ export class CodebaseInvestigatorAgent {
       }
 
       const roots = documents.flatMap(({ contents }) => isMap(contents) ? [contents] : []);
-      const containers = roots.flatMap(getManifestContainers);
       const jvmFindings = isYaml
-        ? containers.map(container => this.checkJvmHeapLimit(
-            filePath, content, input.liveClusterState, container, containers.length === 1
-          ))
-        : [this.checkJvmHeapLimit(filePath, content, input.liveClusterState)];
+        ? roots.flatMap(root => {
+            if (/^values(?:[-.][\w-]+)?\.ya?ml$/i.test(path.basename(filePath))) {
+              return [this.checkJvmHeapLimit(filePath, content, undefined, root)];
+            }
+            const containers = getManifestContainers(root);
+            return containers.map(container => this.checkJvmHeapLimit(
+              filePath, content, getWorkloadMemory(root, container, containers.length, input.liveClusterState), container
+            ));
+          })
+        : [this.checkJvmHeapLimit(filePath, content, input.liveClusterState?.memoryLimit)];
       const secretFindings = roots.flatMap(root =>
         this.checkSecretKeyReferences(filePath, root, input.liveClusterState)
       );
@@ -248,9 +267,8 @@ export class CodebaseInvestigatorAgent {
   private static checkJvmHeapLimit(
     filePath: string,
     content: string,
-    liveState?: CodebaseInvestigatorInput['liveClusterState'],
-    container?: YAMLMap,
-    onlyContainer = true
+    observedLimit?: string,
+    container?: YAMLMap
   ) {
     const containerContent = container?.range ? content.slice(container.range[0], container.range[1]) : content;
     const jvmMatch = containerContent.match(/-Xmx([0-9]+[kmgKMG]?)/);
@@ -261,19 +279,19 @@ export class CodebaseInvestigatorAgent {
 
     const memory = container?.getIn(['resources', 'limits', 'memory'], true);
     const manifestLimit = isScalar(memory) ? String(memory.value) : undefined;
-    const matchesLiveContainer = liveState?.containerName
-      ? liveState.containerName === container?.get('name') : onlyContainer;
-    const liveLimit = (matchesLiveContainer ? liveState?.memoryLimit : undefined) || manifestLimit;
+    const liveLimit = observedLimit || manifestLimit;
     if (!liveLimit) return null;
     const limitBytes = parseMemoryBytes(liveLimit);
 
     if (limitBytes > 0 && heapBytes > limitBytes) {
-      const recommendedLimitMi = Math.max(1024, Math.ceil((heapBytes * 1.33) / (1024 * 1024)));
+      const recommendedLimitMi = Math.max(1024, Math.ceil(Math.max(heapBytes * 1.33, parseMemoryBytes(manifestLimit ?? '')) / (1024 * 1024)));
       const targetLimitStr = `${recommendedLimitMi}Mi`;
 
       const range = isScalar(memory) ? memory.range : undefined;
-      const patch = range && createTwoFilesPatch(filePath, `${filePath}.patched`, content,
-        content.slice(0, range[0]) + targetLimitStr + content.slice(range[1]));
+      const patch = range && parseMemoryBytes(manifestLimit ?? '') < recommendedLimitMi * 1024 * 1024
+        ? createTwoFilesPatch(filePath, `${filePath}.patched`, content,
+          content.slice(0, range[0]) + targetLimitStr + content.slice(range[1]))
+        : undefined;
 
       return {
         finding: {

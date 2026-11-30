@@ -65,7 +65,7 @@ describe('Tier 2: F-06 Progress UI Boundaries & Corner Cases', () => {
     const longTrace = 'A'.repeat(2000);
 
     const { getCleanOutput, unmount } = renderTUI(
-      <ThinkingMessage thought={longTrace} />
+      <ThinkingMessage thought={longTrace} compact maxPreviewLength={100} />
     );
 
     const output = getCleanOutput();

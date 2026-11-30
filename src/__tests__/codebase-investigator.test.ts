@@ -37,7 +37,7 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
 
     const report = await CodebaseInvestigatorAgent.run({
       workspaceFiles: mockFiles,
-      liveClusterState: { memoryLimit: '512Mi' },
+      liveClusterState: { memoryLimit: '512Mi', containerName: 'payment' },
     });
 
     expect(report.findings).toHaveLength(1);
@@ -94,6 +94,26 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
     expect(report.findings[0].file).toBe('none');
     expect(report.findings[0].issue).toContain('No relevant configuration or manifest files discovered');
     expect(report.driftDetected).toBe(false);
+  });
+
+  it('compares JVM arguments with the limit in Helm values', async () => {
+    const report = await CodebaseInvestigatorAgent.run({
+      workspaceFiles: {
+        'charts/payment/values.yaml': 'env:\n  JAVA_OPTS: "-Xmx768m"\nresources:\n  limits:\n    memory: 512Mi\n',
+      },
+    });
+    expect(report.findings[0]?.patch).toContain('+    memory: 1024Mi');
+  });
+
+  it('uses a live limit only for the matching workload and namespace', async () => {
+    const pod = (namespace: string) =>
+      `kind: Pod\nmetadata:\n  name: api\n  namespace: ${namespace}\nspec:\n  containers:\n  - name: app\n    args: ["-Xmx768m"]\n    resources:\n      limits:\n        memory: 2Gi\n`;
+    const report = await CodebaseInvestigatorAgent.run({
+      workspaceFiles: { 'prod.yaml': pod('production'), 'dev.yaml': pod('development') },
+      liveClusterState: { podName: 'api', namespace: 'production', containerName: 'app', memoryLimit: '512Mi' },
+    });
+    expect(report.findings.map(finding => finding.file)).toEqual(['prod.yaml']);
+    expect(report.findings[0].patch).toBeUndefined();
   });
 
   it('TC-INV-06: Syntactically broken YAML skipped safely without throwing', async () => {

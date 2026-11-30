@@ -330,6 +330,15 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
   const availableWidth = isCompact ? (columns - 8) : (Math.floor(columns / 2) - 8);
   const maxNameLength = Math.max(10, availableWidth - 14);
 
+  if (troubleshootResource) {
+    return (
+      <CopilotShell
+        targetResource={troubleshootResource}
+        onExit={() => setTroubleshootResource(null)}
+      />
+    );
+  }
+
   // Render Log Streaming Overlay
   if (showLogs) {
     return (
@@ -361,16 +370,6 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
           <Text color="white">{aiDiagnosis}</Text>
         </Box>
       </Box>
-    );
-  }
-
-  // Render Interactive Copilot Troubleshooting Session
-  if (troubleshootResource) {
-    return (
-      <CopilotShell
-        targetResource={troubleshootResource}
-        onExit={() => setTroubleshootResource(null)}
-      />
     );
   }
 

@@ -15,7 +15,7 @@ describe('Tier 1: F-09 Unified Interactive Copilot Workspace', () => {
 
     const output = getCleanOutput();
     expect(output).toContain('KDM Copilot Shell');
-    expect(output).toContain('[1: Monitor]');
+    expect(output).toContain('[Alt+1: Monitor]');
     expect(output).toContain('Cluster Overview');
     unmount();
   });
@@ -67,7 +67,7 @@ describe('Tier 1: F-09 Unified Interactive Copilot Workspace', () => {
         <Text>Subagents Execution Log</Text>
       </AppContainerView>
     );
-    expect(getAgentsOutput()).toContain('[2: Agents]');
+    expect(getAgentsOutput()).toContain('[Alt+2: Agents]');
     expect(getAgentsOutput()).toContain('Subagents Execution Log');
     unmountAgents();
 
@@ -77,7 +77,7 @@ describe('Tier 1: F-09 Unified Interactive Copilot Workspace', () => {
         <Text>Pending Manifest Diff Proposals</Text>
       </AppContainerView>
     );
-    expect(getDiffsOutput()).toContain('[3: Diffs]');
+    expect(getDiffsOutput()).toContain('[Alt+3: Diffs]');
     expect(getDiffsOutput()).toContain('Pending Manifest Diff Proposals');
     unmountDiffs();
   });
@@ -92,7 +92,7 @@ describe('Tier 1: F-09 Unified Interactive Copilot Workspace', () => {
     };
 
     const { sendKey, wait, unmount } = renderTUI(
-      <AppContainerView onExit={onExit}>
+      <AppContainerView activeTab={2} onExit={onExit}>
         <Text>Interactive shell content</Text>
       </AppContainerView>
     );

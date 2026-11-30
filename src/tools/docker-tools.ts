@@ -8,10 +8,24 @@
 import { z } from 'zod';
 import { DeclarativeTool } from './declarative-tool';
 import { getDockerClient } from '../docker/client';
-import { getRunningContainers } from '../docker/containers';
 import { executeRemediationCommand } from '../remediation/executor';
 
 const containerReference = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/i, 'Expected a Docker container ID or name');
+
+function decodeLogFrames(buffer: Buffer): string {
+  const payloads: Buffer[] = [];
+  for (let offset = 0; offset < buffer.length;) {
+    const start = offset + 8;
+    if (start > buffer.length || buffer[offset] < 1 || buffer[offset] > 2) {
+      throw new Error('Invalid Docker log frame header');
+    }
+    const end = start + buffer.readUInt32BE(offset + 4);
+    if (end > buffer.length) throw new Error('Incomplete Docker log frame');
+    payloads.push(buffer.subarray(start, end));
+    offset = end;
+  }
+  return Buffer.concat(payloads).toString('utf8');
+}
 
 // ─── 1. docker_list_containers ──────────────────────────────────────────────
 
@@ -26,21 +40,11 @@ export const dockerListContainersTool = new DeclarativeTool({
     limit: z.number().int().positive().optional().describe('Maximum number of containers to return'),
   }),
   execute: async ({ all, status, limit }) => {
-    try {
-      const docker = getDockerClient();
-      const rawContainers = await docker.listContainers({ all: all ?? true });
-
-      let filtered = rawContainers;
-      if (status && status !== 'all') {
-        filtered = filtered.filter((c) => c.State?.toLowerCase() === status.toLowerCase());
-      }
-      if (limit && filtered.length > limit) {
-        filtered = filtered.slice(0, limit);
-      }
-
-      return {
-        count: filtered.length,
-        containers: filtered.map((c) => ({
+    const rawContainers = await getDockerClient().listContainers({ all: all ?? true });
+    const filtered = status && status !== 'all'
+      ? rawContainers.filter(container => container.State?.toLowerCase() === status)
+      : rawContainers;
+    const containers = filtered.slice(0, limit).map(c => ({
           id: c.Id.substring(0, 12),
           name: c.Names?.[0]?.replace('/', '') || 'unknown',
           image: c.Image,
@@ -48,16 +52,8 @@ export const dockerListContainersTool = new DeclarativeTool({
           status: c.Status,
           created: c.Created,
           ports: c.Ports,
-        })),
-      };
-    } catch {
-      // Fallback to getRunningContainers helper
-      const containers = await getRunningContainers();
-      return {
-        count: containers.length,
-        containers,
-      };
-    }
+    }));
+    return { count: containers.length, containers };
   },
 });
 
@@ -69,11 +65,11 @@ export const dockerInspectContainerTool = new DeclarativeTool({
   safety: 'read_only',
   riskLevel: 'low',
   parameters: z.object({
-    containerId: z.string().min(1, 'containerId is required').describe('Docker container ID or container name'),
+    containerId: containerReference.describe('Docker container ID or container name'),
   }),
   execute: async ({ containerId }) => {
     const docker = getDockerClient();
-    const container = docker.getContainer(containerId);
+    const container = docker.getContainer(containerReference.parse(containerId));
     const info = await container.inspect();
 
     return {
@@ -101,27 +97,30 @@ export const dockerGetLogsTool = new DeclarativeTool({
   safety: 'read_only',
   riskLevel: 'low',
   parameters: z.object({
-    containerId: z.string().min(1, 'containerId is required').describe('Docker container ID or name'),
+    containerId: containerReference.describe('Docker container ID or name'),
     tail: z.number().int().positive().optional().default(100).describe('Number of lines from end of log (default: 100)'),
     stdout: z.boolean().optional().default(true).describe('Include stdout'),
     stderr: z.boolean().optional().default(true).describe('Include stderr'),
     timestamps: z.boolean().optional().default(false).describe('Include timestamps'),
   }),
   execute: async ({ containerId, tail, stdout, stderr, timestamps }) => {
+    containerReference.parse(containerId);
     let output = '';
     try {
       const docker = getDockerClient();
-      const logsBuf = await docker.getContainer(containerId).logs({
+      const container = docker.getContainer(containerId);
+      const info = await container.inspect();
+      const logsBuf = await container.logs({
         stdout: stdout ?? true,
         stderr: stderr ?? true,
         tail: tail ?? 100,
         timestamps: timestamps ?? false,
       });
-      output = String(logsBuf);
+      output = info.Config?.Tty === false ? decodeLogFrames(logsBuf) : String(logsBuf);
     } catch {
       // Fallback to docker logs CLI
       const cmdResult = await executeRemediationCommand(
-        ['docker', 'logs', '--tail', String(tail ?? 100), ...(timestamps ? ['--timestamps'] : []), containerReference.parse(containerId)]
+        ['docker', 'logs', '--tail', String(tail ?? 100), ...(timestamps ? ['--timestamps'] : []), containerId]
       );
       if (!cmdResult.success) {
         throw new Error(`Failed to retrieve logs for ${containerId}: ${cmdResult.stderr}`);
@@ -148,10 +147,11 @@ export const dockerRestartContainerTool = new DeclarativeTool({
   safety: 'mutating',
   riskLevel: 'medium',
   parameters: z.object({
-    containerId: z.string().min(1, 'containerId is required').describe('Docker container ID or name to restart'),
+    containerId: containerReference.describe('Docker container ID or name to restart'),
     timeoutSeconds: z.number().int().min(0).optional().default(10).describe('Seconds to wait before killing the container'),
   }),
   execute: async ({ containerId, timeoutSeconds }, context) => {
+    containerReference.parse(containerId);
     if (context?.dryRun) throw new Error('Docker restart does not support dry run.');
     try {
       const docker = getDockerClient();
@@ -159,7 +159,7 @@ export const dockerRestartContainerTool = new DeclarativeTool({
       await container.restart({ t: timeoutSeconds ?? 10 });
     } catch {
       // Fallback to docker restart CLI
-      const cmd = ['docker', 'restart', '-t', String(timeoutSeconds ?? 10), containerReference.parse(containerId)] as const;
+      const cmd = ['docker', 'restart', '-t', String(timeoutSeconds ?? 10), containerId] as const;
       const result = await executeRemediationCommand(cmd);
       if (!result.success) {
         throw new Error(`Failed to restart container ${containerId}: ${result.stderr}`);

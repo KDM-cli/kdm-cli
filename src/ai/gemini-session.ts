@@ -1,4 +1,4 @@
-import type { Part } from '@google/genai';
+import type { GenerateContentResponse, Part } from '@google/genai';
 import {
   FunctionCallPart,
   GeminiSessionOptions,
@@ -65,227 +65,112 @@ export class GeminiSession {
     this.history = [];
   }
 
-  async sendMessage(
-    message: string,
-    options?: SendMessageOptions
-  ): Promise<SessionMessageResponse> {
-    this.history.push({
-      role: 'user',
-      parts: [{ text: message }],
-    });
-
-    let currentText = '';
-    const allThoughts: string[] = [];
-    let pendingFunctionCalls: FunctionCallPart[] = [];
-    let roundtrips = 0;
-
-    while (roundtrips < this.maxToolRoundtrips) {
-      roundtrips++;
-      currentText = '';
-      pendingFunctionCalls = [];
-      const modelParts: ContentPart[] = [];
-
-      const stream = await this.client.models.generateContentStream({
-        model: this.model,
-        contents: this.history,
-        config: {
-          systemInstruction: this.systemInstruction,
-          temperature: this.temperature,
-          thinkingConfig: options?.thinkingConfig ?? this.thinkingConfig,
-          tools: this.tools,
-          abortSignal: options?.abortSignal,
-        },
-      });
-
-      for await (const chunk of stream) {
-        const parts: ContentPart[] = chunk.candidates?.[0]?.content?.parts ?? [];
-        modelParts.push(...parts);
-        if (parts.length) {
-          for (const part of parts) {
-            if (part.thought && part.text) {
-              allThoughts.push(part.text);
-              options?.onThought?.(part.text);
-            } else if (!part.thought && part.text) {
-              currentText += part.text;
-              options?.onText?.(part.text);
-            }
-            if (part.functionCall) {
-              pendingFunctionCalls.push({
-                name: part.functionCall.name ?? '',
-                args: (part.functionCall.args as Record<string, unknown>) ?? {},
-                id: part.functionCall.id,
-              });
-            }
-          }
-        }
-
-        if (!parts.length && chunk.text) {
-          currentText += chunk.text;
-          modelParts.push({ text: chunk.text });
-          options?.onText?.(chunk.text);
-        }
-
-        if (chunk.functionCalls && !parts.some(part => part.functionCall)) {
-          for (const fc of chunk.functionCalls) {
-            modelParts.push({ functionCall: fc });
-            pendingFunctionCalls.push({
-              name: fc.name ?? '',
-              args: (fc.args as Record<string, unknown>) ?? {},
-              id: fc.id,
-            });
-          }
-        }
-      }
-
-      this.history.push({ role: 'model', parts: modelParts });
-      if (pendingFunctionCalls.length === 0 || !this.toolHandler) {
-        break;
-      }
-
-      const functionResponses: ContentPart[] = [];
-      for (const fc of pendingFunctionCalls) {
-        options?.onToolCall?.(fc);
-        let result: Record<string, unknown>;
-        try {
-          result = await this.toolHandler(fc.name, fc.args);
-        } catch (err: any) {
-          result = { error: err.message ?? String(err) };
-        }
-        options?.onToolResult?.(fc.name, result);
-        functionResponses.push({
-          functionResponse: {
-            name: fc.name,
-            response: result,
-            id: fc.id,
-          },
-        });
-      }
-
-      this.history.push({
-        role: 'user',
-        parts: functionResponses,
-      });
-    }
-
-    return {
-      text: currentText,
-      thoughts: allThoughts,
-      functionCalls: pendingFunctionCalls,
-      history: this.getHistory(),
-    };
+  async sendMessage(message: string, options?: SendMessageOptions): Promise<SessionMessageResponse> {
+    const turn = this.streamTurn(message, options);
+    let next = await turn.next();
+    while (!next.done) next = await turn.next();
+    return next.value;
   }
 
-  async *sendMessageStream(
-    message: string,
-    options?: SendMessageOptions
-  ): AsyncIterable<StreamChunk> {
-    this.history.push({
-      role: 'user',
-      parts: [{ text: message }],
-    });
+  sendMessageStream(message: string, options?: SendMessageOptions): AsyncIterable<StreamChunk> {
+    return this.streamTurn(message, options);
+  }
 
-    let roundtrips = 0;
-    while (roundtrips < this.maxToolRoundtrips) {
-      roundtrips++;
-      const pendingFunctionCalls: FunctionCallPart[] = [];
-      const modelParts: ContentPart[] = [];
+  private async *streamTurn(
+    message: string, options?: SendMessageOptions
+  ): AsyncGenerator<StreamChunk, SessionMessageResponse> {
+    this.history.push({ role: 'user', parts: [{ text: message }] });
+    let text = '';
+    const thoughts: string[] = [];
+    let functionCalls: FunctionCallPart[] = [];
 
-      const stream = await this.client.models.generateContentStream({
-        model: this.model,
-        contents: this.history,
-        config: {
-          systemInstruction: this.systemInstruction,
-          temperature: this.temperature,
-          thinkingConfig: options?.thinkingConfig ?? this.thinkingConfig,
-          tools: this.tools,
-          abortSignal: options?.abortSignal,
-        },
-      });
+    for (let round = 0; round < this.maxToolRoundtrips; round++) {
+      text = '';
+      functionCalls = [];
+      const parts: ContentPart[] = [];
+      const stream = await this.openStream(options);
 
       for await (const chunk of stream) {
-        let thoughtDelta = '';
-        let textDelta = '';
-        const chunkFunctionCalls: FunctionCallPart[] = [];
-
-        const parts: ContentPart[] = chunk.candidates?.[0]?.content?.parts ?? [];
-        modelParts.push(...parts);
-        if (parts.length) {
-          for (const part of parts) {
-            if (part.thought && part.text) {
-              thoughtDelta += part.text;
-              options?.onThought?.(part.text);
-            } else if (!part.thought && part.text) {
-              textDelta += part.text;
-              options?.onText?.(part.text);
-            }
-            if (part.functionCall) {
-              const fc: FunctionCallPart = {
-                name: part.functionCall.name ?? '',
-                args: (part.functionCall.args as Record<string, unknown>) ?? {},
-                id: part.functionCall.id,
-              };
-              chunkFunctionCalls.push(fc);
-              pendingFunctionCalls.push(fc);
-            }
-          }
-        }
-
-        if (!parts.length && chunk.text) {
-          textDelta = chunk.text;
-          modelParts.push({ text: chunk.text });
-          options?.onText?.(chunk.text);
-        }
-
-        if (chunk.functionCalls && chunkFunctionCalls.length === 0) {
-          for (const fc of chunk.functionCalls) {
-            modelParts.push({ functionCall: fc });
-            const partFc: FunctionCallPart = {
-              name: fc.name ?? '',
-              args: (fc.args as Record<string, unknown>) ?? {},
-              id: fc.id,
-            };
-            chunkFunctionCalls.push(partFc);
-            pendingFunctionCalls.push(partFc);
-          }
-        }
-
-        yield {
-          text: textDelta || undefined,
-          thought: thoughtDelta || undefined,
-          isThought: Boolean(thoughtDelta),
-          functionCalls: chunkFunctionCalls.length > 0 ? chunkFunctionCalls : undefined,
-          finishReason: chunk.candidates?.[0]?.finishReason,
-        };
+        const delta = readChunk(chunk);
+        parts.push(...delta.parts);
+        functionCalls.push(...delta.calls);
+        text += delta.text;
+        thoughts.push(...delta.thoughts);
+        delta.textParts.forEach(part => options?.onText?.(part));
+        delta.thoughts.forEach(part => options?.onThought?.(part));
+        yield delta.event;
       }
 
-      this.history.push({ role: 'model', parts: modelParts });
-      if (pendingFunctionCalls.length === 0 || !this.toolHandler) {
-        break;
-      }
+      this.history.push({ role: 'model', parts });
+      if (functionCalls.length === 0 || !this.toolHandler) break;
+      const responses = await this.runTools(this.toolHandler, functionCalls, options);
+      this.history.push({ role: 'user', parts: responses });
+    }
 
-      const functionResponses: ContentPart[] = [];
-      for (const fc of pendingFunctionCalls) {
-        options?.onToolCall?.(fc);
-        let result: Record<string, unknown>;
-        try {
-          result = await this.toolHandler(fc.name, fc.args);
-        } catch (err: any) {
-          result = { error: err.message ?? String(err) };
-        }
-        options?.onToolResult?.(fc.name, result);
-        functionResponses.push({
-          functionResponse: {
-            name: fc.name,
-            response: result,
-            id: fc.id,
-          },
-        });
-      }
+    return { text, thoughts, functionCalls, history: this.getHistory() };
+  }
 
-      this.history.push({
-        role: 'user',
-        parts: functionResponses,
-      });
+  private openStream(options?: SendMessageOptions): Promise<AsyncIterable<GenerateContentResponse>> {
+    return this.client.models.generateContentStream({
+      model: this.model,
+      contents: this.history,
+      config: {
+        systemInstruction: this.systemInstruction,
+        temperature: this.temperature,
+        thinkingConfig: options?.thinkingConfig ?? this.thinkingConfig,
+        tools: this.tools,
+        abortSignal: options?.abortSignal,
+      },
+    });
+  }
+
+  private async runTools(
+    handler: NonNullable<GeminiSessionOptions['toolHandler']>,
+    calls: FunctionCallPart[],
+    options?: SendMessageOptions
+  ): Promise<ContentPart[]> {
+    const responses: ContentPart[] = [];
+    for (const call of calls) {
+      options?.onToolCall?.(call);
+      let result: Record<string, unknown>;
+      try {
+        result = await handler(call.name, call.args);
+      } catch (error) {
+        result = { error: error instanceof Error ? error.message : String(error) };
+      }
+      options?.onToolResult?.(call.name, result);
+      responses.push({ functionResponse: { name: call.name, response: result, id: call.id } });
+    }
+    return responses;
+  }
+}
+
+function readChunk(chunk: GenerateContentResponse) {
+  const candidate = chunk.candidates?.[0];
+  const parts: ContentPart[] = [...(candidate?.content?.parts ?? [])];
+  if (!parts.length && chunk.text) parts.push({ text: chunk.text });
+  if (!parts.some(part => part.functionCall)) {
+    parts.push(...(chunk.functionCalls ?? []).map(functionCall => ({ functionCall })));
+  }
+
+  const textParts: string[] = [];
+  const thoughts: string[] = [];
+  const calls: FunctionCallPart[] = [];
+  for (const part of parts) {
+    if (part.text) (part.thought ? thoughts : textParts).push(part.text);
+    if (part.functionCall) {
+      const { name = '', args = {}, id } = part.functionCall;
+      calls.push({ name, args, id });
     }
   }
+  const text = textParts.join('');
+  const thought = thoughts.join('');
+  const event: StreamChunk = {
+    text: text || undefined,
+    thought: thought || undefined,
+    isThought: Boolean(thought),
+    functionCalls: calls.length ? calls : undefined,
+    finishReason: candidate?.finishReason,
+  };
+  return { parts, calls, text, textParts, thoughts, event };
 }

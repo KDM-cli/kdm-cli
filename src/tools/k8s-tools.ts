@@ -22,6 +22,7 @@ import {
   listConfigMaps,
   listEvents,
   listHPAs,
+  type KubernetesResourceOptions,
 } from '../kubernetes/resources';
 import { getK8sApi } from '../kubernetes/client';
 import { executeRemediationCommand } from '../remediation/executor';
@@ -32,6 +33,23 @@ const resourceReference = z.string().refine(reference => {
   const parts = reference.split('/');
   return parts.length === 2 && resourceKind.safeParse(parts[0]).success && resourceName.safeParse(parts[1]).success;
 }, 'Expected a Kubernetes resource in kind/name format');
+
+interface ListedResource {
+  metadata?: { name?: string; namespace?: string; creationTimestamp?: Date };
+  status?: unknown;
+}
+
+function summarizeResource(item: ListedResource, namespace?: string) {
+  const status = item.status;
+  const phase = status && typeof status === 'object' && 'phase' in status ? status.phase : undefined;
+  return {
+    name: item.metadata?.name ?? 'unknown',
+    namespace: item.metadata?.namespace ?? namespace ?? 'default',
+    status: phase ?? status ?? 'active',
+    creationTimestamp: item.metadata?.creationTimestamp,
+    raw: item,
+  };
+}
 
 async function applyManifest(manifest: string, namespace: string, resource?: string, dryRun = false) {
   try {
@@ -88,53 +106,27 @@ export const k8sGetResourcesTool = new DeclarativeTool({
     limit: z.number().int().positive().optional().describe('Maximum number of items to return'),
   }),
   execute: async ({ kind, namespace, labelSelector, limit }) => {
-    const k = kind.toLowerCase();
-    let items: any[] = [];
-
-    if (k.startsWith('pod')) {
-      items = await listPods({ namespace, labelSelector });
-    } else if (k.startsWith('node')) {
-      items = await listNodes({ labelSelector });
-    } else if (k.startsWith('service')) {
-      items = await listServices({ namespace, labelSelector });
-    } else if (k.startsWith('deployment')) {
-      items = await listDeployments({ namespace, labelSelector });
-    } else if (k.startsWith('statefulset')) {
-      items = await listStatefulSets({ namespace, labelSelector });
-    } else if (k.startsWith('daemonset')) {
-      items = await listDaemonSets({ namespace, labelSelector });
-    } else if (k.startsWith('job')) {
-      items = await listJobs({ namespace, labelSelector });
-    } else if (k.startsWith('cronjob')) {
-      items = await listCronJobs({ namespace, labelSelector });
-    } else if (k.startsWith('ingress')) {
-      items = await listIngresses({ namespace, labelSelector });
-    } else if (k.startsWith('pvc')) {
-      items = await listPersistentVolumeClaims({ namespace, labelSelector });
-    } else if (k.startsWith('configmap')) {
-      items = await listConfigMaps({ namespace, labelSelector });
-    } else if (k.startsWith('event')) {
-      items = await listEvents({ namespace, labelSelector });
-    } else if (k.startsWith('hpa')) {
-      items = await listHPAs({ namespace, labelSelector });
-    }
-
-    if (limit && items.length > limit) {
-      items = items.slice(0, limit);
-    }
-
-    return {
-      kind,
-      namespace: namespace ?? 'all',
-      count: items.length,
-      items: items.map((item) => ({
-        name: item.metadata?.name ?? item.name ?? 'unknown',
-        namespace: item.metadata?.namespace ?? namespace ?? 'default',
-        status: item.status?.phase ?? item.status ?? 'active',
-        creationTimestamp: item.metadata?.creationTimestamp,
-        raw: item,
-      })),
+    const queries: Record<string, (options: KubernetesResourceOptions) => Promise<ListedResource[]>> = {
+      pod: listPods,
+      node: listNodes,
+      service: listServices,
+      deployment: listDeployments,
+      statefulset: listStatefulSets,
+      daemonset: listDaemonSets,
+      job: listJobs,
+      cronjob: listCronJobs,
+      ingress: listIngresses,
+      pvc: listPersistentVolumeClaims,
+      configmap: listConfigMaps,
+      event: listEvents,
+      hpa: listHPAs,
     };
+    const normalized = kind === 'ingresses' ? 'ingress' : kind;
+    const query = queries[normalized] ?? queries[normalized.replace(/s$/, '')];
+    if (!query) throw new Error(`Unsupported resource kind: ${kind}`);
+    const resources = await query({ namespace, labelSelector });
+    const items = resources.slice(0, limit).map(item => summarizeResource(item, namespace));
+    return { kind, namespace: namespace ?? 'all', count: items.length, items };
   },
 });
 

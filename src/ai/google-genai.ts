@@ -195,10 +195,9 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
       throw new Error('GoogleGenAIClient is not configured. Call configure() before use.');
     }
 
-    const isOptions =
-      schemaOrOptions &&
-      typeof schemaOrOptions === 'object' &&
-      ('schema' in (schemaOrOptions as any) || 'validator' in (schemaOrOptions as any));
+    const input = schemaOrOptions;
+    const isOptions = input !== null && typeof input === 'object' &&
+      ['schema', 'validator', 'model', 'temperature', 'systemInstruction'].some(key => Object.hasOwn(input, key));
     const options = isOptions
       ? (schemaOrOptions as StructuredOutputOptions<T>)
       : { schema: schemaOrOptions };

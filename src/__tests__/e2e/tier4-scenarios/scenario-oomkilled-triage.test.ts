@@ -95,8 +95,10 @@ describe('Tier 4: Scenario 1 — Incident Triage: OOMKilled Pod in Production', 
 
     // Dynamic contrast verification: a healthy container limit (2048Mi) produces NO drift
     const healthyCheck = await CodebaseInvestigatorAgent.run({
-      workspaceFiles,
-      liveClusterState: { memoryLimit: '2048Mi', podName },
+      workspaceFiles: {
+        'charts/payment-service/values.yaml':
+          workspaceFiles['charts/payment-service/values.yaml'].replace('512Mi', '2048Mi'),
+      },
     });
     expect(healthyCheck.driftDetected).toBe(false);
 

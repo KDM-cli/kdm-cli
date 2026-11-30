@@ -505,10 +505,17 @@ describe('Feature F-03: Declarative Cluster Tools', () => {
   });
 
   it('TC-TOOL-17: docker_get_logs retrieves stdout and stderr logs', async () => {
+    function frame(stream: number, message: string) {
+      const header = Buffer.alloc(8);
+      header[0] = stream;
+      header.writeUInt32BE(Buffer.byteLength(message), 4);
+      return Buffer.concat([header, Buffer.from(message)]);
+    }
     vi.spyOn(dockerClient, 'getDockerClient').mockReturnValueOnce({
       getContainer: vi.fn().mockReturnValueOnce({
+        inspect: vi.fn().mockResolvedValueOnce({ Config: { Tty: false } }),
         logs: vi.fn().mockResolvedValueOnce(
-          Buffer.from('2026-11-15T12:00:00Z [INFO] Server started\n2026-11-15T12:01:00Z [WARN] Slow query detected\n')
+          Buffer.concat([frame(1, '[INFO] Server started\n'), frame(2, '[WARN] Slow query detected\n')])
         ),
       }),
     } as any);
@@ -524,6 +531,7 @@ describe('Feature F-03: Declarative Cluster Tools', () => {
     expect(result.linesCount).toBe(2);
     expect(result.lines[0]).toContain('[INFO] Server started');
     expect(result.lines[1]).toContain('[WARN] Slow query detected');
+    expect(result.logs).toBe('[INFO] Server started\n[WARN] Slow query detected\n');
   });
 
   it('TC-TOOL-18: docker_restart_container restarts container with timeout', async () => {

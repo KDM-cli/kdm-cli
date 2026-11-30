@@ -54,9 +54,6 @@ export function anonymize(text: string): AnonymizeResult {
  * @returns Text with original names restored.
  */
 export function deanonymize(text: string, mapping: AnonymizeMapping[]): string {
-  let result = text;
-  for (const entry of mapping) {
-    result = result.split(entry.placeholder).join(entry.original);
-  }
-  return result;
+  const originals = new Map(mapping.map(entry => [entry.placeholder, entry.original]));
+  return text.replace(/MASKED_\d+/g, placeholder => originals.get(placeholder) ?? placeholder);
 }

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createTwoFilesPatch } from 'diff';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   renderTUI,
@@ -28,7 +29,7 @@ describe('Tier 4: Scenario 2 — Incident Triage: CrashLoopBackOff Pod Remediati
     const namespace = 'auth';
     cluster = new MockClusterEnvironment().setCrashLoopBackOffScenario(podName, namespace).install();
 
-    // 2. Codebase investigation identifies secret key mismatch and generates patch
+    // 2. The investigator reports the missing key and an operator supplies the correction.
     const workspaceFiles = {
       'k8s/auth/deployment.yaml': `
 apiVersion: apps/v1
@@ -49,24 +50,27 @@ spec:
 
     const investigation = await CodebaseInvestigatorAgent.run({
       workspaceFiles,
-      liveClusterState: { podName },
+      liveClusterState: { podName, namespace, secretKeys: { 'auth-secrets': ['DATABASE_URL'] } },
     });
 
     expect(investigation.driftDetected).toBe(true);
     expect(investigation.findings[0].issue).toContain('db-url');
-    expect(investigation.findings[0].patch).toBeDefined();
+    const manifest = workspaceFiles['k8s/auth/deployment.yaml'];
+    const corrected = manifest.replace('key: db-url', 'key: DATABASE_URL');
+    const diff = createTwoFilesPatch('deployment.yaml', 'deployment.yaml', manifest, corrected);
+    const command = ['kubectl', 'patch', 'deployment/auth-api-v2', '-n', namespace, '--patch', corrected] as const;
 
     // 3. ToolConfirmationQueue gates action with [MEDIUM RISK]
     const confirmationRequest: ConfirmationRequest = {
       id: 'conf-auth-001',
       toolName: 'k8s_apply_patch',
       args: {
-        command: `kubectl apply -f k8s/auth/deployment.yaml`,
-        diff: investigation.findings[0].patch,
+        command: command.join(' '),
+        diff,
       },
       riskLevel: 'medium',
       prompt: 'Apply secretKeyRef patch to auth-api-v2 deployment in namespace auth?',
-      diff: investigation.findings[0].patch,
+      diff,
     };
 
     expect(confirmationRequest.riskLevel).toBe('medium');
@@ -74,7 +78,7 @@ spec:
 
     // 4. Operator approves action with 'y' -> 'ALLOW' via interactive ToolConfirmationQueueView
     let userDecision: ConfirmationDecision | null = null;
-    const { sendKey, wait, unmount, getLastFrame } = renderTUI(
+    const { sendKey, wait, unmount, getCleanOutput } = renderTUI(
       React.createElement(ToolConfirmationQueueView, {
         request: confirmationRequest,
         onDecision: (d: ConfirmationDecision) => {
@@ -83,8 +87,9 @@ spec:
       })
     );
 
-    expect(getLastFrame()).toContain('MEDIUM RISK ACTION REQUIRED');
-    expect(getLastFrame()).toContain('Apply secretKeyRef patch');
+    await wait();
+    expect(getCleanOutput()).toContain('MEDIUM RISK ACTION REQUIRED');
+    expect(getCleanOutput()).toContain('Apply secretKeyRef patch');
 
     sendKey('y');
     await wait(50);
@@ -95,16 +100,16 @@ spec:
     // 5. Remediation executor applies patch and logs audit trail if approved
     let result;
     const auditTrail = new RemediationAuditTrail();
+    const execFileFn = vi.fn().mockResolvedValue({ stdout: 'deployment.apps/auth-api-v2 configured', stderr: '' });
     if (userDecision === 'ALLOW') {
-      result = await executeRemediationCommand('echo "deployment.apps/auth-api-v2 configured"', {
-        auditTrail,
-      });
+      result = await executeRemediationCommand(command, { auditTrail, execFileFn });
     }
 
     expect(result).toBeDefined();
     expect(result?.success).toBe(true);
     expect(result?.exitCode).toBe(0);
     expect(result?.stdout).toContain('deployment.apps/auth-api-v2 configured');
+    expect(execFileFn).toHaveBeenCalledWith('kubectl', command.slice(1), expect.any(Object));
 
     // 6. Verify audit trail recording
     const auditRecords = auditTrail.getRecords();

@@ -12,6 +12,7 @@ import {
   runPythonAgentCouncil,
   runAgentCouncilProcess,
   isPythonAgentAvailable,
+  resolveCouncilTimeoutMs,
 } from '../agent/python-bridge';
 import type { ConsensusDiagnosis, AgentProgressEvent, NDJSONEvent } from '../agent/types';
 import {
@@ -275,6 +276,27 @@ function applyAnonymization(
   shouldAnonymize?: boolean
 ): string {
   return shouldAnonymize ? deanonymize(text, mapping) : text;
+}
+
+function restoreConsensusNames(consensus: ConsensusDiagnosis, mapping: ReturnType<typeof preparePromptMapping>['mapping']): ConsensusDiagnosis {
+  if (mapping.length === 0) return consensus;
+  const restore = (text: string) => deanonymize(text, mapping);
+  return {
+    ...consensus,
+    rootCause: restore(consensus.rootCause),
+    findings: consensus.findings.map(finding => ({
+      ...finding,
+      statusText: restore(finding.statusText),
+      summary: finding.summary && restore(finding.summary),
+      evidence: finding.evidence?.map(restore),
+    })),
+    bestSolution: {
+      ...consensus.bestSolution,
+      actionTitle: restore(consensus.bestSolution.actionTitle),
+      steps: consensus.bestSolution.steps.map(restore),
+      commandToRun: consensus.bestSolution.commandToRun && restore(consensus.bestSolution.commandToRun),
+    },
+  };
 }
 
 async function attemptPrimaryCouncil(
@@ -588,8 +610,15 @@ async function executeCouncilForResults(
   }
 
   const model = options.model || getAIConfig().providers.find(p => p.name.toLowerCase() === 'ollama')?.model;
-  for (const result of failures) {
-    if (options.signal?.aborted) break;
+  const deadline = performance.now() + resolveCouncilTimeoutMs(options.councilTimeoutMs);
+  const pendingFallbacks: AnalyzerResult[] = [];
+  for (const [index, result] of failures.entries()) {
+    if (options.signal?.aborted) return;
+    const remainingMs = Math.floor(deadline - performance.now());
+    if (remainingMs <= 0) {
+      pendingFallbacks.push(...failures.slice(index));
+      break;
+    }
     const failureText = result.errors.map(error => error.text).join('\n');
     const { promptText, mapping } = preparePromptMapping(failureText, options.anonymize);
     try {
@@ -598,16 +627,20 @@ async function executeCouncilForResults(
         context: options.anonymize ? { kind: result.kind } : {
           kind: result.kind, name: result.name, namespace: result.namespace,
         },
-        model, baseUrl, timeoutMs: options.councilTimeoutMs,
+        model, baseUrl, timeoutMs: remainingMs,
       });
-      result.details = applyAnonymization(formatConsensusExplanation(consensus), mapping, options.anonymize);
-      result.consensus = consensus;
+      result.consensus = restoreConsensusNames(consensus, mapping);
+      result.details = formatConsensusExplanation(result.consensus);
       result.fallbackStep = 'council';
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       logger.warn('Multi-agent council bridge failed: ' + reason);
-      await applyCouncilFallbacks([result], options, reason);
+      result.fallbackReason = reason;
+      pendingFallbacks.push(result);
     }
+  }
+  if (!options.signal?.aborted) {
+    await applyCouncilFallbacks(pendingFallbacks, options, 'Council time budget exhausted');
   }
 }
 
@@ -620,7 +653,7 @@ async function applyCouncilFallbacks(
   const backend = resolveBackend(options);
   for (const result of results) {
     if (result.errors.length > 0) {
-      await applyCouncilFallbackForResult(result, options, backend, degradationReason);
+      await applyCouncilFallbackForResult(result, options, backend, result.fallbackReason ?? degradationReason);
     }
   }
 }
