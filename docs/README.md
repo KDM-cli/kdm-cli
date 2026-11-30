@@ -1,6 +1,27 @@
-# Documentation (Latest: v2.0.1)
+# KDM CLI Documentation
 
-# KDM CLI Documentation - v2.0.1
+## Guides & Reference
+
+- **[What Is KDM?](guides/what-is-kdm.md)** — Introduction, core capabilities, setup, and concepts
+- **[How KDM Works: Architecture & Internals](guides/architecture.md)** — End-to-end architecture, Multi-Agent Council, 4-tier degradation ladder, declarative tools, and safety gating
+- **[CLI Command Reference](guides/commands.md)** — Complete commands, flags, Copilot slash commands, interactive TUI shortcuts, HTTP/MCP APIs, and environment variables
+- **[Coding Style & CodeScene Compliance](guides/coding-style.md)** — Code health thresholds, complexity rules, and refactoring patterns
+
+## Planning & Specs
+
+- **[Multi-Agent Architecture Plan](plans/multi-agent-implementation-plan.md)** — Multi-agent architecture & implementation specification
+
+## Documentation Layout
+
+| Path | Purpose |
+| :--- | :--- |
+| `docs/guides/` | Concept guides, architecture internals, CLI command reference, and coding standards |
+| `docs/releases/` | Per-version release notes (`v*.md`) generated and indexed automatically |
+| `docs/plans/` | Architectural roadmaps and design specifications |
+
+---
+
+## Latest Release Notes (v2.0.1)
 Published on: 2026-06-11
 
 ### Commits
@@ -24,11 +45,11 @@ Published on: 2026-06-11
 ---
 ## Version History
 
-* [v2.0.1](v2.0.1.md)
-* [v2.0.0](v2.0.0.md)
-* [v1.2.5](v1.2.5.md)
-* [v1.2.3](v1.2.3.md)
-* [v1.2.2](v1.2.2.md)
-* [v1.2.1](v1.2.1.md)
-* [v1.2.0](v1.2.0.md)
-* [v1.1.3](v1.1.3.md)
+* [v2.0.1](releases/v2.0.1.md)
+* [v2.0.0](releases/v2.0.0.md)
+* [v1.2.5](releases/v1.2.5.md)
+* [v1.2.3](releases/v1.2.3.md)
+* [v1.2.2](releases/v1.2.2.md)
+* [v1.2.1](releases/v1.2.1.md)
+* [v1.2.0](releases/v1.2.0.md)
+* [v1.1.3](releases/v1.1.3.md)

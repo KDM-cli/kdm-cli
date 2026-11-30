@@ -3,7 +3,7 @@
  * Covers failure detection, healthy-resource green paths, API failure propagation,
  * result metadata (kind/name/namespace), and edge cases for every analyzer.
  *
- * Follows coding_style.md rules:
+ * Follows docs/guides/coding-style.md rules:
  *   - it.each parameterized testing to avoid structural duplication
  *   - JSDoc coverage on test utilities and describe blocks
  */

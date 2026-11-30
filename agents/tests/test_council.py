@@ -3,7 +3,9 @@ import os
 import unittest
 from unittest.mock import MagicMock
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_AGENTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _AGENTS_DIR not in sys.path:
+    sys.path.insert(0, _AGENTS_DIR)
 
 from specialists import (
     RuntimeLogAgent,
