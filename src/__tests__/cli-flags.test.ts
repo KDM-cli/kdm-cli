@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Command } from 'commander';
+import { registry } from '../analyzers';
 import { runAnalysis } from '../analysis/analysis';
 import { registerAnalyzeCommand } from '../commands/analyze';
 import { registerConfigCommand } from '../commands/config';
@@ -31,7 +32,8 @@ const MOCK_CONSENSUS: ConsensusDiagnosis = {
   },
 };
 
-vi.mock('../agent/python-bridge', () => ({
+vi.mock('../agent/python-bridge', async importOriginal => ({
+  ...await importOriginal<typeof import('../agent/python-bridge')>(),
   runAgentCouncilProcess: vi.fn(),
   runPythonAgentCouncil: vi.fn(),
   isPythonAgentAvailable: vi.fn(async () => true),
@@ -94,6 +96,20 @@ describe('Phase 23 - Feature Flags, Rollout Modes & Legacy Fallback (Issue #294)
   });
 
   describe('Flag & Config Routing in Analysis Engine', () => {
+    beforeEach(() => {
+      vi.spyOn(registry, 'get').mockImplementation(kind => kind === 'Pod' ? {
+        name: 'Pod', analyze: async () => [{ kind, namespace: 'production', name: 'payment', errors: [{ text: 'Pod unhealthy' }] }],
+      } : undefined);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('skips council when analyzers report no failures', async () => {
+      vi.mocked(registry.get).mockReturnValue({ name: 'Pod', analyze: async () => [] });
+      const output = await runAnalysis({ filters: ['Pod'], multiAgent: true });
+      expect(output.problems).toBe(0);
+      expect(pythonBridge.runAgentCouncilProcess).not.toHaveBeenCalled();
+    });
+
     it('asserts --multi-agent flag routes to multi-agent bridge', async () => {
       const output = await runAnalysis({
         multiAgent: true,
@@ -105,7 +121,7 @@ describe('Phase 23 - Feature Flags, Rollout Modes & Legacy Fallback (Issue #294)
         expect.objectContaining({
           context: expect.objectContaining({
             namespace: 'production',
-            name: 'app=payment',
+            name: 'payment',
           }),
         }),
       );
@@ -114,6 +130,43 @@ describe('Phase 23 - Feature Flags, Rollout Modes & Legacy Fallback (Issue #294)
       expect(logger.warn).not.toHaveBeenCalledWith(
         expect.stringContaining(LEGACY_DEPRECATION_WARNING),
       );
+    });
+
+    it('restores masked names in the local diagnosis and suggested fix', async () => {
+      vi.mocked(registry.get).mockReturnValue({
+        name: 'Pod',
+        analyze: async () => [{
+          kind: 'Pod', namespace: 'production', name: 'checkout-api', errors: [{ text: 'checkout-api failed' }],
+        }],
+      });
+      vi.mocked(pythonBridge.runAgentCouncilProcess).mockResolvedValueOnce({
+        ...MOCK_CONSENSUS,
+        rootCause: 'MASKED_0 crashed',
+        bestSolution: { ...MOCK_CONSENSUS.bestSolution, actionTitle: 'Inspect MASKED_0' },
+      });
+      const output = await runAnalysis({ filters: ['Pod'], multiAgent: true, anonymize: true, interactive: true });
+      expect(pythonBridge.runAgentCouncilProcess).toHaveBeenCalledWith(expect.objectContaining({
+        context: { kind: 'Pod' }, failureText: 'MASKED_0 failed',
+      }));
+      expect(output.results[0].consensus?.bestSolution.actionTitle).toBe('Inspect checkout-api');
+      expect(output.results[0].details).toContain('checkout-api crashed');
+    });
+
+    it('shares one time budget across workload diagnoses', async () => {
+      vi.mocked(registry.get).mockReturnValue({
+        name: 'Pod',
+        analyze: async () => ['api', 'db'].map(name => ({
+          kind: 'Pod', namespace: 'default', name, errors: [{ text: 'OOMKilled' }],
+        })),
+      });
+      vi.mocked(pythonBridge.runAgentCouncilProcess).mockImplementationOnce(async () => {
+        vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10_000);
+        return MOCK_CONSENSUS;
+      });
+      const output = await runAnalysis({ filters: ['Pod'], multiAgent: true, councilTimeoutMs: 500 });
+      expect(pythonBridge.runAgentCouncilProcess).toHaveBeenCalledTimes(1);
+      expect(output.results[0].fallbackStep).toBe('council');
+      expect(output.results[1].fallbackStep).toBeDefined();
     });
 
     it('asserts absence of flag routes to legacy pipeline and emits deprecation notice', async () => {
@@ -126,7 +179,7 @@ describe('Phase 23 - Feature Flags, Rollout Modes & Legacy Fallback (Issue #294)
       expect(logger.warn).toHaveBeenCalledWith(
         expect.stringContaining(LEGACY_DEPRECATION_WARNING),
       );
-      expect(output.status).toBe('OK');
+      expect(output.status).toBe('ProblemDetected');
     });
 
     it('routes to multi-agent bridge when KDM_MULTI_AGENT environment variable is true', async () => {

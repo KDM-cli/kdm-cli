@@ -77,13 +77,15 @@ vi.mock('../../kubernetes/resources', () => ({
 const mockGetCompletion = vi.fn();
 
 vi.mock('../../ai/factory', () => ({
+  resolveAIProviderConfig: vi.fn(),
   createAIClient: vi.fn(async () => ({
     getCompletion: mockGetCompletion,
     model: 'test-model',
   })),
 }));
 
-vi.mock('../../agent/python-bridge', () => ({
+vi.mock('../../agent/python-bridge', async importOriginal => ({
+  ...await importOriginal<typeof import('../../agent/python-bridge')>(),
   runAgentCouncilProcess: vi.fn(),
   runPythonAgentCouncil: vi.fn(),
   isPythonAgentAvailable: vi.fn(async () => false),

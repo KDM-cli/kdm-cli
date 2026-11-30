@@ -8,6 +8,7 @@ import { createAIClient } from '../ai/factory';
 import { getAIConfig } from '../config/store';
 import chalk from 'chalk';
 import { triggerBack, triggerExit } from './navigation-utils';
+import { CopilotShell, type TroubleshootTarget } from './CopilotShell';
 
 const StatusBadge = ({ status, type }: { status: string, type: 'pod' | 'container' }) => {
   const isRunning = type === 'pod' ? status === 'Running' : status === 'running';
@@ -54,6 +55,7 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
   
   const [aiDiagnosis, setAiDiagnosis] = useState<string | null>(null);
   const [runningAi, setRunningAi] = useState(false);
+  const [troubleshootResource, setTroubleshootResource] = useState<TroubleshootTarget | null>(null);
   
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [confirmRestart, setConfirmRestart] = useState(false);
@@ -305,6 +307,12 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
         void fetchSelectedLogs(selectedResource);
         return;
       }
+      if (lowerInput === 't') {
+        setTroubleshootResource('namespace' in selectedResource
+          ? { kind: 'Pod', name: selectedResource.name, namespace: selectedResource.namespace }
+          : { kind: 'Container', name: selectedResource.name, id: selectedResource.id });
+        return;
+      }
       if (lowerInput === 'a') {
         void runAiAnalysis(selectedResource);
         return;
@@ -314,13 +322,22 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
         return;
       }
     }
-  });
+  }, { isActive: !troubleshootResource });
 
   const isCompact = columns < 80;
   const layoutDirection = isCompact ? 'column' : 'row';
   const columnWidth = isCompact ? '100%' : '50%';
   const availableWidth = isCompact ? (columns - 8) : (Math.floor(columns / 2) - 8);
   const maxNameLength = Math.max(10, availableWidth - 14);
+
+  if (troubleshootResource) {
+    return (
+      <CopilotShell
+        targetResource={troubleshootResource}
+        onExit={() => setTroubleshootResource(null)}
+      />
+    );
+  }
 
   // Render Log Streaming Overlay
   if (showLogs) {
@@ -508,7 +525,7 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
 
       {/* Footer / Shortcuts */}
       <Box marginTop={1}>
-        <Text bold>[L] Logs  [A] AI Analysis  [R] Restart  [TAB] Switch Focus  [Esc/B] Back  [Q] Quit</Text>
+        <Text bold>[L] Logs  [T] Troubleshoot  [A] AI Analysis  [R] Restart  [TAB] Switch Focus  [Esc/B] Back  [Q] Quit</Text>
       </Box>
     </Box>
   );

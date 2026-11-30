@@ -3,10 +3,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'ink';
 import { Readable, Writable } from 'node:stream';
 import { WatchDashboard } from '../ui/WatchDashboard';
+import { CopilotShell } from '../ui/CopilotShell';
 
 const k8sApiMock = vi.hoisted(() => ({
   deleteNamespacedPod: vi.fn(async () => undefined),
   readNamespacedPodLog: vi.fn(async () => 'sample log'),
+}));
+const inspectDocker = vi.hoisted(() => vi.fn(async () => ({
+  Name: '/redis', State: { Status: 'exited', ExitCode: 42 },
+})));
+const getCompletion = vi.hoisted(() => vi.fn(async () => 'Container exited with code 42'));
+vi.mock('../ai/factory', () => ({ createAIClient: vi.fn(async () => ({ getCompletion })) }));
+vi.mock('../docker/client', () => ({
+  getDockerClient: () => ({ getContainer: () => ({ inspect: inspectDocker }) }),
+  checkDockerConnection: vi.fn(async () => true),
 }));
 
 vi.mock('../kubernetes/pods', () => ({
@@ -14,12 +24,13 @@ vi.mock('../kubernetes/pods', () => ({
   getK8sClusterStats: vi.fn(async () => null),
 }));
 vi.mock('../docker/containers', () => ({
-  getRunningContainers: vi.fn(async () => []),
+  getRunningContainers: vi.fn(async () => [{ id: 'abcdef', name: 'redis', image: 'redis', state: 'exited', status: 'Exited (42)' }]),
   getDockerSystemStats: vi.fn(async () => null),
   formatDockerBytes: vi.fn(() => '0 B'),
 }));
 vi.mock('../kubernetes/client', () => ({
   getK8sApi: vi.fn(() => k8sApiMock),
+  checkK8sConnection: vi.fn(async () => false),
 }));
 
 class TestStdout extends Writable {
@@ -60,7 +71,7 @@ describe('WatchDashboard actions', () => {
     stdin = new TestStdin();
     k8sApiMock.deleteNamespacedPod.mockClear();
     k8sApiMock.readNamespacedPodLog.mockClear();
-    app = render(<WatchDashboard />, { stdin, stdout, debug: true });
+    app = render(<WatchDashboard />, { stdin: stdin as any, stdout: stdout as any, debug: true });
     await wait();
 
     stdin.send('r');
@@ -85,5 +96,72 @@ describe('WatchDashboard actions', () => {
     await wait();
     expect(stdout.output).toContain('KDM Split-Pane Monitoring Dashboard');
 
+  });
+
+  it('keeps Docker troubleshooting in Copilot and inspects the selected container', async () => {
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    app = render(<WatchDashboard />, { stdin: stdin as any, stdout: stdout as any, debug: true });
+    await wait();
+    stdin.send('\t');
+    await wait();
+    stdin.send('t');
+    await wait();
+    stdout.output = '';
+    stdin.send('b');
+    await wait();
+    expect(stdout.output).toContain('KDM Copilot Shell');
+    expect(stdout.output).not.toContain('KDM Split-Pane Monitoring Dashboard');
+    // Clear the composer before invoking a diagnostic.
+    stdin.send('\x7f');
+    await wait();
+    stdin.send('/analyze ');
+    await wait();
+    stdin.send('\r');
+    await wait();
+    expect(inspectDocker).toHaveBeenCalledOnce();
+    expect(getCompletion).toHaveBeenCalledWith(expect.stringContaining('"exitCode":42'));
+    expect(stdout.output).toContain('Container exited with code 42');
+  });
+
+  it.each([
+    ['/pods -n default', 'default/api-pod'],
+    ['/pods -n missing', 'No matching pods.'],
+    ['/containers', 'redis  Exited (42)'],
+    ['/health', 'Kubernetes connected: false'],
+    ['/help', 'Inspect Kubernetes pods'],
+  ])('renders the result of %s in the Copilot composer', async (command, result) => {
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    app = render(<CopilotShell />, { stdin: stdin as any, stdout: stdout as any, debug: true });
+    await wait();
+    stdin.send(command + ' ');
+    await wait();
+    stdin.send('\r');
+    await wait();
+    expect(stdout.output).toContain(result);
+  });
+
+  it('supports /exit shortcut and preserves unsent Composer draft across tab switches', async () => {
+    const onExit = vi.fn();
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    app = render(<CopilotShell onExit={onExit} />, { stdin: stdin as any, stdout: stdout as any, debug: true });
+    await wait();
+    stdin.send('unsent query');
+    await wait();
+    stdin.send('\x1b2');
+    await wait();
+    expect(stdout.output).toContain('Specialist Agents');
+    stdin.send('\x1b1');
+    await wait();
+    expect(stdout.output).toContain('unsent query');
+    stdin.send('\r');
+    await wait();
+    stdin.send('/exit ');
+    await wait();
+    stdin.send('\r');
+    await wait();
+    expect(onExit).toHaveBeenCalledOnce();
   });
 });

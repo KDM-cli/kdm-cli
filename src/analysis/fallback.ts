@@ -68,8 +68,8 @@ export function applyRuleEngineFallback(
   if (!match) return null;
 
   const notice = ctx.degradationReason || 'Local AI unavailable';
-  logger.info(`Notice: ${notice}.`);
-  logger.info('Running in Deterministic Rule Mode (zero LLM overhead)...');
+  logger.warn(`Notice: ${notice}.`);
+  logger.warn('Running in Deterministic Rule Mode (zero LLM overhead)...');
 
   const formattedDetails = ruleEngine.formatMatch(match, notice);
 
