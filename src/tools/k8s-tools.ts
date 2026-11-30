@@ -70,10 +70,17 @@ function summarizeResource({ item, namespace }: { item: ListedResource; namespac
   };
 }
 
+function isValidDocumentEntry(doc: unknown): boolean {
+  return doc !== null && typeof doc === 'object';
+}
+
 function assertValidManifestYaml({ manifest }: { manifest: string }): void {
   try {
     const documents = loadAllYaml(manifest);
-    if (!documents.length || documents.some((doc) => !doc || typeof doc !== 'object')) {
+    if (!documents.length) {
+      throw new Error('Expected a manifest or patch object');
+    }
+    if (!documents.every(isValidDocumentEntry)) {
       throw new Error('Expected a manifest or patch object');
     }
   } catch (error) {
