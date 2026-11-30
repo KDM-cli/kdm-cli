@@ -199,10 +199,10 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
     const client = this.requireClient();
     const opts = options ?? {};
     return new GeminiSession(client, {
+      ...opts,
       model: opts.model ?? this.model,
       temperature: opts.temperature ?? this.temperature,
       thinkingConfig: opts.thinkingConfig ?? this.thinkingConfig,
-      ...opts,
     });
   }
 

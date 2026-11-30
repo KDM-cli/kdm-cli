@@ -678,4 +678,16 @@ describe('Feature F-03: Declarative Cluster Tools', () => {
     expect(defaultToolRegistry.has('k8s_get_resources')).toBe(true);
     expect(defaultToolRegistry.has('docker_list_containers')).toBe(true);
   });
+
+  it('converts numeric native enums cleanly and ignores inherited API_READERS keys', async () => {
+    enum Mode { Off = 0, On = 1 }
+    const schema = zodToGenAiSchema(z.nativeEnum(Mode));
+    expect(schema).toEqual({ type: Type.INTEGER, format: 'enum', enum: ['0', '1'] });
+
+    vi.spyOn(remediationExecutor, 'executeRemediationCommand').mockResolvedValue({
+      success: false, stdout: '', stderr: 'NotFound', exitCode: 1,
+    });
+    const res = await k8sDescribeResourceTool.execute({ kind: 'constructor', name: 'x', namespace: 'default' });
+    expect(res.found).toBe(false);
+  });
 });

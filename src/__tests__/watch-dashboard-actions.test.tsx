@@ -141,4 +141,27 @@ describe('WatchDashboard actions', () => {
     await wait();
     expect(stdout.output).toContain(result);
   });
+
+  it('supports /exit shortcut and preserves unsent Composer draft across tab switches', async () => {
+    const onExit = vi.fn();
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    app = render(<CopilotShell onExit={onExit} />, { stdin: stdin as any, stdout: stdout as any, debug: true });
+    await wait();
+    stdin.send('unsent query');
+    await wait();
+    stdin.send('\x1b2');
+    await wait();
+    expect(stdout.output).toContain('Specialist Agents');
+    stdin.send('\x1b1');
+    await wait();
+    expect(stdout.output).toContain('unsent query');
+    stdin.send('\r');
+    await wait();
+    stdin.send('/exit ');
+    await wait();
+    stdin.send('\r');
+    await wait();
+    expect(onExit).toHaveBeenCalledOnce();
+  });
 });

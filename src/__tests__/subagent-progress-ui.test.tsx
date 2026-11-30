@@ -481,4 +481,36 @@ describe('F-06: Subagent Progress & Thought UI', () => {
       unmount();
     }
   });
+
+  it('keeps agent constraint on finishToolCall fallback and isolates fresh invocation args', async () => {
+    let session: ReturnType<typeof useStreaming>;
+    function Consumer() {
+      session = useStreaming();
+      return <Text>{session.activeTools.map((t) => t.status).join(',')}</Text>;
+    }
+    const { wait, unmount } = renderTUI(<StreamingProvider><Consumer /></StreamingProvider>);
+    try {
+      const idA = session!.startToolCall({ agentName: 'runtime', toolName: 'list', args: { ns: 'a' } });
+      session!.finishToolCall({ id: idA, toolName: 'list', status: 'success' });
+      session!.finishToolCall({ agentName: 'config', toolName: 'list', status: 'error', output: 'missing' });
+      await wait();
+      expect(session!.activeTools).toHaveLength(1);
+      expect(session!.activeTools[0].status).toBe('success');
+
+      session!.updateSubagentProgress({
+        agentName: 'runtime',
+        state: 'completed',
+        toolCall: { name: 'list', args: { ns: 'staging' }, status: 'success' },
+      });
+      session!.updateSubagentProgress({
+        agentName: 'runtime',
+        state: 'running',
+        toolCall: { name: 'list', args: {}, status: 'running' },
+      });
+      await wait();
+      expect(session!.subagents[0].toolCall?.args).toEqual({});
+    } finally {
+      unmount();
+    }
+  });
 });

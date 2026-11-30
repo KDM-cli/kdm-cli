@@ -119,15 +119,24 @@ export function translateNDJSONToAgentEvent(input: unknown): AgentEvent | null {
 
   const common = { agentName: progress.agentName, timestamp: typeof event.timestamp === 'string' ? event.timestamp : utcIso() };
   const translated = progress.toolCall
-    ? makeToolEvent(progress.toolCall)
+    ? makeToolEvent(progress.toolCall, event)
     : makeAgentEvent(event, progress);
   return { ...common, ...translated };
 }
 
-function makeToolEvent(tool: NonNullable<SubagentProgress['toolCall']>): Pick<AgentEvent, 'type' | 'payload'> {
+function makeToolResultPayload(tool: NonNullable<SubagentProgress['toolCall']>, event?: EventFields) {
+  const base = { tool: tool.name, output: tool.output };
+  const durationMs = event && typeof event.durationMs === 'number' ? event.durationMs : undefined;
+  return durationMs !== undefined ? { ...base, durationMs } : base;
+}
+
+function makeToolEvent(
+  tool: NonNullable<SubagentProgress['toolCall']>,
+  event?: EventFields
+): Pick<AgentEvent, 'type' | 'payload'> {
   return tool.status === 'running'
     ? { type: 'tool_call', payload: { tool: tool.name, args: tool.args } }
-    : { type: 'tool_result', payload: { tool: tool.name, output: tool.output } };
+    : { type: 'tool_result', payload: makeToolResultPayload(tool, event) };
 }
 
 function makeAgentEvent(event: EventFields, progress: SubagentProgress): Pick<AgentEvent, 'type' | 'payload'> {

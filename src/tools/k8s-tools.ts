@@ -129,17 +129,17 @@ async function applyManifest(params: {
 
 type ApiReader = (ctx: { api: ReturnType<typeof getK8sApi>; name: string; namespace: string }) => Promise<unknown>;
 
-const API_READERS: Record<string, ApiReader> = {
-  pod: ({ api, name, namespace }) => api.readNamespacedPod({ name, namespace }),
-  pods: ({ api, name, namespace }) => api.readNamespacedPod({ name, namespace }),
-  node: ({ api, name }) => api.readNode({ name }),
-  nodes: ({ api, name }) => api.readNode({ name }),
-  service: ({ api, name, namespace }) => api.readNamespacedService({ name, namespace }),
-  services: ({ api, name, namespace }) => api.readNamespacedService({ name, namespace }),
-};
+const API_READERS = new Map<string, ApiReader>([
+  ['pod', ({ api, name, namespace }) => api.readNamespacedPod({ name, namespace })],
+  ['pods', ({ api, name, namespace }) => api.readNamespacedPod({ name, namespace })],
+  ['node', ({ api, name }) => api.readNode({ name })],
+  ['nodes', ({ api, name }) => api.readNode({ name })],
+  ['service', ({ api, name, namespace }) => api.readNamespacedService({ name, namespace })],
+  ['services', ({ api, name, namespace }) => api.readNamespacedService({ name, namespace })],
+]);
 
 async function readResourceViaApi({ kind, name, ns }: { kind: string; name: string; ns: string }): Promise<any> {
-  const reader = API_READERS[kind.toLowerCase()];
+  const reader = API_READERS.get(kind.toLowerCase());
   if (!reader) return null;
   try {
     return await reader({ api: getK8sApi(), name, namespace: ns });

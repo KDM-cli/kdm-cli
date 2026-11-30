@@ -168,6 +168,7 @@ function useCopilotSession(props: CopilotShellProps) {
   const [messages, setMessages] = useState(() => [buildGreeting({ target: props.targetResource })]);
   const [progress, setProgress] = useState<SubagentProgress>();
   const [diff, setDiff] = useState<string>();
+  const [draft, setDraft] = useState('');
   const running = useRef(false);
 
   const appendMessage = (entry: { role: ChatMessage['role']; content: string }) => {
@@ -216,7 +217,7 @@ function useCopilotSession(props: CopilotShellProps) {
     });
   };
 
-  return { messages, progress, diff, runPrompt, showHelp, clearMessages: () => setMessages([]) };
+  return { messages, progress, diff, draft, setDraft, runPrompt, showHelp, clearMessages: () => setMessages([]) };
 }
 
 const messageStyles = {
@@ -242,7 +243,13 @@ function Conversation({ session, onSubmit }: {
         ))}
         {thinking && <ThinkingMessage thought={`Running ${progress.agentName}`} />}
       </Box>
-      <Composer onSubmit={onSubmit} placeholder="Ask Copilot, type /pods, /analyze, or /help..." disabled={thinking} />
+      <Composer
+        initialValue={session.draft}
+        onChange={session.setDraft}
+        onSubmit={onSubmit}
+        placeholder="Ask Copilot, type /pods, /analyze, or /help..."
+        disabled={thinking}
+      />
     </Box>
   );
 }

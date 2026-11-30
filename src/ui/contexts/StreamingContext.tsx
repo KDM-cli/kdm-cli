@@ -96,11 +96,17 @@ const initialStreamingState: StreamingState = {
   streamError: null,
 };
 
+function shouldPreserveToolArgs(prev: SubagentProgress | undefined, next: SubagentProgress): boolean {
+  if (!next.toolCall || !prev?.toolCall) return false;
+  if (next.toolCall.status === 'running') return false;
+  return prev.toolCall.name === next.toolCall.name;
+}
+
 function mergeToolCallArgs(prev: SubagentProgress | undefined, next: SubagentProgress): SubagentProgress {
-  if (!next.toolCall || !prev?.toolCall) return next;
-  if (prev.toolCall.name !== next.toolCall.name) return next;
-  if (Object.keys(next.toolCall.args).length > 0) return next;
-  return { ...next, toolCall: { ...next.toolCall, args: prev.toolCall.args } };
+  if (!shouldPreserveToolArgs(prev, next)) return next;
+  const nextTool = next.toolCall!;
+  if (Object.keys(nextTool.args).length > 0) return next;
+  return { ...next, toolCall: { ...nextTool, args: prev!.toolCall!.args } };
 }
 
 function applySubagentUpdate(state: StreamingState, progress: SubagentProgress): StreamingState {
@@ -140,9 +146,13 @@ function reduceAgentProgress(state: StreamingState, action: StreamingAction): St
   return undefined;
 }
 
-function isRunningToolMatch(tool: ActiveToolCall, payload: FinishToolPayload): boolean {
-  if (tool.toolName !== payload.toolName || tool.status !== 'running') return false;
+function isAnyAgentToolMatch(tool: ActiveToolCall, payload: FinishToolPayload): boolean {
+  if (tool.toolName !== payload.toolName) return false;
   return !payload.agentName || tool.agentName === payload.agentName;
+}
+
+function isRunningToolMatch(tool: ActiveToolCall, payload: FinishToolPayload): boolean {
+  return tool.status === 'running' && isAnyAgentToolMatch(tool, payload);
 }
 
 function findLastIndex<T>(items: T[], predicate: (item: T) => boolean): number {
@@ -158,7 +168,7 @@ function findToolCallIndex(tools: ActiveToolCall[], payload: FinishToolPayload):
   }
   const runningIdx = findLastIndex(tools, (t) => isRunningToolMatch(t, payload));
   if (runningIdx >= 0) return runningIdx;
-  return findLastIndex(tools, (t) => t.toolName === payload.toolName);
+  return findLastIndex(tools, (t) => isAnyAgentToolMatch(t, payload));
 }
 
 function applyFinishToolCall(tools: ActiveToolCall[], payload: FinishToolPayload): ActiveToolCall[] {

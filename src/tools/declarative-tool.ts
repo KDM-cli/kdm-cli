@@ -56,15 +56,29 @@ function defaultSchema(schema: z.ZodDefault<z.ZodTypeAny>): Schema {
   }
 }
 
+function nativeEnumSchema(enumObj: Record<string, string | number>): Schema {
+  const values = Object.entries(enumObj)
+    .filter(([key]) => Number.isNaN(Number(key)))
+    .map(([, val]) => val);
+  const stringValues = values.filter((v): v is string => typeof v === 'string');
+  const numberValues = values.filter((v): v is number => typeof v === 'number');
+  if (stringValues.length > 0 && numberValues.length === 0) {
+    return { type: Type.STRING, enum: stringValues };
+  }
+  if (numberValues.length > 0 && stringValues.length === 0) {
+    const type = numberValues.every(Number.isInteger) ? Type.INTEGER : Type.NUMBER;
+    return { type, format: 'enum', enum: numberValues.map(String) };
+  }
+  throw new Error('Unsupported native enum schema: mixed or empty enum values');
+}
+
 function schemaForValue(schema: z.ZodTypeAny): Schema {
   if (schema instanceof z.ZodObject) return objectSchema(schema.shape);
   if (schema instanceof z.ZodArray) return { type: Type.ARRAY, items: zodToGenAiSchema(schema.element) };
   if (schema instanceof z.ZodNumber) return { type: schema.isInt ? Type.INTEGER : Type.NUMBER };
   if (schema instanceof z.ZodBoolean) return { type: Type.BOOLEAN };
   if (schema instanceof z.ZodEnum) return { type: Type.STRING, enum: schema.options };
-  if (schema instanceof z.ZodNativeEnum) {
-    return { type: Type.STRING, enum: Object.values(schema.enum).filter(value => typeof value === 'string') };
-  }
+  if (schema instanceof z.ZodNativeEnum) return nativeEnumSchema(schema.enum);
   return { type: Type.STRING };
 }
 

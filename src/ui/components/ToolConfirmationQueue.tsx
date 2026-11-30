@@ -238,9 +238,12 @@ export const ToolConfirmationQueue: FC<ToolConfirmationQueueProps> = ({
   const handledRef = useRef(false);
 
   useEffect(() => {
-    handledRef.current = false;
     setInternalIndex((prev) => Math.min(prev, Math.max(0, allRequests.length - 1)));
-  }, [currentRequest?.id, allRequests.length]);
+  }, [allRequests.length]);
+
+  useEffect(() => {
+    handledRef.current = false;
+  }, [currentRequest?.id]);
 
   const policy = evaluateSafetyPolicy(extractCommandString(currentRequest));
 

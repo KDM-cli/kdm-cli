@@ -740,4 +740,23 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
       unmount();
     }
   });
+
+  it('blocks duplicate decisions while current request stays active across queue length changes', async () => {
+    const req1: ConfirmationRequest = { id: 'q-1', toolName: 'k8s_apply_patch', args: {}, riskLevel: 'low', prompt: 'One?' };
+    const req2: ConfirmationRequest = { id: 'q-2', toolName: 'k8s_apply_patch', args: {}, riskLevel: 'low', prompt: 'Two?' };
+    const onDecision = vi.fn();
+    const { stdin, instance, wait, unmount } = renderTUI(
+      <ToolConfirmationQueue queue={[req1]} onDecision={onDecision} />
+    );
+    try {
+      stdin.send('y');
+      await wait(10);
+      instance.rerender(<ToolConfirmationQueue queue={[req1, req2]} onDecision={onDecision} />);
+      stdin.send('y');
+      await wait(10);
+      expect(onDecision).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+    }
+  });
 });

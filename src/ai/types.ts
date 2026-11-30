@@ -39,6 +39,7 @@ export interface StreamChunk {
   isThought?: boolean;
   functionCalls?: FunctionCallPart[];
   finishReason?: string;
+  parts?: any[];
 }
 
 export interface StreamCallbacks {

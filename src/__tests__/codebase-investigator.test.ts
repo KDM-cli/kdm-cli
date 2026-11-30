@@ -229,4 +229,30 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
     expect(parseMemoryBytes('1024K')).toBe(1024 * 1024);
     expect(parseMemoryBytes('invalid')).toBe(0);
   });
+
+  it('distinguishes decimal Kubernetes quantities from binary JVM heap sizes and matches Pod name', async () => {
+    const podManifest = [
+      'apiVersion: v1',
+      'kind: Pod',
+      'metadata:',
+      '  name: api-pod-1',
+      '  namespace: production',
+      'spec:',
+      '  containers:',
+      '    - name: api',
+      '      env:',
+      '        - name: JAVA_OPTS',
+      '          value: "-Xmx512m"',
+      '      resources:',
+      '        limits:',
+      '          memory: "512M"',
+    ].join('\n');
+
+    const report = await CodebaseInvestigatorAgent.run({
+      workspaceFiles: { 'k8s/pod.yaml': podManifest },
+      liveClusterState: { podName: 'api-pod-1', workloadName: 'api', namespace: 'production', memoryLimit: '512M' },
+    });
+    expect(report.driftDetected).toBe(true);
+    expect(report.findings[0].issue).toContain('-Xmx512m');
+  });
 });

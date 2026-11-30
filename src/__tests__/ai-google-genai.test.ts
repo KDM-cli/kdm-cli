@@ -509,4 +509,26 @@ describe('Feature F-02: Google Gemini Modern SDK Provider', () => {
     expect(client).toBeInstanceOf(GoogleGenAIClient);
     expect(client.name).toBe('google-genai');
   });
+
+  it('exposes original signed parts in generateContentStream and preserves session defaults', async () => {
+    const signedPart = { functionCall: { name: 'k8s_get_pod', args: { name: 'api' } }, thoughtSignature: 'sig-xyz' };
+    const mockClient = {
+      models: {
+        generateContentStream: vi.fn().mockResolvedValue({
+          async *[Symbol.asyncIterator]() {
+            yield { candidates: [{ content: { parts: [signedPart] } }] };
+          },
+        }),
+      },
+    };
+    const client = new GoogleGenAIClient(mockClient);
+    await client.configure({ name: 'google-genai', password: 'mock', model: 'gemini-2.5-pro', temperature: 0 });
+    const chunks = [];
+    for await (const chunk of client.generateContentStream('check')) chunks.push(chunk);
+    expect(chunks[0].parts).toEqual([signedPart]);
+
+    const session = client.createSession({ model: undefined, temperature: undefined }) as any;
+    expect(session.model).toBe('gemini-2.5-pro');
+    expect(session.temperature).toBe(0);
+  });
 });

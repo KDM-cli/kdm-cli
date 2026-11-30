@@ -247,6 +247,19 @@ describe('EventTranslator (F-04)', () => {
     });
   });
 
+  it('preserves durationMs across tool_result AgentEvent round-trip', () => {
+    const ndjsonEvent = {
+      event: 'agent_tool_result' as const,
+      role: 'runtime',
+      tool: 'k8s_get_logs',
+      durationMs: 142,
+      timestamp,
+    };
+    const agentEvent = translateNDJSONToAgentEvent(ndjsonEvent);
+    expect(agentEvent?.payload.durationMs).toBe(142);
+    expect(translateAgentEventToNDJSON(agentEvent!)).toEqual(ndjsonEvent);
+  });
+
   it('TC-EVT-13: EventTranslator stateful chunk buffer and reassembly', () => {
     const translator = new EventTranslator();
 

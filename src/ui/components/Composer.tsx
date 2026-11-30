@@ -18,6 +18,7 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommandDefinition[] = [
   { command: '/help', description: 'Display available slash commands', usage: '/help' },
   { command: '/clear', description: 'Clear terminal screen', usage: '/clear' },
   { command: '/quit', description: 'Exit shell', usage: '/quit' },
+  { command: '/exit', description: 'Exit shell', usage: '/exit' },
 ];
 
 /**
@@ -59,6 +60,7 @@ export function executeSlashCommand(
 
 export interface ComposerProps {
   onSubmit: (prompt: string) => void;
+  onChange?: (value: string) => void;
   onSlashCommand?: (command: string, args: string[]) => void;
   history?: string[];
   placeholder?: string;
@@ -107,6 +109,7 @@ function normalizeCommands(
  */
 export const Composer: FC<ComposerProps> = ({
   onSubmit,
+  onChange,
   onSlashCommand,
   history = [],
   placeholder = 'Type a prompt or / command...',
@@ -130,6 +133,7 @@ export const Composer: FC<ComposerProps> = ({
   const setBuffer = (next: { value: string }) => {
     inputBuffer.current = next.value;
     renderBuffer(next.value);
+    if (onChange) onChange(next.value);
   };
 
   const allCommands = normalizeCommands(commands, propSlashCommands);

@@ -87,6 +87,21 @@ export function parseMemoryBytes(memStr: string): number {
   return Number(match[1]) * 1024 ** (powers.get(unit) ?? 0);
 }
 
+const K8S_QUANTITY_POWERS = new Map([['K', 1], ['M', 2], ['G', 3], ['T', 4], ['P', 5]]);
+
+function computeQuantityMultiplier(unitChar?: string, binaryFlag?: string): number {
+  if (!unitChar) return 1;
+  if (unitChar === 'm' && !binaryFlag) return 0.001;
+  const base = binaryFlag ? 1024 : 1000;
+  return base ** (K8S_QUANTITY_POWERS.get(unitChar.toUpperCase()) ?? 0);
+}
+
+export function parseKubernetesQuantityBytes(memStr: string): number {
+  const match = memStr.trim().match(/^(\d+(?:\.\d+)?)\s*([kKmMgGtTpP])?(i)?(?:B)?$/);
+  if (!match) return 0;
+  return Number(match[1]) * computeQuantityMultiplier(match[2], match[3]);
+}
+
 export function isBinaryFile(filename: string): boolean {
   const lower = filename.toLowerCase();
   for (const ext of BINARY_EXTENSIONS) {
@@ -123,9 +138,16 @@ async function readManifest(target: { filename: string; relative: string; trace:
   }
 }
 
+function selectTargetWorkloadName(ctx: { root: YAMLMap; liveState: NonNullable<LiveState> }): string | undefined {
+  if (ctx.root.get('kind') === 'Pod') {
+    return ctx.liveState.podName ?? ctx.liveState.workloadName;
+  }
+  return ctx.liveState.workloadName ?? ctx.liveState.podName;
+}
+
 function matchesWorkloadIdentity(ctx: { root: YAMLMap; liveState: NonNullable<LiveState> }): boolean {
   const { root, liveState } = ctx;
-  const target = liveState.workloadName ?? liveState.podName;
+  const target = selectTargetWorkloadName(ctx);
   if (target && target !== root.getIn(['metadata', 'name'])) return false;
   if (liveState.namespace) {
     const manifestNs = root.getIn(['metadata', 'namespace']) ?? 'default';
@@ -174,7 +196,7 @@ function buildJvmPatch(ctx: {
 }): string | undefined {
   const range = isScalar(ctx.memory) ? ctx.memory.range : undefined;
   if (!range) return undefined;
-  if (parseMemoryBytes(ctx.manifestLimit ?? '') >= ctx.recommendedLimitMi * 1024 * 1024) return undefined;
+  if (parseKubernetesQuantityBytes(ctx.manifestLimit ?? '') >= ctx.recommendedLimitMi * 1024 * 1024) return undefined;
   const patched = ctx.content.slice(0, range[0]) + `${ctx.recommendedLimitMi}Mi` + ctx.content.slice(range[1]);
   return createTwoFilesPatch(ctx.filePath, `${ctx.filePath}.patched`, ctx.content, patched);
 }
@@ -271,7 +293,7 @@ function readContainerHeapSpec(ctx: { content: string; container?: YAMLMap }) {
 }
 
 function computeRecommendedLimitMi(ctx: { heapBytes: number; manifestLimit?: string }): number {
-  const desiredBytes = Math.max(ctx.heapBytes * 1.33, parseMemoryBytes(ctx.manifestLimit ?? ''));
+  const desiredBytes = Math.max(ctx.heapBytes * 1.33, parseKubernetesQuantityBytes(ctx.manifestLimit ?? ''));
   return Math.max(1024, Math.ceil(desiredBytes / (1024 * 1024)));
 }
 
@@ -423,7 +445,7 @@ export class CodebaseInvestigatorAgent {
     if (!liveLimit) return null;
 
     const heapBytes = parseMemoryBytes(heapSpec.heapStr);
-    const limitBytes = parseMemoryBytes(liveLimit);
+    const limitBytes = parseKubernetesQuantityBytes(liveLimit);
     if (limitBytes <= 0) return null;
     if (heapBytes <= limitBytes) return null;
 

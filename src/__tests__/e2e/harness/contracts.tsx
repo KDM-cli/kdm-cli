@@ -87,7 +87,7 @@ async function waitForHangingCluster(state: MockClusterState, timeoutMs?: number
 
 function findMatchingPod(pods: MockPodState[], name: string, namespace: string): MockPodState {
   const found = pods.find(
-    (p) => p.name === name && (namespace === 'default' || p.namespace === namespace || !p.namespace)
+    (p) => p.name === name && (p.namespace === namespace || !p.namespace)
   );
   if (!found) {
     const err: any = new Error(`Pod '${name}' not found in namespace '${namespace}'`);
@@ -112,7 +112,7 @@ function formatPodDetail(found: MockPodState) {
 
 function filterClusterPods(pods: MockPodState[], namespace: string): MockPodState[] {
   if (namespace === 'all') return pods;
-  return pods.filter((p) => p.namespace === namespace || !p.namespace || namespace === 'default');
+  return pods.filter((p) => p.namespace === namespace || !p.namespace);
 }
 
 function findMatchingContainer(containers: MockContainerState[], containerId: string): MockContainerState {

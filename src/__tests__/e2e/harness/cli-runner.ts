@@ -90,6 +90,10 @@ function resolveParseErrorExitCode(err: any, currentExitCode: number): number {
   return currentExitCode === 0 ? 1 : currentExitCode;
 }
 
+function isFulfilledConnected(res: PromiseSettledResult<{ connected: boolean }>): boolean {
+  return res.status === 'fulfilled' && res.value.connected;
+}
+
 /**
  * Creates a fresh, isolated Commander instance with all KDM commands registered,
  * exitOverride() enabled, and no global side-effects.
@@ -114,8 +118,8 @@ export function createE2EProgram(): Command {
           checkK8sConnection(),
         ]);
         console.log('KDM Non-Interactive Status Summary:');
-        console.log(`Docker: ${dockerRes.status === 'fulfilled' && dockerRes.value ? 'Connected' : 'Disconnected'}`);
-        console.log(`Kubernetes: ${k8sRes.status === 'fulfilled' && k8sRes.value ? 'Connected' : 'Disconnected'}`);
+        console.log(`Docker: ${isFulfilledConnected(dockerRes) ? 'Connected' : 'Disconnected'}`);
+        console.log(`Kubernetes: ${isFulfilledConnected(k8sRes) ? 'Connected' : 'Disconnected'}`);
         program.outputHelp();
       } catch {
         // ignore in fallback
@@ -149,13 +153,20 @@ export async function runCLI(
   const program = createE2EProgram();
   const restoreTTY = overrideTTY(options.isTTY);
   const io = captureProcessIO();
+  const previousProcessExitCode = process.exitCode;
+  process.exitCode = undefined;
   let exitCodeOverride: number | undefined;
+  let commandProcessExitCode: number | undefined;
 
   try {
     await program.parseAsync(['node', 'kdm', ...args]);
+    if (typeof process.exitCode === 'number') {
+      commandProcessExitCode = process.exitCode;
+    }
   } catch (err: any) {
     exitCodeOverride = resolveParseErrorExitCode(err, io.read().exitCode);
   } finally {
+    process.exitCode = previousProcessExitCode;
     io.restore();
     restoreTTY();
   }
@@ -164,7 +175,7 @@ export async function runCLI(
   return {
     stdout: captured.stdout,
     stderr: captured.stderr,
-    exitCode: exitCodeOverride ?? captured.exitCode,
+    exitCode: exitCodeOverride ?? (captured.exitCode !== 0 ? captured.exitCode : (commandProcessExitCode ?? 0)),
   };
 }
 

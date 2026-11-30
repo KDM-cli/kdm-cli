@@ -75,6 +75,7 @@ export function parseGeminiChunk(chunk: GenerateContentResponse) {
     isThought: Boolean(thought),
     functionCalls: calls.length ? calls : undefined,
     finishReason: chunk.candidates?.[0]?.finishReason,
+    parts: parts.length ? parts : undefined,
   };
   return { parts, calls, text, textParts, thoughts, event };
 }
