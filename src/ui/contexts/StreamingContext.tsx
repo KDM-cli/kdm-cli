@@ -140,19 +140,25 @@ function reduceAgentProgress(state: StreamingState, action: StreamingAction): St
   return undefined;
 }
 
+function isRunningToolMatch(tool: ActiveToolCall, payload: FinishToolPayload): boolean {
+  if (tool.toolName !== payload.toolName || tool.status !== 'running') return false;
+  return !payload.agentName || tool.agentName === payload.agentName;
+}
+
+function findLastIndex<T>(items: T[], predicate: (item: T) => boolean): number {
+  for (let idx = items.length - 1; idx >= 0; idx--) {
+    if (predicate(items[idx])) return idx;
+  }
+  return -1;
+}
+
 function findToolCallIndex(tools: ActiveToolCall[], payload: FinishToolPayload): number {
   if (payload.id) {
     return tools.findIndex((t) => t.id === payload.id);
   }
-  for (let idx = tools.length - 1; idx >= 0; idx--) {
-    const t = tools[idx];
-    if (t.toolName !== payload.toolName || t.status !== 'running') continue;
-    if (!payload.agentName || t.agentName === payload.agentName) return idx;
-  }
-  for (let idx = tools.length - 1; idx >= 0; idx--) {
-    if (tools[idx].toolName === payload.toolName) return idx;
-  }
-  return -1;
+  const runningIdx = findLastIndex(tools, (t) => isRunningToolMatch(t, payload));
+  if (runningIdx >= 0) return runningIdx;
+  return findLastIndex(tools, (t) => t.toolName === payload.toolName);
 }
 
 function applyFinishToolCall(tools: ActiveToolCall[], payload: FinishToolPayload): ActiveToolCall[] {

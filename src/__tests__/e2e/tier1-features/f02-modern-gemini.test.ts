@@ -3,13 +3,23 @@ import { GoogleGeminiAIClient } from '../../../ai/google-gemini';
 import type { AIProviderConfig } from '../../../config/schema';
 import { MockGenAIStreamBuilder } from '../harness';
 
+function extractChunkParts(chunk: any): any[] {
+  const candidate = chunk.candidates ? chunk.candidates[0] : undefined;
+  const content = candidate ? candidate.content : undefined;
+  return content && content.parts ? content.parts : [];
+}
+
+function appendContentPart(ctx: { part: any; thoughts: string[]; texts: string[] }): void {
+  if (ctx.part.thought) ctx.thoughts.push(ctx.part.text || '');
+  else if (ctx.part.text) ctx.texts.push(ctx.part.text);
+}
+
 async function collectThoughtAndTextParts(stream: AsyncIterable<any>) {
   const thoughts: string[] = [];
   const texts: string[] = [];
   for await (const chunk of stream) {
-    for (const part of chunk.candidates?.[0]?.content?.parts || []) {
-      if (part.thought) thoughts.push(part.text || '');
-      else if (part.text) texts.push(part.text);
+    for (const part of extractChunkParts(chunk)) {
+      appendContentPart({ part, thoughts, texts });
     }
   }
   return { thoughts, texts };

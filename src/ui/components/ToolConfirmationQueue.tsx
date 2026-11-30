@@ -63,12 +63,63 @@ export function evaluateSafetyPolicy(command: string): { allowed: boolean; viola
 function extractCommandString(currentRequest?: ConfirmationRequest): string {
   if (!currentRequest) return '';
   const { args, toolName } = currentRequest;
-  return String(args.command || args.cmd || args.script || args.raw || toolName);
+  const candidates = [args.command, args.cmd, args.script, args.raw, toolName];
+  return String(candidates.find(Boolean) ?? toolName);
 }
 
 function isDenyKey(lower: string, key: Key): boolean {
   if (lower === 'n') return true;
   return Boolean(key.escape || key.return);
+}
+
+function resolveSafeWidth(terminalWidth?: number): number | undefined {
+  return terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
+}
+
+function resolveAllRequests({ queue, requests, request }: Pick<ToolConfirmationQueueProps, 'queue' | 'requests' | 'request'>) {
+  if (queue) return queue;
+  if (requests) return requests;
+  return request ? [request] : [];
+}
+
+function dispatchAllowedKeyAction(ctx: {
+  lower: string;
+  currentRequest: ConfirmationRequest;
+  onDecision: (target: ConfirmationRequest, decision: ConfirmationDecision) => void;
+}) {
+  if (ctx.lower === 'y') ctx.onDecision(ctx.currentRequest, 'ALLOW');
+  if (ctx.lower === 'e') ctx.onDecision(ctx.currentRequest, 'EDIT');
+}
+
+function handleQueueKeyInput(ctx: {
+  input: string;
+  key: Key;
+  policyAllowed: boolean;
+  currentRequest: ConfirmationRequest;
+  onAbort?: () => void;
+  onDecision: (target: ConfirmationRequest, decision: ConfirmationDecision) => void;
+}) {
+  const lower = ctx.input.toLowerCase();
+  if (ctx.key.ctrl && lower === 'c') {
+    ctx.onAbort?.();
+    ctx.onDecision(ctx.currentRequest, 'DENY');
+    return;
+  }
+  if (isDenyKey(lower, ctx.key)) {
+    ctx.onDecision(ctx.currentRequest, 'DENY');
+    return;
+  }
+  if (ctx.policyAllowed) {
+    dispatchAllowedKeyAction({ lower, currentRequest: ctx.currentRequest, onDecision: ctx.onDecision });
+  }
+}
+
+function EmptyConfirmationCard({ width }: { width?: number }) {
+  return (
+    <Box padding={1} width={width}>
+      <Text dimColor>No pending confirmations.</Text>
+    </Box>
+  );
 }
 
 function PolicyBlockedCard({ violation, width }: { violation?: string; width?: number }) {
@@ -82,6 +133,15 @@ function PolicyBlockedCard({ violation, width }: { violation?: string; width?: n
           <Text color="white">[Enter]</Text>, or <Text color="white">[Esc]</Text> to dismiss.
         </Text>
       </Box>
+    </Box>
+  );
+}
+
+function ConfirmationDiffSection({ diff, width }: { diff?: string; width?: number }) {
+  if (!diff) return null;
+  return (
+    <Box marginBottom={1}>
+      <DiffRenderer diff={diff} terminalWidth={width} />
     </Box>
   );
 }
@@ -117,11 +177,7 @@ function ConfirmationCard({ request, index, total, width }: {
         <Text bold>{request.prompt}</Text>
       </Box>
 
-      {request.diff ? (
-        <Box marginBottom={1}>
-          <DiffRenderer diff={request.diff} terminalWidth={width} />
-        </Box>
-      ) : null}
+      <ConfirmationDiffSection diff={request.diff} width={width} />
 
       <Box marginTop={1}>
         <Text bold>
@@ -136,6 +192,25 @@ function ConfirmationCard({ request, index, total, width }: {
 function nextQueueIndex(prev: number, decidingId: string, list: ConfirmationRequest[]): number {
   const next = list[prev]?.id === decidingId ? prev + 1 : prev;
   return Math.min(next, Math.max(0, list.length - 1));
+}
+
+function renderQueueView(ctx: {
+  currentRequest?: ConfirmationRequest;
+  policy: { allowed: boolean; violation?: string };
+  internalIndex: number;
+  total: number;
+  width?: number;
+}) {
+  if (!ctx.currentRequest) return <EmptyConfirmationCard width={ctx.width} />;
+  if (!ctx.policy.allowed) return <PolicyBlockedCard violation={ctx.policy.violation} width={ctx.width} />;
+  return (
+    <ConfirmationCard
+      request={ctx.currentRequest}
+      index={ctx.internalIndex}
+      total={ctx.total}
+      width={ctx.width}
+    />
+  );
 }
 
 /**
@@ -155,7 +230,7 @@ export const ToolConfirmationQueue: FC<ToolConfirmationQueueProps> = ({
   interactive = true,
   terminalWidth,
 }) => {
-  const allRequests = queue ?? requests ?? (request ? [request] : []);
+  const allRequests = resolveAllRequests({ queue, requests, request });
   const allRequestsRef = useRef(allRequests);
   allRequestsRef.current = allRequests;
   const [internalIndex, setInternalIndex] = useState(currentIndex);
@@ -183,44 +258,25 @@ export const ToolConfirmationQueue: FC<ToolConfirmationQueueProps> = ({
   };
 
   useInput((input, key) => {
-    if (!interactive || handledRef.current || !currentRequest) return;
-    const lower = input.toLowerCase();
-    if (key.ctrl && lower === 'c') {
-      onAbort?.();
-      applyDecision(currentRequest, 'DENY');
-      return;
-    }
-    if (isDenyKey(lower, key)) {
-      applyDecision(currentRequest, 'DENY');
-      return;
-    }
-    if (!policy.allowed) return;
-    if (lower === 'y') applyDecision(currentRequest, 'ALLOW');
-    if (lower === 'e') applyDecision(currentRequest, 'EDIT');
+    if (!interactive || handledRef.current) return;
+    if (!currentRequest) return;
+    handleQueueKeyInput({
+      input,
+      key,
+      policyAllowed: policy.allowed,
+      currentRequest,
+      onAbort,
+      onDecision: applyDecision,
+    });
   });
 
-  const safeTerminalWidth = terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
-
-  if (!currentRequest) {
-    return (
-      <Box padding={1} width={safeTerminalWidth}>
-        <Text dimColor>No pending confirmations.</Text>
-      </Box>
-    );
-  }
-
-  if (!policy.allowed) {
-    return <PolicyBlockedCard violation={policy.violation} width={safeTerminalWidth} />;
-  }
-
-  return (
-    <ConfirmationCard
-      request={currentRequest}
-      index={internalIndex}
-      total={allRequests.length}
-      width={safeTerminalWidth}
-    />
-  );
+  return renderQueueView({
+    currentRequest,
+    policy,
+    internalIndex,
+    total: allRequests.length,
+    width: resolveSafeWidth(terminalWidth),
+  });
 };
 
 export const ToolConfirmationQueueView = ToolConfirmationQueue;

@@ -24,48 +24,49 @@ export interface DiffRendererProps {
   disableTruncation?: boolean;
 }
 
+const hunkHeaderRegex = /^@@ -(\d+),?\d* \+(\d+),?\d* @@/;
+
+interface DiffParseState {
+  oldLine: number;
+  newLine: number;
+  inHunk: boolean;
+}
+
+function classifyBodyDiffLine(line: string, state: DiffParseState): DiffLine {
+  if (line.startsWith('+') && !line.startsWith('+++')) {
+    state.newLine++;
+    return { type: 'add', newLine: state.newLine, content: line };
+  }
+  if (line.startsWith('-') && !line.startsWith('---')) {
+    state.oldLine++;
+    return { type: 'del', oldLine: state.oldLine, content: line };
+  }
+  if (line.startsWith(' ')) {
+    state.oldLine++;
+    state.newLine++;
+    return { type: 'context', oldLine: state.oldLine, newLine: state.newLine, content: line };
+  }
+  return { type: 'other', content: line };
+}
+
+function parseSingleDiffLine(line: string, state: DiffParseState): DiffLine {
+  const hunkMatch = line.match(hunkHeaderRegex);
+  if (hunkMatch) {
+    state.oldLine = parseInt(hunkMatch[1], 10) - 1;
+    state.newLine = parseInt(hunkMatch[2], 10) - 1;
+    state.inHunk = true;
+    return { type: 'hunk', content: line };
+  }
+  if (!state.inHunk) return { type: 'header', content: line };
+  return classifyBodyDiffLine(line, state);
+}
+
 /**
  * Parses unified diff strings and tracks old/new line numbers.
  */
 export function parseDiffWithLineNumbers(diffText: string): DiffLine[] {
-  const lines = diffText.split(/\r?\n/);
-  const result: DiffLine[] = [];
-  let currentOldLine = 0;
-  let currentNewLine = 0;
-  let inHunk = false;
-  const hunkHeaderRegex = /^@@ -(\d+),?\d* \+(\d+),?\d* @@/;
-
-  for (const line of lines) {
-    const hunkMatch = line.match(hunkHeaderRegex);
-    if (hunkMatch) {
-      currentOldLine = parseInt(hunkMatch[1], 10) - 1;
-      currentNewLine = parseInt(hunkMatch[2], 10) - 1;
-      inHunk = true;
-      result.push({ type: 'hunk', content: line });
-      continue;
-    }
-
-    if (!inHunk) {
-      result.push({ type: 'header', content: line });
-      continue;
-    }
-
-    if (line.startsWith('+') && !line.startsWith('+++')) {
-      currentNewLine++;
-      result.push({ type: 'add', newLine: currentNewLine, content: line });
-    } else if (line.startsWith('-') && !line.startsWith('---')) {
-      currentOldLine++;
-      result.push({ type: 'del', oldLine: currentOldLine, content: line });
-    } else if (line.startsWith(' ')) {
-      currentOldLine++;
-      currentNewLine++;
-      result.push({ type: 'context', oldLine: currentOldLine, newLine: currentNewLine, content: line });
-    } else {
-      result.push({ type: 'other', content: line });
-    }
-  }
-
-  return result;
+  const state: DiffParseState = { oldLine: 0, newLine: 0, inHunk: false };
+  return diffText.split(/\r?\n/).map((line) => parseSingleDiffLine(line, state));
 }
 
 const diffColors: Record<string, string> = { '+': 'green', '-': 'red', '@@': 'cyan', '---': 'yellow', '+++': 'yellow' };
@@ -109,6 +110,33 @@ function computeGutterWidth(parsedLines: DiffLine[], showLineNumbers: boolean): 
   return maxLineNum > 0 ? maxLineNum.toString().length + 1 : 3;
 }
 
+function resolveSafeWidth(terminalWidth?: number): number | undefined {
+  return terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
+}
+
+function computeDisplaySlice(ctx: { normalizedDiff: string; maxLines: number; disableTruncation: boolean }) {
+  const rawLines = ctx.normalizedDiff.split('\n');
+  const displayLines = rawLines.slice(0, ctx.disableTruncation ? rawLines.length : ctx.maxLines);
+  return { displayLines, remainingCount: rawLines.length - displayLines.length };
+}
+
+function DiffHeaderRow({ fileLabel }: { fileLabel?: string }) {
+  return (
+    <Box flexDirection="row" justifyContent="space-between" marginBottom={0}>
+      <Text bold color="cyan">── Manifest Unified Diff ───────────────────</Text>
+      {fileLabel ? <Text dimColor>File: {fileLabel}</Text> : null}
+    </Box>
+  );
+}
+
+function DiffEmptyBanner({ width }: { width?: number }) {
+  return (
+    <Box padding={1} width={width}>
+      <Text dimColor>No configuration differences detected.</Text>
+    </Box>
+  );
+}
+
 /**
  * DiffRenderer component:
  * Unified color-coded diff viewer for Kubernetes manifests and Dockerfile changes.
@@ -134,11 +162,13 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
     [diff, diffContent, oldContent, newContent, fileLabel]
   );
 
-  const safeTerminalWidth = terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
+  const safeTerminalWidth = resolveSafeWidth(terminalWidth);
   const normalizedDiff = normalizeRawDiff(rawDiff);
-  const rawLines = normalizedDiff.split('\n');
-  const displayLines = rawLines.slice(0, disableTruncation ? rawLines.length : maxLines);
-  const remainingCount = rawLines.length - displayLines.length;
+  const { displayLines, remainingCount } = computeDisplaySlice({
+    normalizedDiff,
+    maxLines,
+    disableTruncation,
+  });
 
   const parsedLines = useMemo(
     () => (showLineNumbers ? parseDiffWithLineNumbers(normalizedDiff) : []),
@@ -149,20 +179,11 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
     [parsedLines, showLineNumbers]
   );
 
-  if (!normalizedDiff) {
-    return (
-      <Box padding={1} width={safeTerminalWidth}>
-        <Text dimColor>No configuration differences detected.</Text>
-      </Box>
-    );
-  }
+  if (!normalizedDiff) return <DiffEmptyBanner width={safeTerminalWidth} />;
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="cyan" padding={1} width={safeTerminalWidth}>
-      <Box flexDirection="row" justifyContent="space-between" marginBottom={0}>
-        <Text bold color="cyan">── Manifest Unified Diff ───────────────────</Text>
-        {fileLabel ? <Text dimColor>File: {fileLabel}</Text> : null}
-      </Box>
+      <DiffHeaderRow fileLabel={fileLabel} />
 
       {displayLines.map((line, index) => (
         <DiffDisplayLine

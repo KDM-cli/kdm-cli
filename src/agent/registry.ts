@@ -9,17 +9,25 @@ function assertAgentName(agent: AgentDefinition): void {
   }
 }
 
+function assertAgentSchemas(agent: AgentDefinition): void {
+  if (!agent.inputSchema || !agent.outputSchema) {
+    throw new Error(`Agent '${agent.name}' must define inputSchema and outputSchema`);
+  }
+}
+
+function assertRunnable(agent: AgentDefinition): void {
+  if (typeof agent.run !== 'function') {
+    throw new Error(`Agent '${agent.name}' must define an executable run() function`);
+  }
+}
+
 function validateAgentDefinition(agent: AgentDefinition): void {
   if (!agent || typeof agent !== 'object') {
     throw new Error('Agent definition must be a valid object');
   }
   assertAgentName(agent);
-  if (!agent.inputSchema || !agent.outputSchema) {
-    throw new Error(`Agent '${agent.name}' must define inputSchema and outputSchema`);
-  }
-  if (typeof agent.run !== 'function') {
-    throw new Error(`Agent '${agent.name}' must define an executable run() function`);
-  }
+  assertAgentSchemas(agent);
+  assertRunnable(agent);
 }
 
 /**

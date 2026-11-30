@@ -347,6 +347,48 @@ function TroubleshootingOverlayView({ dashboardType, targetResource }: {
   );
 }
 
+function applyTroubleshootStart(ctx: {
+  targetResource?: string;
+  inTroubleshootingRef: React.MutableRefObject<boolean>;
+  setHintMessage: (msg: string | null) => void;
+  setInTroubleshooting: (val: boolean) => void;
+  onTrigger?: (resource: string) => void;
+  onTroubleshootTriggered?: (resource: string) => void;
+}) {
+  if (!ctx.targetResource) {
+    ctx.setHintMessage('No workload selected. Use arrow keys to select a workload.');
+    return;
+  }
+  ctx.setHintMessage(null);
+  if (ctx.inTroubleshootingRef.current) return;
+  ctx.inTroubleshootingRef.current = true;
+  ctx.setInTroubleshooting(true);
+  ctx.onTrigger?.(ctx.targetResource);
+  ctx.onTroubleshootTriggered?.(ctx.targetResource);
+}
+
+function applyTroubleshootDismiss(ctx: {
+  inTroubleshootingRef: React.MutableRefObject<boolean>;
+  setInTroubleshooting: (val: boolean) => void;
+  onDismiss?: () => void;
+  onDismissal?: () => void;
+}) {
+  if (!ctx.inTroubleshootingRef.current) return;
+  ctx.inTroubleshootingRef.current = false;
+  ctx.setInTroubleshooting(false);
+  ctx.onDismiss?.();
+  ctx.onDismissal?.();
+}
+
+function TroubleshootHintBanner({ hintMessage }: { hintMessage: string | null }) {
+  if (!hintMessage) return null;
+  return (
+    <Box marginBottom={1}>
+      <Text color="yellow">⚠️ {hintMessage}</Text>
+    </Box>
+  );
+}
+
 export const DashboardWithTroubleshootTrigger: React.FC<DashboardWithTroubleshootTriggerProps> = ({
   dashboardType,
   targetResource,
@@ -362,43 +404,30 @@ export const DashboardWithTroubleshootTrigger: React.FC<DashboardWithTroubleshoo
   const inTroubleshootingRef = React.useRef(false);
   inTroubleshootingRef.current = inTroubleshooting;
 
-  const startTroubleshooting = () => {
-    if (!targetResource) {
-      setHintMessage('No workload selected. Use arrow keys to select a workload.');
-      return;
-    }
-    setHintMessage(null);
-    if (inTroubleshootingRef.current) return;
-    inTroubleshootingRef.current = true;
-    setInTroubleshooting(true);
-    onTrigger?.(targetResource);
-    onTroubleshootTriggered?.(targetResource);
-  };
-
-  const dismissTroubleshooting = () => {
-    if (!inTroubleshootingRef.current) return;
-    inTroubleshootingRef.current = false;
-    setInTroubleshooting(false);
-    onDismiss?.();
-    onDismissal?.();
-  };
-
   useInput(
     (input, key) => {
       if (isHeadless) return;
-      if (input.toLowerCase().includes('t')) return startTroubleshooting();
-      if (key.escape) dismissTroubleshooting();
+      if (input.toLowerCase().includes('t')) {
+        applyTroubleshootStart({
+          targetResource,
+          inTroubleshootingRef,
+          setHintMessage,
+          setInTroubleshooting,
+          onTrigger,
+          onTroubleshootTriggered,
+        });
+        return;
+      }
+      if (key.escape) {
+        applyTroubleshootDismiss({ inTroubleshootingRef, setInTroubleshooting, onDismiss, onDismissal });
+      }
     },
     { exitOnCtrlC: false }
   );
 
   return (
     <Box flexDirection="column" padding={1}>
-      {hintMessage ? (
-        <Box marginBottom={1}>
-          <Text color="yellow">⚠️ {hintMessage}</Text>
-        </Box>
-      ) : null}
+      <TroubleshootHintBanner hintMessage={hintMessage} />
       {inTroubleshooting ? (
         <TroubleshootingOverlayView dashboardType={dashboardType} targetResource={targetResource} />
       ) : (

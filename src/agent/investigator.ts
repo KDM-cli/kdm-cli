@@ -226,18 +226,17 @@ function checkMissingSecretRef(ctx: {
   };
 }
 
+function extractContainerSecretRefs(container: YAMLMap): YAMLMap[] {
+  const env = container.getIn(['env'], true);
+  if (!isSeq(env)) return [];
+  return env.items
+    .filter((entry): entry is YAMLMap => isMap(entry))
+    .map((entry) => entry.getIn(['valueFrom', 'secretKeyRef'], true))
+    .filter((ref): ref is YAMLMap => isMap(ref));
+}
+
 function collectSecretRefs(document: YAMLMap): YAMLMap[] {
-  const refs: YAMLMap[] = [];
-  for (const container of getManifestContainers(document)) {
-    const env = container.getIn(['env'], true);
-    if (!isSeq(env)) continue;
-    for (const entry of env.items) {
-      if (!isMap(entry)) continue;
-      const ref = entry.getIn(['valueFrom', 'secretKeyRef'], true);
-      if (isMap(ref)) refs.push(ref);
-    }
-  }
-  return refs;
+  return getManifestContainers(document).flatMap(extractContainerSecretRefs);
 }
 
 function shouldEnrichGitHistory(ctx: {
@@ -253,10 +252,27 @@ function resolveDelegatedInput(ctx: {
   context?: AgentContext;
 }): CodebaseInvestigatorInput {
   const { input, context } = ctx;
-  if (input.workspaceRoot || input.workspaceFiles || !context?.cwd) {
-    return input;
-  }
+  if (input.workspaceRoot || input.workspaceFiles) return input;
+  if (!context || !context.cwd) return input;
   return { ...input, workspaceRoot: context.cwd };
+}
+
+function sliceContainerContent(ctx: { content: string; container?: YAMLMap }): string {
+  const range = ctx.container ? ctx.container.range : undefined;
+  return range ? ctx.content.slice(range[0], range[1]) : ctx.content;
+}
+
+function readContainerHeapSpec(ctx: { content: string; container?: YAMLMap }) {
+  const jvmMatch = sliceContainerContent(ctx).match(/-Xmx([0-9]+[kmgKMG]?)/);
+  if (!jvmMatch) return null;
+  const memory = ctx.container ? ctx.container.getIn(['resources', 'limits', 'memory'], true) : undefined;
+  const manifestLimit = isScalar(memory) ? String(memory.value) : undefined;
+  return { heapStr: jvmMatch[1], memory, manifestLimit };
+}
+
+function computeRecommendedLimitMi(ctx: { heapBytes: number; manifestLimit?: string }): number {
+  const desiredBytes = Math.max(ctx.heapBytes * 1.33, parseMemoryBytes(ctx.manifestLimit ?? ''));
+  return Math.max(1024, Math.ceil(desiredBytes / (1024 * 1024)));
 }
 
 // ─── CodebaseInvestigatorAgent Implementation ────────────────────────────────
@@ -319,17 +335,17 @@ export class CodebaseInvestigatorAgent {
   }) {
     const relevantLocations: CodebaseRelevantLocation[] = [];
     const findings: CodebaseFindingItem[] = [];
-    for (const file of ctx.discoveredManifests) {
-      const results = this.inspectManifest({
+    const results = ctx.discoveredManifests.flatMap((file) =>
+      this.inspectManifest({
         file,
         content: ctx.contents[file],
         liveState: ctx.liveState,
         trace: ctx.trace,
-      });
-      for (const result of results) {
-        findings.push(result.finding);
-        relevantLocations.push(result.location);
-      }
+      })
+    );
+    for (const result of results) {
+      findings.push(result.finding);
+      relevantLocations.push(result.location);
     }
     return { findings, relevantLocations };
   }
@@ -400,32 +416,36 @@ export class CodebaseInvestigatorAgent {
     observedLimit?: string;
     container?: YAMLMap;
   }) {
-    const range = ctx.container?.range;
-    const containerContent = range ? ctx.content.slice(range[0], range[1]) : ctx.content;
-    const jvmMatch = containerContent.match(/-Xmx([0-9]+[kmgKMG]?)/);
-    if (!jvmMatch) return null;
+    const heapSpec = readContainerHeapSpec({ content: ctx.content, container: ctx.container });
+    if (!heapSpec) return null;
 
-    const heapStr = jvmMatch[1];
-    const heapBytes = parseMemoryBytes(heapStr);
-    const memory = ctx.container?.getIn(['resources', 'limits', 'memory'], true);
-    const manifestLimit = isScalar(memory) ? String(memory.value) : undefined;
-    const liveLimit = ctx.observedLimit || manifestLimit;
+    const liveLimit = ctx.observedLimit || heapSpec.manifestLimit;
     if (!liveLimit) return null;
 
+    const heapBytes = parseMemoryBytes(heapSpec.heapStr);
     const limitBytes = parseMemoryBytes(liveLimit);
-    if (limitBytes <= 0 || heapBytes <= limitBytes) return null;
+    if (limitBytes <= 0) return null;
+    if (heapBytes <= limitBytes) return null;
 
-    const desiredBytes = Math.max(heapBytes * 1.33, parseMemoryBytes(manifestLimit ?? ''));
-    const recommendedLimitMi = Math.max(1024, Math.ceil(desiredBytes / (1024 * 1024)));
+    const recommendedLimitMi = computeRecommendedLimitMi({
+      heapBytes,
+      manifestLimit: heapSpec.manifestLimit,
+    });
     const targetLimitStr = `${recommendedLimitMi}Mi`;
     const patch = buildJvmPatch({
       filePath: ctx.filePath,
       content: ctx.content,
-      memory,
+      memory: heapSpec.memory,
       recommendedLimitMi,
-      manifestLimit,
+      manifestLimit: heapSpec.manifestLimit,
     });
-    return buildHeapFinding({ filePath: ctx.filePath, heapStr, liveLimit, targetLimitStr, patch });
+    return buildHeapFinding({
+      filePath: ctx.filePath,
+      heapStr: heapSpec.heapStr,
+      liveLimit,
+      targetLimitStr,
+      patch,
+    });
   }
 
   /**
@@ -496,15 +516,7 @@ export class CodebaseInvestigatorAgent {
       return;
     }
     if (ctx.entry.isDirectory()) {
-      if (!IGNORED_DIRS.has(ctx.entry.name)) {
-        await this.scanDirectory({
-          directory: filename,
-          rootDir: ctx.rootDir,
-          manifestPaths: ctx.manifestPaths,
-          contents: ctx.contents,
-          trace: ctx.trace,
-        });
-      }
+      await this.scanChildDirectoryIfIncluded(ctx);
       return;
     }
     if (!ctx.entry.isFile() || !isManifestFile(ctx.entry.name)) return;
@@ -512,6 +524,24 @@ export class CodebaseInvestigatorAgent {
     if (content === undefined) return;
     ctx.manifestPaths.push(relative);
     ctx.contents[relative] = content;
+  }
+
+  private static async scanChildDirectoryIfIncluded(ctx: {
+    entry: fs.Dirent;
+    directory: string;
+    rootDir: string;
+    manifestPaths: string[];
+    contents: Record<string, string>;
+    trace: string[];
+  }): Promise<void> {
+    if (IGNORED_DIRS.has(ctx.entry.name)) return;
+    await this.scanDirectory({
+      directory: path.join(ctx.directory, ctx.entry.name),
+      rootDir: ctx.rootDir,
+      manifestPaths: ctx.manifestPaths,
+      contents: ctx.contents,
+      trace: ctx.trace,
+    });
   }
 
   private static async enrichWithGitHistory(ctx: {

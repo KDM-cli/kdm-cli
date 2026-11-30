@@ -36,9 +36,11 @@ function decodeLogFrames(buffer: Buffer): string {
 }
 
 function formatContainerRow(c: any) {
+  const names: string[] = c.Names ?? [];
+  const firstName = names[0] ?? '';
   return {
     id: c.Id.substring(0, 12),
-    name: c.Names?.[0]?.replace('/', '') || 'unknown',
+    name: firstName.replace('/', '') || 'unknown',
     image: c.Image,
     state: c.State,
     status: c.Status,
@@ -47,19 +49,32 @@ function formatContainerRow(c: any) {
   };
 }
 
-function formatContainerInspection(info: any, containerId: string) {
+function formatContainerState(state: any) {
+  return {
+    state: state.Status,
+    status: state.Status,
+    exitCode: state.ExitCode,
+    oomKilled: state.OOMKilled,
+    restarting: state.Restarting,
+    startedAt: state.StartedAt,
+    finishedAt: state.FinishedAt,
+  };
+}
+
+function resolveContainerName({ rawName, fallback }: { rawName?: string; fallback: string }): string {
+  if (!rawName) return fallback;
+  return rawName.replace('/', '') || fallback;
+}
+
+function formatContainerInspection({ info, containerId }: { info: any; containerId: string }) {
+  const state = info.State ?? {};
+  const config = info.Config ?? {};
   return {
     containerId: info.Id ? info.Id.substring(0, 12) : containerId,
-    name: info.Name?.replace('/', '') || containerId,
-    image: info.Config?.Image,
-    state: info.State?.Status,
-    status: info.State?.Status,
-    exitCode: info.State?.ExitCode,
-    oomKilled: info.State?.OOMKilled,
-    restarting: info.State?.Restarting,
-    startedAt: info.State?.StartedAt,
-    finishedAt: info.State?.FinishedAt,
-    env: info.Config?.Env,
+    name: resolveContainerName({ rawName: info.Name, fallback: containerId }),
+    image: config.Image,
+    ...formatContainerState(state),
+    env: config.Env,
     mounts: info.Mounts,
   };
 }
@@ -82,6 +97,13 @@ async function readContainerLogsViaSdk(params: {
   return info.Config?.Tty === false ? decodeLogFrames(logsBuf) : String(logsBuf);
 }
 
+function formatContainerLogStreams(ctx: { stdout: boolean; stderr: boolean; output: { stdout: string; stderr: string } }): string {
+  const streams: string[] = [];
+  if (ctx.stdout && ctx.output.stdout) streams.push(ctx.output.stdout);
+  if (ctx.stderr && ctx.output.stderr) streams.push(ctx.output.stderr);
+  return streams.join('\n');
+}
+
 async function readContainerLogsViaCli(params: {
   containerId: string;
   tail: number;
@@ -96,8 +118,42 @@ async function readContainerLogsViaCli(params: {
   if (!cmdResult.success) {
     throw new Error(`Failed to retrieve logs for ${params.containerId}: ${cmdResult.stderr}`);
   }
-  const streams = [params.stdout ? cmdResult.stdout : '', params.stderr ? cmdResult.stderr : ''];
-  return streams.filter(Boolean).join('\n');
+  return formatContainerLogStreams({ stdout: params.stdout, stderr: params.stderr, output: cmdResult });
+}
+
+function filterContainersByStatus(ctx: { containers: any[]; status?: string }) {
+  if (!ctx.status || ctx.status === 'all') return ctx.containers;
+  return ctx.containers.filter((c) => String(c.State ?? '').toLowerCase() === ctx.status);
+}
+
+function buildContainerLogQuery(params: {
+  containerId: string;
+  tail?: number;
+  stdout?: boolean;
+  stderr?: boolean;
+  timestamps?: boolean;
+}) {
+  return {
+    containerId: params.containerId,
+    tail: params.tail ?? 100,
+    stdout: params.stdout !== false,
+    stderr: params.stderr !== false,
+    timestamps: params.timestamps ?? false,
+  };
+}
+
+async function fetchContainerLogsWithFallback(query: {
+  containerId: string;
+  tail: number;
+  stdout: boolean;
+  stderr: boolean;
+  timestamps: boolean;
+}): Promise<string> {
+  try {
+    return await readContainerLogsViaSdk(query);
+  } catch {
+    return readContainerLogsViaCli(query);
+  }
 }
 
 // ─── 1. docker_list_containers ──────────────────────────────────────────────
@@ -114,9 +170,7 @@ export const dockerListContainersTool = new DeclarativeTool({
   }),
   execute: async ({ all, status, limit }) => {
     const rawContainers = await getDockerClient().listContainers({ all: all ?? true });
-    const filtered = status && status !== 'all'
-      ? rawContainers.filter((container) => container.State?.toLowerCase() === status)
-      : rawContainers;
+    const filtered = filterContainersByStatus({ containers: rawContainers, status });
     const containers = filtered.slice(0, limit).map(formatContainerRow);
     return { count: containers.length, containers };
   },
@@ -135,7 +189,7 @@ export const dockerInspectContainerTool = new DeclarativeTool({
   execute: async ({ containerId }) => {
     const container = getDockerClient().getContainer(containerReference.parse(containerId));
     const info = await container.inspect();
-    return formatContainerInspection(info, containerId);
+    return formatContainerInspection({ info, containerId });
   },
 });
 
@@ -155,20 +209,8 @@ export const dockerGetLogsTool = new DeclarativeTool({
   }),
   execute: async ({ containerId, tail, stdout, stderr, timestamps }) => {
     containerReference.parse(containerId);
-    const query = {
-      containerId,
-      tail: tail ?? 100,
-      stdout: stdout !== false,
-      stderr: stderr !== false,
-      timestamps: timestamps ?? false,
-    };
-
-    let output = '';
-    try {
-      output = await readContainerLogsViaSdk(query);
-    } catch {
-      output = await readContainerLogsViaCli(query);
-    }
+    const query = buildContainerLogQuery({ containerId, tail, stdout, stderr, timestamps });
+    const output = await fetchContainerLogsWithFallback(query);
 
     const lines = output.split('\n').filter((l) => l.trim().length > 0);
     return {
