@@ -10,10 +10,10 @@
  * @module analysis-baseline.test
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { runAnalysis, explainSingleResult, resolveBackend } from '../analysis';
+import { runAnalysis, explainSingleResult, resolveBackend } from '../../analysis/analysis';
 import { clearConfig, setAIConfig } from '../../config/store';
 import { isPythonAgentAvailable, runAgentCouncilProcess, runPythonAgentCouncil } from '../../agent/python-bridge';
-import * as probesModule from '../probes';
+import * as probesModule from '../../analysis/probes';
 import {
   registry,
   PodAnalyzer,
@@ -22,7 +22,7 @@ import {
   PersistentVolumeClaimAnalyzer,
   NodeAnalyzer,
 } from '../../analyzers';
-import type { AnalysisOptions } from '../types';
+import type { AnalysisOptions } from '../../analysis/types';
 import type { Analyzer, AnalyzerResult } from '../../analyzers/types';
 import {
   OOM_KILLED_FIXTURE,

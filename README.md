@@ -43,20 +43,21 @@ Unlike tools that focus on a single runtime ([k9s] for Kubernetes or [lazydocker
 
 | Feature | Description |
 |---------|-------------|
-| **Auto-Detection** | Automatically discovers Docker containers and Kubernetes pods in your environment |
-| **Unified Runner View** | Combined table of Docker and Kubernetes workloads in a single command |
-| **Health Monitoring** | Color-coded health status with watch mode for continuous polling |
-| **Live Dashboard** | Real-time Ink-based TUI that refreshes every 3 seconds |
-| **Log Fetching** | Retrieve logs from containers or pods with automatic Docker-to-Kubernetes fallback |
-| **Alert Notifications** | Send alerts via Discord webhook or email SMTP on failures |
-| **Minikube Support** | Check Minikube profile status and connectivity |
-| **Multi-Agent SRE** | Autonomous multi-agent council with local Ollama models, live Ink TUI, and closed-loop remediation (`kdm analyze --multi-agent`) |
-| **AI Diagnostics** | Scan cluster workload configuration errors (`kdm analyze`) with AI explanations (`--explain`) |
-| **AI Providers** | Multi-backend credentials (`kdm auth`) supporting OpenAI, Anthropic, Gemini, WatsonX, Ollama, etc. |
-| **Local Cache** | Cache system (`kdm cache`) to save AI explanation API tokens and reduce network latency |
-| **Dynamic Filters** | Customize default active analyzers list (`kdm filters`) |
-| **Custom Analyzers** | Run scripts or webhooks (`kdm custom-analyzer`) to analyze CustomResourceDefinitions (e.g. KEDA, Kyverno) |
-| **MCP & HTTP Server** | Run KDM as a REST API or Model Context Protocol (MCP) server (`kdm serve`) for agent integrations |
+| **Auto-Detection** | Automatically discovers Docker containers, Kubernetes pods, and Minikube status |
+| **Interactive AI Copilot** | 4-tab terminal shell (`kdm copilot`) with live `/pods`, `/containers`, `/analyze`, `/investigate`, `/diff`, and `/health` slash commands |
+| **Unified Runner View** | Combined table of Docker and Kubernetes workloads (`kdm show runners`) |
+| **Health Monitoring** | Color-coded CPU, memory, pod, and container health with continuous watch mode (`kdm health`) |
+| **Live Watch Dashboard** | Real-time Ink TUI (`kdm watch`) with log snapshots (`l`), Copilot launch (`t`), AI diagnosis (`a`), and safe restarts (`r`) |
+| **Log Fetching** | Searchable, live-streaming logs (`kdm logs`) with Docker-to-Kubernetes fallback |
+| **Multi-Agent SRE** | Autonomous Python + Ollama council (`kdm analyze --multi-agent`) backed by a 4-tier Graceful Degradation Ladder |
+| **AI Diagnostics** | Scan **22** built-in Kubernetes analyzers plus `KEDA`, `Kyverno`, and `Prometheus` integrations (`kdm analyze`) |
+| **Codebase Investigator** | Correlates live cluster symptoms (OOMs, JVM `-Xmx` heap limits, missing `secretKeyRef` keys) with local YAML manifests and code |
+| **Safe Remediation** | Declarative Zod-validated K8s/Docker tools guarded by explicit `[y/N]` confirmation (`SafetyPrompt`) and parameterized `execFile` auditing |
+| **AI Providers** | Configure **14** AI backends (`kdm auth`) including OpenAI, Anthropic, Google Gemini (`@google/genai`), Vertex, Ollama, Bedrock, Groq, WatsonX, and OCI GenAI |
+| **Local Cache** | SHA-256 local explanation cache (`kdm cache`) to save API tokens and reduce latency |
+| **Dynamic Filters & CRDs** | Customize active filters (`kdm filters`) or add external script/webhook analyzers (`kdm custom-analyzer`) |
+| **MCP & HTTP Server** | Localhost REST API or JSON-RPC 2.0 Model Context Protocol (MCP) stdio server (`kdm serve`) |
+| **Alert Notifications** | Send failure alerts via Discord webhook or email SMTP (`kdm config setup`) |
 
 ---
 
@@ -146,30 +147,43 @@ kdm health pods -w -i 2  # Watch mode: refresh every 2 seconds
 Monitor all workloads in real time with an interactive terminal dashboard.
 
 ```bash
-kdm watch               # Opens Ink-based live dashboard (Ctrl+C to exit)
+kdm watch               # Opens Ink-based live dashboard (t: Copilot, a: AI diagnose, l: logs, r: restart, Ctrl+C: exit)
 ```
+
+### Interactive AI Copilot
+
+Launch a 4-tab terminal AI Copilot (`Monitor`, `Agents`, `Diffs`, `Settings`) wired directly to live cluster tools and codebase investigation.
+
+```bash
+kdm copilot                     # Opens Copilot shell on tab 1 (Monitor)
+kdm copilot checkout-api -t 2   # Pre-scope to a workload and open Agents tab
+```
+
+Inside Copilot, run live slash commands including `/pods [-n <namespace>]`, `/containers`, `/watch`, `/analyze [pod-name]`, `/investigate`, `/diff`, `/health`, `/help`, `/clear`, and `/quit`.
 
 ### Log Fetching
 
-Retrieve the last 100 lines of logs from a container or pod. Docker is tried first; Kubernetes is used as a fallback.
+Retrieve and search live container or pod logs. Docker is tried first; Kubernetes is used as a fallback.
 
 ```bash
-kdm logs <name>         # Container name/ID prefix or pod name
+kdm logs                # Interactive searchable resource picker and log viewer
+kdm logs <name>         # Open logs directly for container or pod name
 ```
 
 ### Diagnostics & AI Analysis
 
-Scan your Kubernetes cluster for common workload issues (mismatched replicas, crashing containers, invalid Gateway routes, etc.) and get AI-powered troubleshooting advice in plain English.
+Scan your Kubernetes cluster across **22 built-in analyzers** (plus `KEDA`, `Kyverno`, `Prometheus`, and custom analyzers) for workload issues and get AI-powered troubleshooting advice or multi-agent root-cause synthesis.
 
 ```bash
-kdm analyze                          # Run cluster diagnostics and output color-coded report
-kdm analyze -n default               # Analyze resources in the 'default' namespace only
-kdm analyze --multi-agent            # Run autonomous multi-agent SRE council with local Ollama models
-kdm analyze deployment/checkout-api --multi-agent # Target specific workload for multi-agent root-cause triaging
-kdm analyze --explain                # Run diagnostics and fetch single-prompt AI explanation
-kdm analyze --explain --backend ollama # Force specific active AI backend provider
-kdm analyze --explain --anonymize    # Anonymize resource names in prompt to protect sensitive data
-kdm analyze --output json            # Output results in structured JSON format
+kdm analyze                                            # Interactive AnalyzeDashboard in TTY / report in non-TTY
+kdm analyze -n default                                 # Analyze resources in the 'default' namespace only
+kdm analyze --multi-agent                              # Run autonomous multi-agent SRE council with local Ollama models
+kdm analyze deployment/checkout-api --multi-agent      # Target specific workload for multi-agent root-cause triaging
+kdm analyze --multi-agent --council-timeout 180000     # Override Python council timeout (ms)
+kdm analyze --explain                                  # Run diagnostics and fetch single-prompt AI explanation
+kdm analyze --explain --backend google-gemini          # Force specific AI backend provider
+kdm analyze --explain --anonymize --export-audit report.md # Redacted incident report export
+kdm analyze --output json                              # Output results in structured JSON format
 ```
 
 ### Multi-Agent SRE Architecture (`--multi-agent`)
@@ -246,8 +260,10 @@ Remediation successful.
 
 | Option | Method | Description |
 |--------|--------|-------------|
-| `--multi-agent` | CLI Flag | Enables multi-agent council for `kdm analyze` |
-| `--model <model>` | CLI Flag | Selects local Ollama model (e.g. `llama3.1`, `qwen2.5-coder`) |
+| `--multi-agent` | CLI Flag | Enables Multi-Agent Council for `kdm analyze` |
+| `--model <model>` | CLI Flag | Overrides model (e.g. `llama3.1`, `qwen2.5-coder`, `gemini-2.5-flash`) |
+| `--council-timeout <ms>` | CLI Flag | Overrides Python council timeout in milliseconds (default `120000`) |
+| `--export-audit <path>` | CLI Flag | Exports redacted Markdown or JSON incident audit report |
 | `multi_agent: true` | Config Store | Persist opt-in via `kdm config set multi_agent true` |
 | `KDM_MULTI_AGENT=true` | Environment | Set environment variable for CI/CD or non-interactive automation |
 
@@ -256,21 +272,22 @@ Remediation successful.
 KDM is engineered for mission-critical reliability. If local Ollama, Python, or cloud backends fail or timeout, KDM automatically falls back down the degradation ladder without throwing unhandled exceptions:
 
 1. **Step 1: Multi-Agent Council** — Full parallel multi-agent triage with local Ollama models.
-2. **Step 2: Deterministic Rule Engine** — Evaluates rules in `< 5ms` with zero LLM overhead for canonical failure signatures (`OOMKilled`, `CrashLoopBackOff`, `ImagePullBackOff`, `ProbeFailure`, `Scheduling`).
-3. **Step 3: Legacy AI Client** — Single-prompt cloud provider completions (OpenAI, Claude, Azure).
+2. **Step 2: Deterministic Rule Engine** — Evaluates rules with zero LLM overhead for canonical failure signatures (`OOMKilled`, `CrashLoopBackOff`, `ImagePullBackOff`, `ProbeFailure`, `Scheduling`).
+3. **Step 3: Legacy AI Client** — Single-prompt cloud provider completions (OpenAI, Claude, Gemini, Azure).
 4. **Step 4: Raw Kubernetes Summary** — Structured, formatted workload error diagnostics with zero AI required.
 
 ### AI Providers (Auth)
 
-Manage AI backend settings and credentials. KDM supports **10+** AI providers including OpenAI, Anthropic, Gemini, Vertex, OCI GenAI, HuggingFace, Groq, WatsonX, and Ollama.
+Manage AI backend settings and credentials. KDM supports **14** configured AI backends (`openai`, `ollama`, `anthropic`, `noop`, `customrest`, `azure-openai`, `cohere`, `google-gemini`, `google-vertex`, `amazon-bedrock`, `huggingface`, `groq`, `ibm-watsonx`, `oci-genai`), plus modern Google GenAI (`@google/genai`, aliased as `google-genai` / `gemini`).
 
 ```bash
-kdm auth add -b openai -m gpt-4o -p <key> # Configure OpenAI gpt-4o with API key
-kdm auth add -b ollama -m llama3.1       # Configure local Ollama llama3.1
-kdm auth list                            # List configured AI backends and settings
-kdm auth default ollama                  # Set default active AI backend
-kdm auth remove openai                   # Remove backend credentials from config
-kdm auth update ollama -t 0.2            # Update settings (e.g. set temperature to 0.2)
+kdm auth add -b openai -m gpt-4o -p <key>             # Configure OpenAI gpt-4o with API key
+kdm auth add -b google-gemini -m gemini-2.5-flash -p <key> # Configure Gemini
+kdm auth add -b ollama -m llama3.1                   # Configure local Ollama llama3.1
+kdm auth list                                        # List configured AI backends and settings
+kdm auth default ollama                              # Set default active AI backend
+kdm auth remove openai                               # Remove backend credentials from config
+kdm auth update ollama -t 0.2                        # Update settings (e.g. set temperature to 0.2)
 ```
 
 ### Local Explanation Cache
@@ -352,7 +369,12 @@ KDM stores configuration locally using the [`conf`](https://github.com/sindresor
 
 | Variable | Description |
 |----------|-------------|
-| `KDM_SMTP_PASSWORD` | SMTP password (overrides stored config for security) |
+| `GEMINI_API_KEY`, `GOOGLE_GENAI_API_KEY`, `GOOGLE_API_KEY` | API key lookup order for `GoogleGenAIClient` (`@google/genai`) |
+| `KDM_MULTI_AGENT` | Set `true` or `1` to enable Multi-Agent Council mode globally |
+| `KDM_COUNCIL_TIMEOUT_MS` | Override Python Multi-Agent Council timeout in milliseconds (default `120000`) |
+| `KDM_ALLOW_LOCAL_AGENTS` | Set `1` or `true` in local dev to allow CWD `agents/council.py` resolution |
+| `KDM_SMTP_PASSWORD` | SMTP password (must be set at runtime; never stored in config) |
+| `NODE_ENV` | Setting `development` enables local CWD agent script resolution |
 
 ### Notification Services
 
@@ -394,12 +416,14 @@ KDM automatically checks for failure conditions and sends notifications when con
 
 | Technology | Purpose |
 |------------|---------|
-| [TypeScript] + [Node.js] | Runtime and language |
+| [TypeScript] + [Node.js] | Runtime and language (`Node >= 20`) |
 | [Commander.js] | CLI framework and argument parsing |
+| [@google/genai] | Modern Google Gemini SDK, thought-preserving sessions, and function calling |
+| [Zod] | Runtime schema validation and OpenAPI tool schema conversion |
 | [dockerode] | Docker daemon API client |
 | [@kubernetes/client-node] | Kubernetes API client |
 | [Python 3] + [Ollama] | Multi-agent SRE council and local LLM execution |
-| [Ink] + [React] | Interactive terminal UI (watch mode & council dashboard) |
+| [Ink] + [React] | Interactive terminal UI (`CopilotShell`, dashboards, and `SafetyPrompt`) |
 | [chalk] | Terminal string coloring |
 | [cli-table3] | Table rendering |
 | [conf] | Persistent configuration |
@@ -410,6 +434,8 @@ KDM automatically checks for failure conditions and sends notifications when con
 [TypeScript]: https://www.typescriptlang.org
 [Node.js]: https://nodejs.org
 [Commander.js]: https://github.com/tj/commander.js
+[@google/genai]: https://github.com/googleapis/js-genai
+[Zod]: https://zod.dev
 [dockerode]: https://github.com/apocas/dockerode
 [@kubernetes/client-node]: https://github.com/kubernetes-client/javascript
 [Python 3]: https://www.python.org
@@ -427,12 +453,54 @@ KDM automatically checks for failure conditions and sends notifications when con
 
 ## Documentation
 
-For detailed command reference, see:
-
+- [Command Reference](docs/guides/commands.md) — Complete CLI flags, Copilot slash commands, TUI shortcuts, HTTP/MCP endpoints, and env vars
+- [Architecture & Internals](docs/guides/architecture.md) — How KDM works end-to-end (analyzers, Multi-Agent Council, 4-tier ladder, declarative tools, and safety gate)
+- [What Is KDM?](docs/guides/what-is-kdm.md) — Introduction, core capabilities, setup, and concepts
+- [Coding Style Guide](docs/guides/coding-style.md) — Code health thresholds and style rules
+- [Documentation Index & Changelog](docs/README.md)
+- [Multi-Agent Architecture Plan](docs/plans/multi-agent-implementation-plan.md)
 - [Contribution Guide](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Security Policy](SECURITY.md)
-- [Changelog](docs/README.md)
+
+## Repository Structure
+
+```text
+.
+├── bin/                   # CLI executable entrypoint (kdm)
+├── config/                # Default specialist model routing (agents.yaml)
+├── src/
+│   ├── commands/          # Commander CLI command definitions
+│   ├── analyzers/         # 22 built-in Kubernetes & custom resource analyzers
+│   ├── integrations/      # Optional KEDA, Kyverno, and Prometheus analyzers
+│   ├── analysis/          # Core analysis pipeline, preflight probes, 4-tier fallback
+│   ├── rules/             # Deterministic offline Kubernetes rule engine
+│   ├── ai/                # 14 AI backends + GoogleGenAIClient / GeminiSession
+│   ├── agent/             # AgentRegistry, AgentTool, CodebaseInvestigator, Python bridge
+│   ├── tools/             # Declarative Zod-validated Kubernetes & Docker tools
+│   ├── remediation/       # SafetyPrompt [y/N] confirmation gate & parameterized executor
+│   ├── server/            # Localhost HTTP API & stdio MCP server
+│   ├── ui/                # React Ink TUI dashboards & CopilotShell
+│   ├── config/            # Persistent store, schema validation, legacy migration
+│   ├── cache/             # Local explanation file cache provider
+│   ├── monitor/           # Alert delivery (Discord webhooks / SMTP email)
+│   └── __tests__/         # Vitest unit, baseline, and e2e test suites
+├── agents/
+│   ├── council.py         # Python + Ollama multi-agent council entrypoint
+│   ├── core/              # Evidence model, event streaming, sanitization
+│   ├── specialists/       # Domain specialists (runtime, config, resource)
+│   ├── orchestration/     # Multi-agent orchestration and tool loop
+│   ├── synthesis/         # Consensus hypothesis formulation & investigation
+│   ├── validation/        # Cross-agent validation checks
+│   ├── remediation/       # Planner, safety policy, post-fix verification
+│   ├── rules/             # Python deterministic rule evaluators
+│   ├── tools/             # Python Kubernetes & Docker runtime tools
+│   └── tests/             # Pytest / unittest suite for Python agents
+└── docs/
+    ├── guides/            # Architecture, commands, coding style, intro guides
+    ├── releases/          # Versioned changelogs (v*.md)
+    └── plans/             # Architecture plans & design specifications
+```
 
 ---
 

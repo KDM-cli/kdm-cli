@@ -21,20 +21,16 @@ Tools such as `docker ps`, `kubectl get pods`, and `kubectl logs` are powerful, 
 
 KDM currently supports:
 
-- Auto-detecting Docker and Kubernetes availability.
-- Showing Docker containers and Kubernetes pods.
-- Showing a unified runner view of containers and pods.
-- Showing Minikube profile status.
-- Checking workload health with watch and refresh modes.
-- Opening a live terminal dashboard.
-- Fetching logs from containers or pods with auto fallback.
-- Cluster configuration diagnostics (`kdm analyze`) with AI-powered explanations.
-- Managing 10+ AI backend providers (OpenAI, Anthropic, Gemini, Vertex, Ollama, etc.) via `kdm auth`.
-- Local explanation caching (`kdm cache`) to minimize token cost and latency.
-- Custom CRD analyzers configuration (`kdm custom-analyzer`) for Kyverno, KEDA, Prometheus, etc.
-- HTTP REST API and JSON-RPC Model Context Protocol (MCP) server daemon modes (`kdm serve`).
-- Sending alert notifications through Discord or email SMTP.
-- Storing local configuration for notification and runtime behavior.
+- Auto-detecting Docker, Kubernetes, and Minikube availability.
+- Launching an interactive 4-tab AI **Copilot Shell** (`kdm copilot`) with live cluster/codebase slash commands (`/pods`, `/containers`, `/analyze`, `/investigate`, `/diff`, `/health`, `/watch`).
+- Showing Docker containers, Kubernetes pods, unified runners, nodes, and Minikube profiles (`kdm show`).
+- Checking host CPU/RAM and workload health with watch mode (`kdm health`), live workload monitoring with Copilot/AI/restart actions (`kdm watch`), and searchable log streaming (`kdm logs`).
+- Cluster diagnostics across **22 built-in Kubernetes analyzers** plus `KEDA`, `Kyverno`, and `Prometheus` integrations (`kdm analyze`), with single-prompt AI explanations (`--explain`), redacted incident exports (`--export-audit`), and an autonomous **Multi-Agent SRE Council** (`--multi-agent`) backed by a 4-tier Graceful Degradation Ladder.
+- Managing **14 AI backend providers** (OpenAI, Anthropic, Google Gemini / `@google/genai`, Google Vertex AI, Ollama, Azure OpenAI, Amazon Bedrock, Cohere, Hugging Face, Groq, IBM watsonx, OCI GenAI, Custom REST, No-op) via `kdm auth`.
+- Local explanation caching (`kdm cache`) and custom external command/webhook analyzers (`kdm custom-analyzer`).
+- Declarative Kubernetes and Docker tools with human-in-the-loop `SafetyPrompt` confirmation (`[y/N]`) and parameterized `execFile` remediation auditing.
+- HTTP REST API (`127.0.0.1`) and JSON-RPC 2.0 Model Context Protocol (MCP) stdio server modes (`kdm serve`).
+- Alert notifications through Discord webhook or email SMTP (`kdm config setup`).
 
 ## Core Commands
 
@@ -100,15 +96,25 @@ kdm logs <name>
 
 KDM attempts to fetch logs for the given workload name. Docker is tried first, and Kubernetes can be used as a fallback depending on the workload.
 
+### Interactive AI Copilot (`kdm copilot`)
+
+```bash
+kdm copilot
+kdm copilot checkout-api -t 2
+```
+
+Opens the 4-tab terminal Copilot shell (**Monitor**, **Agents**, **Diffs**, **Settings**) with live slash commands such as `/pods`, `/containers`, `/analyze`, `/investigate`, `/diff`, and `/health`.
+
 ### Diagnostics & AI Analysis
 
 ```bash
 kdm analyze
 kdm analyze --explain --backend ollama
-kdm analyze -n default --explain --anonymize
+kdm analyze deployment/checkout-api --multi-agent --council-timeout 180000
+kdm analyze -n default --explain --anonymize --export-audit ./incident.md
 ```
 
-Runs dynamic configuration diagnostics on cluster workloads and requests AI-powered troubleshooting advice (optionally anonymizing resource names).
+Runs 22 built-in Kubernetes analyzers (plus `KEDA`, `Kyverno`, `Prometheus`, and custom analyzers) and optionally escalates to single-provider AI explanations or the local Python + Ollama Multi-Agent Council with automatic deterministic fallback.
 
 ### AI Providers (Auth)
 
@@ -169,39 +175,36 @@ Use `kdm config setup` to configure notifications interactively.
 
 ## How KDM Works
 
-KDM is a Node.js and TypeScript CLI. It uses a command-based architecture where each top-level feature is registered as a Commander command.
+KDM combines a **TypeScript / Node.js CLI and React Ink TUI** with a **Python + Ollama multi-agent council**, **deterministic rule engine**, **declarative cluster tools**, and **local codebase investigation**.
+
+For full architecture diagrams, subsystem contracts, and data flows, see [How KDM Works: Architecture & Internals](architecture.md) and the [CLI Command Reference](commands.md).
 
 At a high level:
 
 ```text
-User runs kdm command
+User runs `kdm` (TTY dashboard, `copilot`, `analyze`, `watch`, `serve`, ...)
         |
         v
-Commander parses command and flags
+Commander parses command & flags -> Probes Docker / Kubernetes / Minikube
         |
-        v
-KDM calls Docker, Kubernetes, or Minikube modules
+        +--> Live TUI Dashboards / CopilotShell (Ink + React)
+        |        - Slash commands, log streaming, declarative tools & SafetyPrompt [y/N]
         |
-        v
-Data is normalized into tables, health output, logs, or dashboard state
-        |
-        v
-Alerts may be triggered for failure states
+        +--> Analysis Engine (22 K8s Analyzers + Integrations + Custom Analyzers)
+                 |
+                 v
+        4-Tier Degradation Ladder (`--multi-agent`) or Single AI Provider
+          1. Python Multi-Agent Council (agents/council.py -> Ollama)
+          2. Deterministic Rule Engine (OOMKilled, ImagePull, CrashLoop, Probe, Scheduling)
+          3. Configured Cloud AI Client (OpenAI, Gemini @google/genai, Anthropic, ...)
+          4. Raw Kubernetes Event/Log Summary -> Optional Audit Export & Alerts
 ```
 
 ## Main Internal Components
 
 ### CLI Layer
 
-KDM uses Commander.js to define commands such as:
-
-- `show`
-- `health`
-- `watch`
-- `logs`
-- `config`
-
-The CLI entrypoint registers these commands and handles the default no-argument dashboard.
+KDM uses Commander.js to register 12 command groups: `show`, `health`, `watch`, `logs`, `config`, `analyze`, `filters`, `auth`, `cache`, `serve`, `custom-analyzer`, and `copilot`. In an interactive TTY without arguments, `kdm` opens `InitialDashboard`; in non-TTY/CI environments, it prints runtime connection probes and CLI help.
 
 ### Docker Layer
 
@@ -260,9 +263,12 @@ Config locations:
 | Linux | `~/.config/kdm-cli` |
 | Windows | `%APPDATA%\kdm-cli` |
 
-### AI Integration & Client Layer
+### AI Integration & Agent Subsystem
 
-Supports dynamic instantiation of AI clients (`openai`, `anthropic`, `google-gemini`, `google-vertex`, `ollama`, `ibm-watsonx`, `oci-genai`, etc.) based on registered credentials and settings. Handles prompts construction, system guidelines, and localization/language requests.
+- **AI Client Factory (`src/ai/factory.ts`)**: Instantiates 14 configured backends (including `GoogleGenAIClient` powered by `@google/genai` and `GeminiSession` multi-turn thought-signature preservation, plus OpenAI, Anthropic, Ollama, Vertex AI, Bedrock, Azure OpenAI, Groq, WatsonX, OCI GenAI, Cohere, Hugging Face, Custom REST, and `noop`).
+- **Declarative Tool Registry & Safety Gate (`src/tools/`, `src/remediation/`)**: Exposes 13 Zod-validated Kubernetes & Docker tools categorized as `read_only` or `mutating`. Any cluster mutation passes through an explicit `[y/N]` `SafetyPrompt` and executes via parameterized `execFile` with an immutable audit trail.
+- **Agent Delegation & Investigation (`src/agent/`)**: `AgentRegistry` and `AgentTool` (`delegate_to_agent`, `maxDepth = 2`) support subagent workflows such as `CodebaseInvestigatorAgent`, which cross-checks local Kubernetes YAML manifests and JVM `-Xmx` heap flags against live cluster memory limits and Secret keys.
+- **Python Council Bridge (`src/agent/python-bridge.ts`)**: Runs packaged `agents/council.py` with role-specific Ollama models (`config/agents.yaml`), streaming real-time NDJSON progress into the TUI with a 4-tier deterministic/cloud fallback ladder.
 
 ### Cache Layer
 
@@ -301,10 +307,11 @@ This avoids storing plaintext SMTP credentials in local config.
 
 KDM requires:
 
-- Node.js 18 or newer.
+- Node.js 20 or newer (`>= 20`).
 - npm or another compatible Node package manager.
 - Docker Desktop or Docker Engine for Docker features.
-- Kubernetes access for Kubernetes features.
+- Kubernetes cluster access (`~/.kube/config`) for Kubernetes features.
+- Optional: Python 3 + Ollama (`ollama>=0.4.0`) for local `--multi-agent` council execution.
 - Optional: Minikube for local Kubernetes status checks.
 
 Check Node:
@@ -708,9 +715,9 @@ kdm logs <container-or-pod-name>
 
 ## Future Direction
 
-With the implementation of the Kubernetes diagnostic analyzer engine, multi-backend AI explanations, configuration caching, custom resource analyzers, and MCP server integrations, KDM has evolved into a fully-featured AI-assisted Kubernetes and Docker troubleshooting toolkit.
+With 22 built-in Kubernetes analyzers, the interactive AI Copilot shell, `CodebaseInvestigatorAgent`, multi-backend AI explanations, declarative cluster tools with human-gated remediation, explanation caching, custom analyzers, and HTTP/MCP server modes, KDM covers end-to-end terminal troubleshooting for Kubernetes and Docker.
 
-Future enhancements include:
-- Interactive TUI-based troubleshooting triggers directly inside watch mode.
-- Autopilot cluster remediation suggestions.
-- Multi-cluster remote monitoring dashboard aggregation.
+Planned areas of exploration include:
+- Deeper automated post-remediation rollout verification loops.
+- Expanded integration analyzers for additional ecosystem CRDs.
+- Multi-cluster context aggregation views.

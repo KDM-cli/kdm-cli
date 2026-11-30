@@ -77,4 +77,4 @@ For a list of valid contribution types, see the [Emoji Key](https://allcontribut
 
 ## Coding Style
 
-Please ensure your code is idiomatic and follows the existing TypeScript conventions in the codebase.
+Please ensure your code is idiomatic and follows the existing TypeScript conventions in the codebase as well as the [Coding Style Guide](docs/guides/coding-style.md).

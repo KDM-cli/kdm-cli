@@ -8,7 +8,7 @@
  * @module baseline-fixtures
  */
 import type { AnalyzerResult } from '../../analyzers/types';
-import type { LegacyAnalysisResult } from '../types';
+import type { LegacyAnalysisResult } from '../../analysis/types';
 
 // ─── OOMKilled (exit code 137) ──────────────────────────────────────────────
 
