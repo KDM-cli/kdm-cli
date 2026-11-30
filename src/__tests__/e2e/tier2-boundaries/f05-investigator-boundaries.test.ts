@@ -13,14 +13,15 @@ describe('Tier 2: F-05 Codebase Investigator Boundaries & Corner Cases', () => {
 
   it('TC-E2E-T2-F05-02: Syntactically broken YAML/Dockerfile in repository skipped with warning', async () => {
     const mockFiles = {
-      'broken.yaml': ':::broken syntax: [unclosed list',
+      'broken.yaml': ':::broken syntax: [unclosed list\nmemory: 256Mi\nJAVA_OPTS: "-Xmx768m"',
       'valid.yaml': 'apiVersion: v1\nkind: Service\n',
     };
 
     const report = await CodebaseInvestigatorAgent.run({ workspaceFiles: mockFiles });
     expect(report.discoveredManifests).toContain('valid.yaml');
-    // Broken file should not crash the scanner
-    expect(report.findings).toBeDefined();
+    expect(report.ExplorationTrace.some((line) => line.includes('Skipping syntactically invalid manifest: broken.yaml'))).toBe(true);
+    expect(report.driftDetected).toBe(false);
+    expect(report.findings.some((finding) => finding.file === 'broken.yaml')).toBe(false);
   });
 
   it('TC-E2E-T2-F05-03: Circular filesystem symlink loop detection and avoidance', async () => {

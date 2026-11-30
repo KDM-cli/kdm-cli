@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useReducer, useMemo, type FC, type ReactNode } from 'react';
+import React, { createContext, useContext, useReducer, useMemo, useRef, type FC, type ReactNode } from 'react';
 import type { NDJSONEvent, SubagentProgress } from '../../agent/types.js';
 import { translateNDJSONToSubagentProgress } from '../../agent/event-translator.js';
 
@@ -36,6 +36,8 @@ export interface StreamingActions {
     args: Record<string, unknown>;
   }) => string;
   finishToolCall: (params: {
+    id?: string;
+    agentName?: string;
     toolName: string;
     status: 'success' | 'error';
     output?: string;
@@ -63,16 +65,23 @@ export interface StreamingContextValue extends StreamingActions {
   streamError: string | null;
 }
 
+type FinishToolPayload = {
+  id?: string;
+  agentName?: string;
+  toolName: string;
+  status: 'success' | 'error';
+  output?: string;
+  durationMs?: number;
+  finishedAt: number;
+};
+
 type StreamingAction =
   | { type: 'UPDATE_SUBAGENT_PROGRESS'; payload: SubagentProgress }
   | { type: 'APPEND_THOUGHT'; payload: { agentName: string; chunk: string } }
   | { type: 'SET_THOUGHT'; payload: { agentName: string; thought: string } }
   | { type: 'SET_GLOBAL_THOUGHT'; payload: string }
   | { type: 'START_TOOL_CALL'; payload: ActiveToolCall }
-  | {
-      type: 'FINISH_TOOL_CALL';
-      payload: { toolName: string; status: 'success' | 'error'; output?: string; durationMs?: number };
-    }
+  | { type: 'FINISH_TOOL_CALL'; payload: FinishToolPayload }
   | { type: 'SET_ACTIVE_TOOL'; payload: ActiveToolCall | null }
   | { type: 'CLEAR_STREAM' }
   | { type: 'SET_STREAMING'; payload: boolean }
@@ -87,152 +96,127 @@ const initialStreamingState: StreamingState = {
   streamError: null,
 };
 
+function mergeToolCallArgs(prev: SubagentProgress | undefined, next: SubagentProgress): SubagentProgress {
+  if (!next.toolCall || !prev?.toolCall) return next;
+  if (prev.toolCall.name !== next.toolCall.name) return next;
+  if (Object.keys(next.toolCall.args).length > 0) return next;
+  return { ...next, toolCall: { ...next.toolCall, args: prev.toolCall.args } };
+}
+
+function applySubagentUpdate(state: StreamingState, progress: SubagentProgress): StreamingState {
+  const order = state.subagentOrder.includes(progress.agentName)
+    ? state.subagentOrder
+    : [...state.subagentOrder, progress.agentName];
+  const existing = state.subagents[progress.agentName];
+  const merged = mergeToolCallArgs(existing, progress);
+  const currentThoughts = state.streamingThoughts[progress.agentName] || '';
+  const updatedThoughts = progress.thought !== undefined ? progress.thought : currentThoughts;
+
+  return {
+    ...state,
+    subagents: { ...state.subagents, [progress.agentName]: { ...existing, ...merged } },
+    subagentOrder: order,
+    streamingThoughts: { ...state.streamingThoughts, [progress.agentName]: updatedThoughts },
+    isStreaming: progress.state === 'running' ? true : state.isStreaming,
+  };
+}
+
 function reduceAgentProgress(state: StreamingState, action: StreamingAction): StreamingState | undefined {
-  switch (action.type) {
-    case 'UPDATE_SUBAGENT_PROGRESS': {
-      const p = action.payload;
-      const order = state.subagentOrder.includes(p.agentName)
-        ? state.subagentOrder
-        : [...state.subagentOrder, p.agentName];
-
-      const currentThoughts = state.streamingThoughts[p.agentName] || '';
-      const updatedThoughts = p.thought !== undefined ? p.thought : currentThoughts;
-
-      return {
-        ...state,
-        subagents: {
-          ...state.subagents,
-          [p.agentName]: {
-            ...state.subagents[p.agentName],
-            ...p,
-          },
-        },
-        subagentOrder: order,
-        streamingThoughts: {
-          ...state.streamingThoughts,
-          [p.agentName]: updatedThoughts,
-        },
-        isStreaming: p.state === 'running' ? true : state.isStreaming,
-      };
-    }
-
-    case 'APPEND_THOUGHT': {
-      const { agentName, chunk } = action.payload;
-      const existing = state.streamingThoughts[agentName] || '';
-      return {
-        ...state,
-        streamingThoughts: {
-          ...state.streamingThoughts,
-          [agentName]: existing + chunk,
-        },
-      };
-    }
-
-    case 'SET_THOUGHT': {
-      const { agentName, thought } = action.payload;
-      return {
-        ...state,
-        streamingThoughts: {
-          ...state.streamingThoughts,
-          [agentName]: thought,
-        },
-      };
-    }
-
-    case 'SET_GLOBAL_THOUGHT': {
-      return {
-        ...state,
-        streamingThoughts: {
-          ...state.streamingThoughts,
-          _global: action.payload,
-        },
-      };
-    }
-    default:
-      return undefined;
+  if (action.type === 'UPDATE_SUBAGENT_PROGRESS') {
+    return applySubagentUpdate(state, action.payload);
   }
+  if (action.type === 'APPEND_THOUGHT') {
+    const { agentName, chunk } = action.payload;
+    const existing = state.streamingThoughts[agentName] || '';
+    return { ...state, streamingThoughts: { ...state.streamingThoughts, [agentName]: existing + chunk } };
+  }
+  if (action.type === 'SET_THOUGHT') {
+    const { agentName, thought } = action.payload;
+    return { ...state, streamingThoughts: { ...state.streamingThoughts, [agentName]: thought } };
+  }
+  if (action.type === 'SET_GLOBAL_THOUGHT') {
+    return { ...state, streamingThoughts: { ...state.streamingThoughts, _global: action.payload } };
+  }
+  return undefined;
+}
+
+function findToolCallIndex(tools: ActiveToolCall[], payload: FinishToolPayload): number {
+  if (payload.id) {
+    return tools.findIndex((t) => t.id === payload.id);
+  }
+  for (let idx = tools.length - 1; idx >= 0; idx--) {
+    const t = tools[idx];
+    if (t.toolName !== payload.toolName || t.status !== 'running') continue;
+    if (!payload.agentName || t.agentName === payload.agentName) return idx;
+  }
+  for (let idx = tools.length - 1; idx >= 0; idx--) {
+    if (tools[idx].toolName === payload.toolName) return idx;
+  }
+  return -1;
+}
+
+function applyFinishToolCall(tools: ActiveToolCall[], payload: FinishToolPayload): ActiveToolCall[] {
+  const targetIdx = findToolCallIndex(tools, payload);
+  if (targetIdx < 0) return tools;
+  return tools.map((tool, idx) =>
+    idx === targetIdx
+      ? {
+          ...tool,
+          status: payload.status,
+          output: payload.output,
+          durationMs: payload.durationMs ?? (payload.finishedAt - tool.startTime),
+        }
+      : tool
+  );
 }
 
 function reduceActiveTools(state: StreamingState, action: StreamingAction): StreamingState | undefined {
-  switch (action.type) {
-    case 'START_TOOL_CALL':
-      return {
-        ...state,
-        activeTools: [
-          ...state.activeTools.filter((t) => t.toolName !== action.payload.toolName),
-          action.payload,
-        ],
-      };
-
-    case 'FINISH_TOOL_CALL': {
-      const { toolName, status, output, durationMs } = action.payload;
-      return {
-        ...state,
-        activeTools: state.activeTools.map((t) =>
-          t.toolName === toolName
-            ? {
-                ...t,
-                status,
-                output,
-                durationMs: durationMs ?? (Date.now() - t.startTime),
-              }
-            : t
-        ),
-      };
-    }
-
-    case 'SET_ACTIVE_TOOL': {
-      if (!action.payload) {
-        return { ...state, activeTools: [] };
-      }
-      return {
-        ...state,
-        activeTools: [
-          ...state.activeTools.filter((t) => t.id !== action.payload?.id),
-          action.payload,
-        ],
-      };
-    }
-    default:
-      return undefined;
+  if (action.type === 'START_TOOL_CALL') {
+    return {
+      ...state,
+      activeTools: [...state.activeTools.filter((t) => t.id !== action.payload.id), action.payload],
+    };
   }
+  if (action.type === 'FINISH_TOOL_CALL') {
+    return { ...state, activeTools: applyFinishToolCall(state.activeTools, action.payload) };
+  }
+  if (action.type === 'SET_ACTIVE_TOOL') {
+    const payload = action.payload;
+    if (!payload) return { ...state, activeTools: [] };
+    return { ...state, activeTools: [...state.activeTools.filter((t) => t.id !== payload.id), payload] };
+  }
+  return undefined;
 }
 
 function streamingReducer(state: StreamingState, action: StreamingAction): StreamingState {
   const updated = reduceAgentProgress(state, action) ?? reduceActiveTools(state, action);
   if (updated) return updated;
-  switch (action.type) {
-    case 'CLEAR_STREAM':
-      return initialStreamingState;
-
-    case 'SET_STREAMING':
-      return { ...state, isStreaming: action.payload };
-
-    case 'SET_STREAM_ERROR':
-      return { ...state, streamError: action.payload, isStreaming: false };
-
-    default:
-      return state;
-  }
+  if (action.type === 'CLEAR_STREAM') return initialStreamingState;
+  if (action.type === 'SET_STREAMING') return { ...state, isStreaming: action.payload };
+  if (action.type === 'SET_STREAM_ERROR') return { ...state, streamError: action.payload, isStreaming: false };
+  return state;
 }
 
 export const StreamingContext = createContext<StreamingContextValue | null>(null);
 
-function recordCouncilProgress(event: NDJSONEvent, dispatch: React.Dispatch<StreamingAction>) {
+function recordCouncilProgress(
+  event: NDJSONEvent,
+  dispatch: React.Dispatch<StreamingAction>,
+  nextId: () => string
+) {
   const progress = translateNDJSONToSubagentProgress(event);
   if (!progress) return;
   dispatch({ type: 'UPDATE_SUBAGENT_PROGRESS', payload: progress });
   if (event.event === 'agent_tool_call') {
-    const time = Date.now();
     dispatch({
       type: 'START_TOOL_CALL',
       payload: {
-        id: `ndjson-${time}`,
+        id: nextId(),
         agentName: event.role,
         toolName: event.tool,
         args: event.args,
         status: 'running',
-        startTime: time,
+        startTime: Date.now(),
       },
     });
   }
@@ -240,10 +224,12 @@ function recordCouncilProgress(event: NDJSONEvent, dispatch: React.Dispatch<Stre
     dispatch({
       type: 'FINISH_TOOL_CALL',
       payload: {
+        agentName: event.role,
         toolName: event.tool,
         status: 'success',
         durationMs: event.durationMs,
         output: progress.toolCall?.output,
+        finishedAt: Date.now(),
       },
     });
   }
@@ -259,53 +245,39 @@ export const StreamingProvider: FC<StreamingProviderProps> = ({ children, initia
     ...initialStreamingState,
     ...initialState,
   });
+  const idCounter = useRef(0);
 
   const actions = useMemo<StreamingActions>(() => {
+    const nextToolId = (prefix: string) => `${prefix}-${Date.now()}-${++idCounter.current}`;
     return {
-      updateSubagentProgress: (progress) =>
-        dispatch({ type: 'UPDATE_SUBAGENT_PROGRESS', payload: progress }),
-      appendSubagentProgress: (progress) =>
-        dispatch({ type: 'UPDATE_SUBAGENT_PROGRESS', payload: progress }),
-      appendThought: (agentName, chunk) =>
-        dispatch({ type: 'APPEND_THOUGHT', payload: { agentName, chunk } }),
-      setThought: (agentName, thought) =>
-        dispatch({ type: 'SET_THOUGHT', payload: { agentName, thought } }),
-      setStreamingThought: (thought) =>
-        dispatch({ type: 'SET_GLOBAL_THOUGHT', payload: thought }),
+      updateSubagentProgress: (progress) => dispatch({ type: 'UPDATE_SUBAGENT_PROGRESS', payload: progress }),
+      appendSubagentProgress: (progress) => dispatch({ type: 'UPDATE_SUBAGENT_PROGRESS', payload: progress }),
+      appendThought: (agentName, chunk) => dispatch({ type: 'APPEND_THOUGHT', payload: { agentName, chunk } }),
+      setThought: (agentName, thought) => dispatch({ type: 'SET_THOUGHT', payload: { agentName, thought } }),
+      setStreamingThought: (thought) => dispatch({ type: 'SET_GLOBAL_THOUGHT', payload: thought }),
       startToolCall: ({ agentName, toolName, args }) => {
-        const id = `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const id = nextToolId('tool');
         dispatch({
           type: 'START_TOOL_CALL',
-          payload: {
-            id,
-            agentName,
-            toolName,
-            args,
-            status: 'running',
-            startTime: Date.now(),
-          },
+          payload: { id, agentName, toolName, args, status: 'running', startTime: Date.now() },
         });
         return id;
       },
-      finishToolCall: (payload) => dispatch({ type: 'FINISH_TOOL_CALL', payload }),
+      finishToolCall: (params) =>
+        dispatch({ type: 'FINISH_TOOL_CALL', payload: { ...params, finishedAt: Date.now() } }),
       setActiveTool: (tool) => dispatch({ type: 'SET_ACTIVE_TOOL', payload: tool }),
       clearStream: () => dispatch({ type: 'CLEAR_STREAM' }),
       clearStreaming: () => dispatch({ type: 'CLEAR_STREAM' }),
       setStreaming: (isStreaming) => dispatch({ type: 'SET_STREAMING', payload: isStreaming }),
       setStreamError: (error) => dispatch({ type: 'SET_STREAM_ERROR', payload: error }),
-      processNDJSON: event => recordCouncilProgress(event, dispatch),
+      processNDJSON: (event) => recordCouncilProgress(event, dispatch, () => nextToolId('ndjson')),
     };
   }, []);
 
   const contextValue = useMemo<StreamingContextValue>(() => {
-    const subagentsList: SubagentProgress[] = state.subagentOrder.map(
-      (name) => state.subagents[name]
-    );
-    const activeThought =
-      state.streamingThoughts._global ||
-      (state.subagentOrder.length > 0
-        ? state.streamingThoughts[state.subagentOrder[state.subagentOrder.length - 1]] || ''
-        : '');
+    const subagentsList = state.subagentOrder.map((name) => state.subagents[name]);
+    const lastAgent = state.subagentOrder[state.subagentOrder.length - 1];
+    const activeThought = state.streamingThoughts._global || (lastAgent ? state.streamingThoughts[lastAgent] || '' : '');
     const activeTool = state.activeTools.length > 0 ? state.activeTools[state.activeTools.length - 1] : null;
 
     return {

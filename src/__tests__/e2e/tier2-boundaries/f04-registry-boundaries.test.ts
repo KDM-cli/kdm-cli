@@ -6,6 +6,7 @@ import {
   translateNDJSONToSubagentProgress,
 } from '../harness';
 import { parseNDJSONLine } from '../../../agent/event-schema';
+import { EventTranslator } from '../../../agent/event-translator';
 
 describe('Tier 2: F-04 Agent Registry Boundaries & Corner Cases', () => {
   it('TC-E2E-T2-F04-01: Delegation to unregistered subagent name returns error without crash', async () => {
@@ -56,6 +57,23 @@ describe('Tier 2: F-04 Agent Registry Boundaries & Corner Cases', () => {
     const parsedValid = parseNDJSONLine(validLine);
     expect(parsedValid).not.toBeNull();
     expect(parsedValid?.event).toBe('agent_progress');
+
+    const secondLine = JSON.stringify({
+      event: 'agent_complete',
+      role: 'runtime',
+      summary: 'Finished memory check',
+      timestamp: new Date().toISOString(),
+    });
+    const translator = new EventTranslator();
+    const splitAt = Math.floor(validLine.length / 2);
+    expect(translator.pushChunk(validLine.slice(0, splitAt))).toEqual([]);
+    const events = [
+      ...translator.pushChunk(`${validLine.slice(splitAt)}\n{bad json\n${secondLine}`),
+      ...translator.flush(),
+    ];
+    expect(events).toHaveLength(2);
+    expect(events[0]?.thought).toBe('Processing memory metrics');
+    expect(events[1]?.result).toBe('Finished memory check');
   });
 
   it('TC-E2E-T2-F04-04: Circular subagent delegation prevention via max depth clamp', async () => {

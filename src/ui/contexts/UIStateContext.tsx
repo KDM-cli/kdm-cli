@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useReducer, useMemo, type FC, type ReactNode } from 'react';
+import React, { createContext, useContext, useReducer, useMemo, useRef, type FC, type ReactNode } from 'react';
 
 export type ActiveDialog = 'none' | 'confirmation' | 'help' | 'settings' | 'dialog';
 
@@ -53,7 +53,6 @@ export interface UIStateActions {
 export interface UIStateContextValue {
   state: UIState;
   actions: UIStateActions;
-  // Flat convenience accessors
   activeDialog: ActiveDialog;
   confirmationQueue: ConfirmationRequest[];
   expandedCards: Record<string, boolean>;
@@ -103,46 +102,50 @@ const initialUIState: UIState = {
   },
 };
 
+function reduceEnqueueConfirmation(state: UIState, request: ConfirmationRequest): UIState {
+  const exists = state.confirmationQueue.some((r) => r.id === request.id);
+  const queue = exists ? state.confirmationQueue : [...state.confirmationQueue, request];
+  return {
+    ...state,
+    confirmationQueue: queue,
+    activeDialog: 'confirmation',
+    focusedComponent: 'confirmationQueue',
+  };
+}
+
+function reduceResolveConfirmation(state: UIState, id: string): UIState {
+  const remaining = state.confirmationQueue.filter((r) => r.id !== id);
+  const stillHasPending = remaining.length > 0;
+  return {
+    ...state,
+    confirmationQueue: remaining,
+    activeDialog: stillHasPending ? 'confirmation' : 'none',
+    focusedComponent: stillHasPending ? 'confirmationQueue' : 'composer',
+  };
+}
+
 function reduceDialogs(state: UIState, action: UIStateAction): UIState | undefined {
-  switch (action.type) {
-    case 'SET_ACTIVE_DIALOG':
-      return {
-        ...state,
-        activeDialog: action.payload,
-        focusedComponent: action.payload === 'none' ? 'composer' : 'dialog',
-      };
-
-    case 'CLOSE_DIALOG':
-      return {
-        ...state,
-        activeDialog: 'none',
-        focusedComponent: state.confirmationQueue.length > 0 ? 'confirmationQueue' : 'composer',
-      };
-
-    case 'ENQUEUE_CONFIRMATION': {
-      const exists = state.confirmationQueue.some((r) => r.id === action.payload.id);
-      const queue = exists ? state.confirmationQueue : [...state.confirmationQueue, action.payload];
-      return {
-        ...state,
-        confirmationQueue: queue,
-        activeDialog: 'confirmation',
-        focusedComponent: 'confirmationQueue',
-      };
-    }
-
-    case 'RESOLVE_CONFIRMATION': {
-      const remaining = state.confirmationQueue.filter((r) => r.id !== action.payload.id);
-      const stillHasPending = remaining.length > 0;
-      return {
-        ...state,
-        confirmationQueue: remaining,
-        activeDialog: stillHasPending ? 'confirmation' : 'none',
-        focusedComponent: stillHasPending ? 'confirmationQueue' : 'composer',
-      };
-    }
-    default:
-      return undefined;
+  if (action.type === 'SET_ACTIVE_DIALOG') {
+    return {
+      ...state,
+      activeDialog: action.payload,
+      focusedComponent: action.payload === 'none' ? 'composer' : 'dialog',
+    };
   }
+  if (action.type === 'CLOSE_DIALOG') {
+    return {
+      ...state,
+      activeDialog: 'none',
+      focusedComponent: state.confirmationQueue.length > 0 ? 'confirmationQueue' : 'composer',
+    };
+  }
+  if (action.type === 'ENQUEUE_CONFIRMATION') {
+    return reduceEnqueueConfirmation(state, action.payload);
+  }
+  if (action.type === 'RESOLVE_CONFIRMATION') {
+    return reduceResolveConfirmation(state, action.payload.id);
+  }
+  return undefined;
 }
 
 function reduceCardExpansion(state: UIState, action: UIStateAction): UIState | undefined {
@@ -150,29 +153,18 @@ function reduceCardExpansion(state: UIState, action: UIStateAction): UIState | u
     case 'TOGGLE_CARD_EXPANSION':
       return {
         ...state,
-        expandedCards: {
-          ...state.expandedCards,
-          [action.payload]: !state.expandedCards[action.payload],
-        },
+        expandedCards: { ...state.expandedCards, [action.payload]: !state.expandedCards[action.payload] },
       };
-
     case 'SET_CARD_EXPANDED':
       return {
         ...state,
-        expandedCards: {
-          ...state.expandedCards,
-          [action.payload.cardId]: action.payload.expanded,
-        },
+        expandedCards: { ...state.expandedCards, [action.payload.cardId]: action.payload.expanded },
       };
-
     case 'EXPAND_ALL_CARDS': {
       const next: Record<string, boolean> = {};
-      for (const key of Object.keys(state.expandedCards)) {
-        next[key] = true;
-      }
+      for (const key of Object.keys(state.expandedCards)) next[key] = true;
       return { ...state, expandedCards: next };
     }
-
     case 'COLLAPSE_ALL_CARDS':
       return { ...state, expandedCards: {} };
     default:
@@ -183,19 +175,10 @@ function reduceCardExpansion(state: UIState, action: UIStateAction): UIState | u
 function uiStateReducer(state: UIState, action: UIStateAction): UIState {
   const updated = reduceDialogs(state, action) ?? reduceCardExpansion(state, action);
   if (updated) return updated;
-  switch (action.type) {
-    case 'SET_FOCUSED_COMPONENT':
-      return { ...state, focusedComponent: action.payload };
-
-    case 'SET_ACTIVE_TAB':
-      return { ...state, activeTab: action.payload };
-
-    case 'SET_TERMINAL_DIMENSIONS':
-      return { ...state, terminalDimensions: action.payload };
-
-    default:
-      return state;
-  }
+  if (action.type === 'SET_FOCUSED_COMPONENT') return { ...state, focusedComponent: action.payload };
+  if (action.type === 'SET_ACTIVE_TAB') return { ...state, activeTab: action.payload };
+  if (action.type === 'SET_TERMINAL_DIMENSIONS') return { ...state, terminalDimensions: action.payload };
+  return state;
 }
 
 export const UIStateContext = createContext<UIStateContextValue | null>(null);
@@ -216,34 +199,49 @@ export const UIStateProvider: FC<UIStateProviderProps> = ({
     ...initialState,
   });
 
-  const actions = useMemo<UIStateActions>(
-    () => ({
+  // Track pending confirmation IDs synchronously so repeated calls in one render tick publish at most once.
+  const pendingIdsRef = useRef<Set<string>>(
+    new Set((initialState?.confirmationQueue ?? []).map((r) => r.id))
+  );
+  const pendingQueueRef = useRef<ConfirmationRequest[]>([...(initialState?.confirmationQueue ?? [])]);
+  const onDecisionRef = useRef(onDecision);
+  onDecisionRef.current = onDecision;
+
+  const actions = useMemo<UIStateActions>(() => {
+    const enqueue = (request: ConfirmationRequest) => {
+      if (!pendingIdsRef.current.has(request.id)) {
+        pendingIdsRef.current.add(request.id);
+        pendingQueueRef.current = [...pendingQueueRef.current, request];
+      }
+      dispatch({ type: 'ENQUEUE_CONFIRMATION', payload: request });
+    };
+
+    const resolve = (id: string, decision: ConfirmationDecision) => {
+      if (pendingIdsRef.current.has(id)) {
+        pendingIdsRef.current.delete(id);
+        pendingQueueRef.current = pendingQueueRef.current.filter((r) => r.id !== id);
+        onDecisionRef.current?.(id, decision);
+      }
+      dispatch({ type: 'RESOLVE_CONFIRMATION', payload: { id, decision } });
+    };
+
+    return {
       setActiveDialog: (dialog) => dispatch({ type: 'SET_ACTIVE_DIALOG', payload: dialog }),
       closeDialog: () => dispatch({ type: 'CLOSE_DIALOG' }),
-      enqueueConfirmation: (request) => dispatch({ type: 'ENQUEUE_CONFIRMATION', payload: request }),
-      resolveConfirmation: (id, decision) => {
-        onDecision?.(id, decision);
-        dispatch({ type: 'RESOLVE_CONFIRMATION', payload: { id, decision } });
-      },
+      enqueueConfirmation: enqueue,
+      resolveConfirmation: resolve,
       toggleCardExpansion: (cardId) => dispatch({ type: 'TOGGLE_CARD_EXPANSION', payload: cardId }),
-      setCardExpanded: (cardId, expanded) =>
-        dispatch({ type: 'SET_CARD_EXPANDED', payload: { cardId, expanded } }),
+      setCardExpanded: (cardId, expanded) => dispatch({ type: 'SET_CARD_EXPANDED', payload: { cardId, expanded } }),
       expandAllCards: () => dispatch({ type: 'EXPAND_ALL_CARDS' }),
       collapseAllCards: () => dispatch({ type: 'COLLAPSE_ALL_CARDS' }),
-      setFocusedComponent: (component) =>
-        dispatch({ type: 'SET_FOCUSED_COMPONENT', payload: component }),
+      setFocusedComponent: (component) => dispatch({ type: 'SET_FOCUSED_COMPONENT', payload: component }),
       setActiveTab: (tab) => dispatch({ type: 'SET_ACTIVE_TAB', payload: tab }),
-      setTerminalDimensions: (dims) =>
-        dispatch({ type: 'SET_TERMINAL_DIMENSIONS', payload: dims }),
-      openConfirmation: (req) => dispatch({ type: 'ENQUEUE_CONFIRMATION', payload: req }),
+      setTerminalDimensions: (dims) => dispatch({ type: 'SET_TERMINAL_DIMENSIONS', payload: dims }),
+      openConfirmation: enqueue,
       closeConfirmation: () => {
-        if (state.confirmationQueue.length > 0) {
-          const current = state.confirmationQueue[0];
-          onDecision?.(current.id, 'DENY');
-          dispatch({
-            type: 'RESOLVE_CONFIRMATION',
-            payload: { id: current.id, decision: 'DENY' },
-          });
+        const current = pendingQueueRef.current[0];
+        if (current) {
+          resolve(current.id, 'DENY');
         } else {
           dispatch({ type: 'CLOSE_DIALOG' });
         }
@@ -253,14 +251,11 @@ export const UIStateProvider: FC<UIStateProviderProps> = ({
           type: 'SET_ACTIVE_DIALOG',
           payload: state.activeDialog === 'help' ? 'none' : 'help',
         }),
-    }),
-    [onDecision, state.activeDialog, state.confirmationQueue]
-  );
+    };
+  }, [state.activeDialog]);
 
   const contextValue = useMemo<UIStateContextValue>(() => {
     const activeConfirmation = state.confirmationQueue.length > 0 ? state.confirmationQueue[0] : null;
-    const isHelpOpen = state.activeDialog === 'help';
-
     return {
       state,
       actions,
@@ -271,21 +266,8 @@ export const UIStateProvider: FC<UIStateProviderProps> = ({
       activeTab: state.activeTab,
       terminalDimensions: state.terminalDimensions,
       activeConfirmation,
-      isHelpOpen,
-      setActiveDialog: actions.setActiveDialog,
-      closeDialog: actions.closeDialog,
-      enqueueConfirmation: actions.enqueueConfirmation,
-      resolveConfirmation: actions.resolveConfirmation,
-      toggleCardExpansion: actions.toggleCardExpansion,
-      setCardExpanded: actions.setCardExpanded,
-      expandAllCards: actions.expandAllCards,
-      collapseAllCards: actions.collapseAllCards,
-      setFocusedComponent: actions.setFocusedComponent,
-      setActiveTab: actions.setActiveTab,
-      setTerminalDimensions: actions.setTerminalDimensions,
-      openConfirmation: actions.openConfirmation,
-      closeConfirmation: actions.closeConfirmation,
-      toggleHelp: actions.toggleHelp,
+      isHelpOpen: state.activeDialog === 'help',
+      ...actions,
     };
   }, [state, actions]);
 

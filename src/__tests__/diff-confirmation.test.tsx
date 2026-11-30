@@ -121,26 +121,56 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
     }
   });
 
-  it('TC-DIFF-08: Interactive approval flow ("y" / "Y" keypress -> ALLOW)', async () => {
-    const request: ConfirmationRequest = {
-      id: 'conf-req-allow',
-      toolName: 'k8s_apply_patch',
-      args: { file: 'patch.yaml' },
-      riskLevel: 'medium',
-      prompt: 'Approve rollout patch?',
-    };
-
+  it.each([
+    {
+      label: 'TC-DIFF-08: Interactive approval flow ("y" -> ALLOW)',
+      request: {
+        id: 'conf-req-allow',
+        toolName: 'k8s_apply_patch',
+        args: { file: 'patch.yaml' },
+        riskLevel: 'medium' as const,
+        prompt: 'Approve rollout patch?',
+      },
+      trigger: (stdin: { send: (v: string) => void; sendCtrlC: () => void }) => stdin.send('y'),
+      expectedDecision: 'ALLOW' as const,
+    },
+    {
+      label: 'TC-DIFF-10: Interactive edit flow ("e" -> EDIT)',
+      request: {
+        id: 'conf-req-edit',
+        toolName: 'k8s_apply_patch',
+        args: { memory: '2Gi' },
+        riskLevel: 'medium' as const,
+        prompt: 'Review and edit configuration before apply?',
+      },
+      trigger: (stdin: { send: (v: string) => void; sendCtrlC: () => void }) => stdin.send('e'),
+      expectedDecision: 'EDIT' as const,
+    },
+    {
+      label: 'TC-DIFF-14: SIGINT (Ctrl+C) records denial',
+      request: {
+        id: 'conf-req-ctrlc',
+        toolName: 'k8s_cordon_node',
+        args: { node: 'worker-node-1' },
+        riskLevel: 'high' as const,
+        prompt: 'Cordon node worker-node-1?',
+      },
+      trigger: (stdin: { send: (v: string) => void; sendCtrlC: () => void }) => stdin.sendCtrlC(),
+      expectedDecision: 'DENY' as const,
+    },
+  ])('$label', async ({ request, trigger, expectedDecision }) => {
     const onDecision = vi.fn();
     const { stdin, wait, unmount } = renderTUI(
       <ToolConfirmationQueue request={request} onDecision={onDecision} />
     );
-
-    stdin.send('y');
-    await wait(30);
-
-    expect(onDecision).toHaveBeenCalledTimes(1);
-    expect(onDecision).toHaveBeenCalledWith('ALLOW', request);
-    unmount();
+    try {
+      trigger(stdin);
+      await wait(30);
+      expect(onDecision).toHaveBeenCalledTimes(1);
+      expect(onDecision).toHaveBeenCalledWith(expectedDecision, request);
+    } finally {
+      unmount();
+    }
   });
 
   it('TC-DIFF-09: Interactive denial flow ("n" keypress or Enter -> DENY)', async () => {
@@ -164,7 +194,6 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
     expect(onDecision).toHaveBeenCalledWith('DENY', request);
     unmount();
 
-    // Default Enter also triggers DENY
     const onEnterDecision = vi.fn();
     const { stdin: stdinEnter, wait: waitEnter, unmount: unmountEnter } = renderTUI(
       <ToolConfirmationQueue request={request} onDecision={onEnterDecision} />
@@ -176,28 +205,6 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
     expect(onEnterDecision).toHaveBeenCalledTimes(1);
     expect(onEnterDecision).toHaveBeenCalledWith('DENY', request);
     unmountEnter();
-  });
-
-  it('TC-DIFF-10: Interactive edit flow ("e" keypress -> EDIT)', async () => {
-    const request: ConfirmationRequest = {
-      id: 'conf-req-edit',
-      toolName: 'k8s_apply_patch',
-      args: { memory: '2Gi' },
-      riskLevel: 'medium',
-      prompt: 'Review and edit configuration before apply?',
-    };
-
-    const onDecision = vi.fn();
-    const { stdin, wait, unmount } = renderTUI(
-      <ToolConfirmationQueue request={request} onDecision={onDecision} />
-    );
-
-    stdin.send('e');
-    await wait(30);
-
-    expect(onDecision).toHaveBeenCalledTimes(1);
-    expect(onDecision).toHaveBeenCalledWith('EDIT', request);
-    unmount();
   });
 
   it('TC-DIFF-11: Destructive safety policy auto-blocks hazardous commands', async () => {
@@ -307,29 +314,6 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
     expect(onDecision).toHaveBeenCalledTimes(1);
     expect(onDecision).toHaveBeenCalledWith('ALLOW', request);
 
-    unmount();
-  });
-
-  it('TC-DIFF-14: SIGINT (Ctrl+C) records denial', async () => {
-    const request: ConfirmationRequest = {
-      id: 'conf-req-ctrlc',
-      toolName: 'k8s_cordon_node',
-      args: { node: 'worker-node-1' },
-      riskLevel: 'high',
-      prompt: 'Cordon node worker-node-1?',
-    };
-
-    const onDecision = vi.fn();
-    const { stdin, wait, unmount } = renderTUI(
-      <ToolConfirmationQueue request={request} onDecision={onDecision} />
-    );
-
-    // Send Ctrl+C
-    stdin.sendCtrlC();
-    await wait(30);
-
-    expect(onDecision).toHaveBeenCalledTimes(1);
-    expect(onDecision).toHaveBeenCalledWith('DENY', request);
     unmount();
   });
 
@@ -720,6 +704,38 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
       await wait();
       expect(session!.expandedCards).toEqual({});
       expect(session!.isHelpOpen).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('preserves literal backslash-n sequences inside multiline diffs', () => {
+    const multiline = '--- app.yaml\n+++ app.yaml.patched\n@@ -1 +1 @@\n-format: "\\n"\n+format: "\\r\\n"\n';
+    const { getCleanOutput, unmount } = renderTUI(<DiffRenderer diff={multiline} />);
+    const output = getCleanOutput();
+    expect(output).toContain('-format: "\\n"');
+    expect(output).toContain('+format: "\\r\\n"');
+    unmount();
+  });
+
+  it('publishes each confirmation decision at most once on repeated resolve or close calls', async () => {
+    const onDecision = vi.fn();
+    const req: ConfirmationRequest = {
+      id: 'once-1', toolName: 'k8s_apply_patch', args: {}, riskLevel: 'medium', prompt: 'Apply once?',
+    };
+    let session: ReturnType<typeof useUIState>;
+    function Consumer() {
+      session = useUIState();
+      return <Text>{session.confirmationQueue.length}</Text>;
+    }
+    const { wait, unmount } = renderTUI(<UIStateProvider onDecision={onDecision}><Consumer /></UIStateProvider>);
+    try {
+      session!.enqueueConfirmation(req);
+      session!.resolveConfirmation('once-1', 'ALLOW');
+      session!.resolveConfirmation('once-1', 'DENY');
+      session!.closeConfirmation();
+      await wait();
+      expect(onDecision.mock.calls).toEqual([['once-1', 'ALLOW']]);
     } finally {
       unmount();
     }

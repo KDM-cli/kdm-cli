@@ -29,9 +29,10 @@ import { executeRemediationCommand } from '../remediation/executor';
 
 const resourceName = z.string().regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/, 'Expected a Kubernetes resource name');
 const resourceKind = z.string().regex(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/i, 'Expected a Kubernetes resource kind');
-const resourceReference = z.string().refine(reference => {
+const resourceReference = z.string().refine((reference) => {
   const parts = reference.split('/');
-  return parts.length === 2 && resourceKind.safeParse(parts[0]).success && resourceName.safeParse(parts[1]).success;
+  if (parts.length !== 2) return false;
+  return resourceKind.safeParse(parts[0]).success && resourceName.safeParse(parts[1]).success;
 }, 'Expected a Kubernetes resource in kind/name format');
 
 interface ListedResource {
@@ -39,9 +40,26 @@ interface ListedResource {
   status?: unknown;
 }
 
+const RESOURCE_QUERIES: Record<string, (options: KubernetesResourceOptions) => Promise<ListedResource[]>> = {
+  pod: (o) => listPods(o),
+  node: (o) => listNodes(o),
+  service: (o) => listServices(o),
+  deployment: (o) => listDeployments(o),
+  statefulset: (o) => listStatefulSets(o),
+  daemonset: (o) => listDaemonSets(o),
+  job: (o) => listJobs(o),
+  cronjob: (o) => listCronJobs(o),
+  ingress: (o) => listIngresses(o),
+  pvc: (o) => listPersistentVolumeClaims(o),
+  configmap: (o) => listConfigMaps(o),
+  event: (o) => listEvents(o),
+  hpa: (o) => listHPAs(o),
+};
+
 function summarizeResource(item: ListedResource, namespace?: string) {
   const status = item.status;
-  const phase = status && typeof status === 'object' && 'phase' in status ? status.phase : undefined;
+  const hasPhase = status !== null && typeof status === 'object' && 'phase' in status;
+  const phase = hasPhase ? (status as { phase?: unknown }).phase : undefined;
   return {
     name: item.metadata?.name ?? 'unknown',
     namespace: item.metadata?.namespace ?? namespace ?? 'default',
@@ -51,20 +69,35 @@ function summarizeResource(item: ListedResource, namespace?: string) {
   };
 }
 
-async function applyManifest(manifest: string, namespace: string, resource?: string, dryRun = false) {
+function assertValidManifestYaml(manifest: string): void {
   try {
     const documents = loadAllYaml(manifest);
-    if (!documents.length || documents.some(doc => !doc || typeof doc !== 'object')) {
+    if (!documents.length) {
+      throw new Error('Expected a manifest or patch object');
+    }
+    if (documents.some((doc) => !doc || typeof doc !== 'object')) {
       throw new Error('Expected a manifest or patch object');
     }
   } catch (error) {
     throw new Error('YAML syntax error: invalid Kubernetes manifest or patch', { cause: error });
   }
+}
 
+function runManifestKubectl(manifest: string, namespace: string, resource?: string, dryRun = false) {
   const dryRunArgs = dryRun ? ['--dry-run=server'] : [];
-  const result = resource
-    ? await executeRemediationCommand(['kubectl', 'patch', resourceReference.parse(resource), '-n', namespace, '--patch', manifest, ...dryRunArgs])
-    : await executeRemediationCommand(['kubectl', 'apply', '-n', namespace, '-f', '-', ...dryRunArgs], { stdin: manifest });
+  if (resource) {
+    return executeRemediationCommand([
+      'kubectl', 'patch', resourceReference.parse(resource), '-n', namespace, '--patch', manifest, ...dryRunArgs,
+    ]);
+  }
+  return executeRemediationCommand(['kubectl', 'apply', '-n', namespace, '-f', '-', ...dryRunArgs], {
+    stdin: manifest,
+  });
+}
+
+async function applyManifest(manifest: string, namespace: string, resource?: string, dryRun = false) {
+  assertValidManifestYaml(manifest);
+  const result = await runManifestKubectl(manifest, namespace, resource, dryRun);
   const action = resource ? 'patch' : 'apply';
   if (!result.success) {
     throw new Error(`Failed to ${action} ${resource ?? 'manifest'}: ${result.stderr}`);
@@ -75,6 +108,164 @@ async function applyManifest(manifest: string, namespace: string, resource?: str
     dryRun,
     status: resource ? 'Patched successfully' : 'Applied successfully',
     output: result.stdout,
+  };
+}
+
+type ApiReader = (api: ReturnType<typeof getK8sApi>, name: string, namespace: string) => Promise<unknown>;
+
+const API_READERS: Record<string, ApiReader> = {
+  pod: (api, name, namespace) => api.readNamespacedPod({ name, namespace }),
+  pods: (api, name, namespace) => api.readNamespacedPod({ name, namespace }),
+  node: (api, name) => api.readNode({ name }),
+  nodes: (api, name) => api.readNode({ name }),
+  service: (api, name, namespace) => api.readNamespacedService({ name, namespace }),
+  services: (api, name, namespace) => api.readNamespacedService({ name, namespace }),
+};
+
+async function readResourceViaApi(kind: string, name: string, ns: string): Promise<any> {
+  const reader = API_READERS[kind.toLowerCase()];
+  if (!reader) return null;
+  try {
+    return await reader(getK8sApi(), name, ns);
+  } catch {
+    return null;
+  }
+}
+
+async function describeResourceViaCli(kind: string, name: string, ns: string) {
+  resourceKind.parse(kind);
+  resourceName.parse(name);
+  const cmdResult = await executeRemediationCommand(['kubectl', 'describe', kind.toLowerCase(), name, '-n', ns]);
+  if (cmdResult.success) {
+    return { kind, name, namespace: ns, found: true, description: cmdResult.stdout };
+  }
+  if (!/not\s*found/i.test(cmdResult.stderr)) {
+    throw new Error(`Failed to describe ${kind}/${name}: ${cmdResult.stderr}`);
+  }
+  return null;
+}
+
+async function fetchRelatedEvents(name: string, ns: string) {
+  try {
+    const events = await listEvents({ namespace: ns });
+    return events
+      .filter((e) => e.involvedObject?.name === name)
+      .map((e) => ({
+        type: e.type,
+        reason: e.reason,
+        message: e.message,
+        lastTimestamp: e.lastTimestamp,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function readPodLogsViaApi(params: {
+  name: string;
+  ns: string;
+  container?: string;
+  tailLines: number;
+  previous: boolean;
+}): Promise<string> {
+  const res = await getK8sApi().readNamespacedPodLog({
+    name: params.name,
+    namespace: params.ns,
+    container: params.container,
+    tailLines: params.tailLines,
+    previous: params.previous,
+  });
+  return typeof res === 'string' ? res : String(res ?? '');
+}
+
+async function readPodLogsViaCli(params: {
+  name: string;
+  ns: string;
+  container?: string;
+  tailLines: number;
+  previous: boolean;
+}): Promise<string> {
+  resourceName.parse(params.name);
+  const contArgs = params.container ? ['-c', resourceName.parse(params.container)] : [];
+  const prevArgs = params.previous ? ['--previous'] : [];
+  const cmdResult = await executeRemediationCommand([
+    'kubectl', 'logs', params.name, '-n', params.ns, ...contArgs, ...prevArgs, `--tail=${params.tailLines}`,
+  ]);
+  if (!cmdResult.success) {
+    throw new Error(`Failed to retrieve logs for ${params.ns}/${params.name}: ${cmdResult.stderr}`);
+  }
+  return cmdResult.stdout;
+}
+
+function eventTimestampMs(event: { lastTimestamp?: unknown; eventTime?: unknown }): number {
+  const raw = (event.lastTimestamp ?? event.eventTime ?? 0) as string | number | Date;
+  return new Date(raw).getTime();
+}
+
+function filterAndSortEvents(rawEvents: any[], resourceNameFilter?: string, typeFilter?: string, limit?: number) {
+  let filtered = rawEvents;
+  if (resourceNameFilter) {
+    filtered = filtered.filter((e) => e.involvedObject?.name === resourceNameFilter);
+  }
+  if (typeFilter && typeFilter !== 'All') {
+    filtered = filtered.filter((e) => e.type === typeFilter);
+  }
+  const sorted = [...filtered].sort((a, b) => eventTimestampMs(b) - eventTimestampMs(a));
+  return limit && sorted.length > limit ? sorted.slice(0, limit) : sorted;
+}
+
+function formatClusterEvent(e: any) {
+  return {
+    type: e.type,
+    reason: e.reason,
+    message: e.message,
+    involvedResource: `${e.involvedObject?.kind}/${e.involvedObject?.name}`,
+    namespace: e.metadata?.namespace ?? 'default',
+    count: e.count ?? 1,
+    lastTimestamp: e.lastTimestamp,
+  };
+}
+
+function assertDeletableResource(kind: string, name: string): void {
+  const baseKind = kind.split('.')[0];
+  if (!['namespace', 'namespaces', 'ns'].includes(baseKind)) return;
+  if (['kube-system', 'default', 'production'].includes(name)) {
+    throw new Error(`Policy violation: deletion of protected namespace '${name}' is permanently blocked.`);
+  }
+}
+
+function isNotFoundStatusError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (!('code' in error)) return false;
+  return (error as { code?: unknown }).code === 404;
+}
+
+function extractPodDiagnostics(pod: any, name: string, namespace: string) {
+  const statuses = pod.status?.containerStatuses ?? [];
+  const terminated = statuses.find((s: any) => s.state?.terminated || s.lastState?.terminated);
+  const containers = pod.spec?.containers ?? [];
+  const container = containers.find((item: any) => item.name === terminated?.name) ?? containers[0];
+  const terminatedState = terminated?.state?.terminated ?? terminated?.lastState?.terminated;
+  const restartCount = statuses.reduce((total: number, s: any) => total + s.restartCount, 0);
+
+  return {
+    pod: pod.metadata?.name ?? name,
+    namespace: pod.metadata?.namespace ?? namespace,
+    found: true,
+    phase: pod.status?.phase,
+    exitCode: terminatedState?.exitCode,
+    restartCount,
+    node: pod.spec?.nodeName,
+    memoryLimit: container?.resources?.limits?.memory,
+  };
+}
+
+function summarizeListedPod(pod: any) {
+  const statuses = pod.status?.containerStatuses ?? [];
+  return {
+    name: pod.metadata?.name ?? 'unknown',
+    status: pod.status?.phase ?? 'Unknown',
+    restarts: statuses.reduce((total: number, s: any) => total + s.restartCount, 0),
   };
 }
 
@@ -106,26 +297,11 @@ export const k8sGetResourcesTool = new DeclarativeTool({
     limit: z.number().int().positive().optional().describe('Maximum number of items to return'),
   }),
   execute: async ({ kind, namespace, labelSelector, limit }) => {
-    const queries: Record<string, (options: KubernetesResourceOptions) => Promise<ListedResource[]>> = {
-      pod: listPods,
-      node: listNodes,
-      service: listServices,
-      deployment: listDeployments,
-      statefulset: listStatefulSets,
-      daemonset: listDaemonSets,
-      job: listJobs,
-      cronjob: listCronJobs,
-      ingress: listIngresses,
-      pvc: listPersistentVolumeClaims,
-      configmap: listConfigMaps,
-      event: listEvents,
-      hpa: listHPAs,
-    };
     const normalized = kind === 'ingresses' ? 'ingress' : kind;
-    const query = queries[normalized] ?? queries[normalized.replace(/s$/, '')];
+    const query = RESOURCE_QUERIES[normalized] ?? RESOURCE_QUERIES[normalized.replace(/s$/, '')];
     if (!query) throw new Error(`Unsupported resource kind: ${kind}`);
     const resources = await query({ namespace, labelSelector });
-    const items = resources.slice(0, limit).map(item => summarizeResource(item, namespace));
+    const items = resources.slice(0, limit).map((item) => summarizeResource(item, namespace));
     return { kind, namespace: namespace ?? 'all', count: items.length, items };
   },
 });
@@ -143,54 +319,14 @@ export const k8sDescribeResourceTool = new DeclarativeTool({
     namespace: z.string().optional().default('default').describe('Namespace of the resource (default: "default")'),
   }),
   execute: async ({ kind, name, namespace }) => {
-    const k = kind.toLowerCase();
     const ns = namespace ?? 'default';
-    let resourceDetails: any = null;
-
-    try {
-      const api = getK8sApi();
-      if (k === 'pod' || k === 'pods') {
-        const res = await api.readNamespacedPod({ name, namespace: ns });
-        resourceDetails = res;
-      } else if (k === 'node' || k === 'nodes') {
-        const res = await api.readNode({ name });
-        resourceDetails = res;
-      } else if (k === 'service' || k === 'services') {
-        const res = await api.readNamespacedService({ name, namespace: ns });
-        resourceDetails = res;
-      }
-    } catch {
-      // The CLI can supply details when the client lookup fails.
-    }
+    const resourceDetails = await readResourceViaApi(kind, name, ns);
     if (!resourceDetails) {
-      resourceKind.parse(kind);
-      resourceName.parse(name);
-      const cmdResult = await executeRemediationCommand(
-        ['kubectl', 'describe', k, name, '-n', ns]
-      );
-      if (cmdResult.success) {
-        return {
-          kind,
-          name,
-          namespace: ns,
-          found: true,
-          description: cmdResult.stdout,
-        };
-      }
-      if (!/not\s*found/i.test(cmdResult.stderr)) {
-        throw new Error(`Failed to describe ${kind}/${name}: ${cmdResult.stderr}`);
-      }
+      const cliResult = await describeResourceViaCli(kind, name, ns);
+      if (cliResult) return cliResult;
     }
 
-    // Retrieve related events
-    let relatedEvents: any[] = [];
-    try {
-      const events = await listEvents({ namespace: ns });
-      relatedEvents = events.filter((e) => e.involvedObject?.name === name);
-    } catch {
-      // ignore event retrieval failures
-    }
-
+    const events = await fetchRelatedEvents(name, ns);
     if (!resourceDetails) {
       return {
         kind,
@@ -202,19 +338,7 @@ export const k8sDescribeResourceTool = new DeclarativeTool({
       };
     }
 
-    return {
-      kind,
-      name,
-      namespace: ns,
-      found: true,
-      resource: resourceDetails,
-      events: relatedEvents.map((e) => ({
-        type: e.type,
-        reason: e.reason,
-        message: e.message,
-        lastTimestamp: e.lastTimestamp,
-      })),
-    };
+    return { kind, name, namespace: ns, found: true, resource: resourceDetails, events };
   },
 });
 
@@ -233,43 +357,17 @@ export const k8sGetLogsTool = new DeclarativeTool({
     previous: z.boolean().optional().default(false).describe('Retrieve logs for previous terminated container'),
   }),
   execute: async ({ name, namespace, container, tailLines, previous }) => {
-    let logs = '';
     const ns = namespace ?? 'default';
+    const query = { name, ns, container, tailLines: tailLines ?? 100, previous: previous ?? false };
+    let logs = '';
     try {
-      const api = getK8sApi();
-      const res = await api.readNamespacedPodLog({
-        name,
-        namespace: ns,
-        container,
-        tailLines: tailLines ?? 100,
-        previous: previous ?? false,
-      });
-      logs = typeof res === 'string' ? res : String(res ?? '');
+      logs = await readPodLogsViaApi(query);
     } catch {
-      // Fallback to kubectl logs
-      resourceName.parse(name);
-      const contArgs = container ? ['-c', resourceName.parse(container)] : [];
-      const prevArgs = previous ? ['--previous'] : [];
-      const cmdResult = await executeRemediationCommand(
-        ['kubectl', 'logs', name, '-n', ns, ...contArgs, ...prevArgs, `--tail=${tailLines ?? 100}`]
-      );
-      if (!cmdResult.success) {
-        throw new Error(`Failed to retrieve logs for ${ns}/${name}: ${cmdResult.stderr}`);
-      }
-      logs = cmdResult.stdout;
+      logs = await readPodLogsViaCli(query);
     }
 
     const lines = logs.split('\n').filter((l) => l.trim().length > 0);
-    return {
-      pod: name,
-      namespace: ns,
-      container,
-      tailLines,
-      previous,
-      linesCount: lines.length,
-      logs,
-      lines,
-    };
+    return { pod: name, namespace: ns, container, tailLines, previous, linesCount: lines.length, logs, lines };
   },
 });
 
@@ -286,40 +384,13 @@ export const k8sGetEventsTool = new DeclarativeTool({
     type: z.enum(['Normal', 'Warning', 'All']).optional().default('All').describe('Filter by event type'),
     limit: z.number().int().positive().optional().default(50).describe('Maximum number of events to return'),
   }),
-  execute: async ({ namespace, resourceName, type, limit }) => {
+  execute: async ({ namespace, resourceName: targetName, type, limit }) => {
     const rawEvents = await listEvents({ namespace });
-    let filtered = rawEvents;
-
-    if (resourceName) {
-      filtered = filtered.filter((e) => e.involvedObject?.name === resourceName);
-    }
-    if (type && type !== 'All') {
-      filtered = filtered.filter((e) => e.type === type);
-    }
-
-    // Sort by timestamp descending
-    filtered.sort((a, b) => {
-      const tA = new Date(a.lastTimestamp ?? a.eventTime ?? 0).getTime();
-      const tB = new Date(b.lastTimestamp ?? b.eventTime ?? 0).getTime();
-      return tB - tA;
-    });
-
-    if (limit && filtered.length > limit) {
-      filtered = filtered.slice(0, limit);
-    }
-
+    const filtered = filterAndSortEvents(rawEvents, targetName, type, limit);
     return {
       namespace: namespace ?? 'all',
       count: filtered.length,
-      events: filtered.map((e) => ({
-        type: e.type,
-        reason: e.reason,
-        message: e.message,
-        involvedResource: `${e.involvedObject?.kind}/${e.involvedObject?.name}`,
-        namespace: e.metadata?.namespace ?? 'default',
-        count: e.count ?? 1,
-        lastTimestamp: e.lastTimestamp,
-      })),
+      events: filtered.map(formatClusterEvent),
     };
   },
 });
@@ -357,11 +428,7 @@ export const k8sDeleteResourceTool = new DeclarativeTool({
   execute: async ({ kind, name, namespace, gracePeriodSeconds }, context) => {
     const k = resourceKind.parse(kind).toLowerCase();
     resourceName.parse(name);
-
-    // Critical policy safety gate
-    if (['namespace', 'namespaces', 'ns'].includes(k.split('.')[0]) && ['kube-system', 'default', 'production'].includes(name)) {
-      throw new Error(`Policy violation: deletion of protected namespace '${name}' is permanently blocked.`);
-    }
+    assertDeletableResource(k, name);
 
     const graceArgs = gracePeriodSeconds !== undefined ? [`--grace-period=${gracePeriodSeconds}`] : [];
     const dryRunArgs = context?.dryRun ? ['--dry-run=server'] : [];
@@ -398,26 +465,13 @@ export const k8sGetPodTool = new DeclarativeTool({
     try {
       pod = await getK8sApi().readNamespacedPod({ name, namespace });
     } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 404) {
+      if (isNotFoundStatusError(error)) {
         return { pod: name, namespace, found: false };
       }
       throw error;
     }
     if (!pod) return { pod: name, namespace, found: false };
-    const statuses = pod.status?.containerStatuses ?? [];
-    const terminated = statuses.find(status => status.state?.terminated || status.lastState?.terminated);
-    const containers = pod.spec?.containers ?? [];
-    const container = containers.find(item => item.name === terminated?.name) ?? containers[0];
-    return {
-      pod: pod.metadata?.name ?? name,
-      namespace: pod.metadata?.namespace ?? namespace,
-      found: true,
-      phase: pod.status?.phase,
-      exitCode: (terminated?.state?.terminated ?? terminated?.lastState?.terminated)?.exitCode,
-      restartCount: statuses.reduce((total, status) => total + status.restartCount, 0),
-      node: pod.spec?.nodeName,
-      memoryLimit: container?.resources?.limits?.memory,
-    };
+    return extractPodDiagnostics(pod, name, namespace);
   },
 });
 
@@ -433,11 +487,7 @@ export const k8sListPodsTool = new DeclarativeTool({
     const pods = await listPods({ namespace });
     return {
       namespace,
-      pods: pods.map(pod => ({
-        name: pod.metadata?.name ?? 'unknown',
-        status: pod.status?.phase ?? 'Unknown',
-        restarts: pod.status?.containerStatuses?.reduce((total, status) => total + status.restartCount, 0) ?? 0,
-      })),
+      pods: pods.map(summarizeListedPod),
     };
   },
 });

@@ -56,10 +56,10 @@ interface PromptResponse {
   diff?: string;
 }
 
-async function complete(backend: string, prompt: string): Promise<string> {
-  const client = await createAIClient(backend);
+async function complete(req: { backend: string; prompt: string }): Promise<string> {
+  const client = await createAIClient(req.backend);
   try {
-    const reply = await client.getCompletion(prompt);
+    const reply = await client.getCompletion(req.prompt);
     if (!reply?.trim()) throw new Error('Provider returned an empty response');
     return reply;
   } finally {
@@ -67,7 +67,8 @@ async function complete(backend: string, prompt: string): Promise<string> {
   }
 }
 
-function readTarget(input?: string | TroubleshootTarget): WorkloadTarget | undefined {
+function readTarget(props: { input?: string | TroubleshootTarget }): WorkloadTarget | undefined {
+  const { input } = props;
   if (!input) return undefined;
   if (typeof input === 'object') {
     return input.kind === 'Container' ? { ...input, containerId: input.id } : input;
@@ -76,20 +77,19 @@ function readTarget(input?: string | TroubleshootTarget): WorkloadTarget | undef
   return name ? { kind: prefix, name } : { kind: 'Pod', name: prefix };
 }
 
-async function inspectContainer(target: WorkloadTarget, backend: string): Promise<string> {
-  const containerId = target.containerId ?? target.name;
+async function inspectContainer(req: { target: WorkloadTarget; backend: string }): Promise<string> {
+  const containerId = req.target.containerId ?? req.target.name;
   const { state, exitCode, oomKilled, restarting } = await dockerInspectContainerTool.execute({ containerId });
   const diagnostic = JSON.stringify({ state, exitCode, oomKilled, restarting });
-  return complete(backend, `Explain these Docker container diagnostics and suggest next steps: ${diagnostic}`);
+  return complete({
+    backend: req.backend,
+    prompt: `Explain these Docker container diagnostics and suggest next steps: ${diagnostic}`,
+  });
 }
 
-async function analyzeTarget(context: PromptContext): Promise<string> {
-  const target = readTarget(context.args[0] || context.target);
-  if (target?.kind.toLowerCase() === 'container') {
-    return inspectContainer(target, context.backend);
-  }
+async function runAnalyzerForTarget(target?: WorkloadTarget): Promise<string> {
   const kind = target?.kind.toLowerCase();
-  const filter = registry.list().find(analyzer => analyzer.name.toLowerCase() === kind);
+  const filter = kind ? registry.list().find((analyzer) => analyzer.name.toLowerCase() === kind) : undefined;
   if (target && !filter) throw new Error(`Unknown workload kind: ${target.kind}`);
   const result = await runAnalysis({
     multiAgent: true,
@@ -101,86 +101,97 @@ async function analyzeTarget(context: PromptContext): Promise<string> {
   return formatTextOutput(result);
 }
 
-async function listPods(args: string[]) {
+async function analyzeTarget(context: PromptContext): Promise<string> {
+  const target = readTarget({ input: context.args[0] || context.target });
+  if (target?.kind.toLowerCase() === 'container') {
+    return inspectContainer({ target, backend: context.backend });
+  }
+  return runAnalyzerForTarget(target);
+}
+
+async function listPods(context: PromptContext): Promise<string> {
   const pods = await getRunningPods();
-  return pods.filter(pod => !args.length || (args[0] === '-n' && pod.namespace === args[1]))
-    .map(pod => `${pod.namespace}/${pod.name}  ${pod.status}`).join('\n') || 'No matching pods.';
+  const { args } = context;
+  const matches = pods.filter((pod) => !args.length || (args[0] === '-n' && pod.namespace === args[1]));
+  return matches.map((pod) => `${pod.namespace}/${pod.name}  ${pod.status}`).join('\n') || 'No matching pods.';
 }
 
-async function listContainers() {
+async function listContainers(): Promise<string> {
   const containers = await getRunningContainers();
-  return containers.map(container => `${container.name}  ${container.status}`).join('\n') || 'No containers.';
+  return containers.map((container) => `${container.name}  ${container.status}`).join('\n') || 'No containers.';
 }
 
-async function checkHealth() {
+async function checkHealth(): Promise<string> {
   const [docker, kube] = await Promise.all([checkDockerConnection(), checkK8sConnection()]);
   return `Docker connected: ${docker}\nKubernetes connected: ${kube}`;
 }
 
-async function investigate(args: string[]): Promise<PromptResponse> {
+async function investigate(context: PromptContext): Promise<PromptResponse> {
   const agent = defaultAgentRegistry.get(CodebaseInvestigatorAgent.NAME);
   if (!agent) throw new Error('Investigator unavailable');
-  const result = CodebaseInvestigationReportSchema.parse(await agent.run({
-    objective: args.join(' ') || 'Inspect local manifests',
-  }));
-  return { text: JSON.stringify(result, null, 2), diff: result.findings.find(finding => finding.patch)?.patch };
+  const raw = await agent.run({ objective: context.args.join(' ') || 'Inspect local manifests' });
+  const result = CodebaseInvestigationReportSchema.parse(raw);
+  return { text: JSON.stringify(result, null, 2), diff: result.findings.find((finding) => finding.patch)?.patch };
 }
 
 const diagnostics = new Map<string, (context: PromptContext) => Promise<string>>([
   ['/analyze', analyzeTarget],
-  ['/pods', context => listPods(context.args)],
+  ['/pods', listPods],
   ['/containers', listContainers],
   ['/health', checkHealth],
 ]);
 
-async function answerPrompt(command: string, context: PromptContext): Promise<PromptResponse> {
-  if (command === '/investigate') return investigate(context.args);
-  const diagnostic = diagnostics.get(command);
-  if (diagnostic) return { text: await diagnostic(context) };
-  const target = readTarget(context.target);
-  const prompt = target ? `Workload: ${target.name}\n${context.prompt}` : context.prompt;
-  return { text: await complete(context.backend, prompt) };
+async function answerPrompt(req: { command: string; context: PromptContext }): Promise<PromptResponse> {
+  if (req.command === '/investigate') return investigate(req.context);
+  const diagnostic = diagnostics.get(req.command);
+  if (diagnostic) return { text: await diagnostic(req.context) };
+  const target = readTarget({ input: req.context.target });
+  const prompt = target ? `Workload: ${target.name}\n${req.context.prompt}` : req.context.prompt;
+  return { text: await complete({ backend: req.context.backend, prompt }) };
 }
 
-function message(role: ChatMessage['role'], content: string): ChatMessage {
-  return { id: `${Date.now()}-${role}`, timestamp: new Date(), role, content };
+function buildMessage(entry: { role: ChatMessage['role']; content: string }): ChatMessage {
+  return { id: `${Date.now()}-${entry.role}`, timestamp: new Date(), role: entry.role, content: entry.content };
 }
 
-function greeting(target?: string | TroubleshootTarget) {
-  const name = typeof target === 'string' ? target : target?.name;
-  return message('system', name
-    ? `SRE Copilot for ${name}. Type /help or press Alt+2 to see agent tasks.`
-    : 'Welcome to KDM Copilot. Type /help or ask a Kubernetes or Docker troubleshooting question.');
+function buildGreeting(props: { target?: string | TroubleshootTarget }): ChatMessage {
+  const name = typeof props.target === 'string' ? props.target : props.target?.name;
+  return buildMessage({
+    role: 'system',
+    content: name
+      ? `SRE Copilot for ${name}. Type /help or press Alt+2 to see agent tasks.`
+      : 'Welcome to KDM Copilot. Type /help or ask a Kubernetes or Docker troubleshooting question.',
+  });
 }
 
-function useCopilotSession({ targetResource }: CopilotShellProps) {
-  const [messages, setMessages] = useState(() => [greeting(targetResource)]);
+function useCopilotSession(props: CopilotShellProps) {
+  const [messages, setMessages] = useState(() => [buildGreeting({ target: props.targetResource })]);
   const [progress, setProgress] = useState<SubagentProgress>();
   const [diff, setDiff] = useState<string>();
   const running = useRef(false);
 
-  function appendMessage(role: ChatMessage['role'], content: string) {
-    const entry = message(role, content);
-    setMessages(previous => [...previous, entry]);
-  }
+  const appendMessage = (entry: { role: ChatMessage['role']; content: string }) => {
+    const next = buildMessage(entry);
+    setMessages((previous) => [...previous, next]);
+  };
 
-  async function submitPrompt(promptText: string) {
-    const prompt = promptText.trim();
+  async function runPrompt(submission: { text: string }) {
+    const prompt = submission.text.trim();
     if (!prompt || running.current) return;
     running.current = true;
     const [command, ...args] = prompt.split(/\s+/);
     const backend = resolveBackend({});
     const agentName = command.startsWith('/') ? command.slice(1) : backend;
-    appendMessage('user', prompt);
+    appendMessage({ role: 'user', content: prompt });
     setProgress({ agentName, state: 'running' });
     try {
-      const response = await answerPrompt(command, { args, prompt, backend, target: targetResource });
-      appendMessage('assistant', response.text);
+      const response = await answerPrompt({ command, context: { args, prompt, backend, target: props.targetResource } });
+      appendMessage({ role: 'assistant', content: response.text });
       if (command === '/investigate') setDiff(response.diff);
       setProgress({ agentName, state: 'completed' });
     } catch (error) {
       const result = error instanceof Error ? error.message : String(error);
-      appendMessage('assistant', result);
+      appendMessage({ role: 'assistant', content: result });
       setProgress({ agentName, state: 'error', result });
     } finally {
       running.current = false;
@@ -194,15 +205,18 @@ function useCopilotSession({ targetResource }: CopilotShellProps) {
   }, []);
 
   useEffect(() => {
-    setMessages([greeting(targetResource)]);
-  }, [targetResource]);
+    setMessages([buildGreeting({ target: props.targetResource })]);
+  }, [props.targetResource]);
 
-  function showHelp() {
-    appendMessage('user', '/help');
-    appendMessage('assistant', DEFAULT_SLASH_COMMANDS.map(item => `${item.command}  ${item.description}`).join('\n'));
-  }
+  const showHelp = () => {
+    appendMessage({ role: 'user', content: '/help' });
+    appendMessage({
+      role: 'assistant',
+      content: DEFAULT_SLASH_COMMANDS.map((item) => `${item.command}  ${item.description}`).join('\n'),
+    });
+  };
 
-  return { messages, progress, diff, submitPrompt, showHelp, clearMessages: () => setMessages([]) };
+  return { messages, progress, diff, runPrompt, showHelp, clearMessages: () => setMessages([]) };
 }
 
 const messageStyles = {
@@ -211,13 +225,16 @@ const messageStyles = {
   assistant: { color: 'cyan', label: '🤖 Copilot:' },
 };
 
-function Conversation({ session, onSubmit }: { session: ReturnType<typeof useCopilotSession>; onSubmit: (input: string) => void }) {
+function Conversation({ session, onSubmit }: {
+  session: ReturnType<typeof useCopilotSession>;
+  onSubmit: (input: string) => void;
+}) {
   const { messages, progress } = session;
   const thinking = progress?.state === 'running';
   return (
     <Box flexDirection="column" flexGrow={1} padding={1}>
       <Box flexDirection="column" flexGrow={1} overflowY="hidden" marginBottom={1}>
-        {messages.slice(-8).map(entry => (
+        {messages.slice(-8).map((entry) => (
           <Box key={entry.id} flexDirection="column" marginBottom={1}>
             <Text bold color={messageStyles[entry.role].color}>{messageStyles[entry.role].label}</Text>
             <Text>{entry.content}</Text>
@@ -228,6 +245,29 @@ function Conversation({ session, onSubmit }: { session: ReturnType<typeof useCop
       <Composer onSubmit={onSubmit} placeholder="Ask Copilot, type /pods, /analyze, or /help..." disabled={thinking} />
     </Box>
   );
+}
+
+function buildTabPanels(ctx: {
+  session: ReturnType<typeof useCopilotSession>;
+  onSubmit: (input: string) => void;
+}) {
+  return [
+    <Conversation session={ctx.session} onSubmit={ctx.onSubmit} />,
+    <Box flexDirection="column" padding={1}>
+      <Text bold color="cyan">Specialist Agents</Text>
+      <SubagentProgressDisplay progress={ctx.session.progress} initiallyExpanded />
+    </Box>,
+    <Box flexDirection="column" padding={1}>
+      <Text bold color="cyan">Manifest Diff</Text>
+      <DiffRenderer diff={ctx.session.diff} />
+    </Box>,
+    <Box flexDirection="column" padding={1}>
+      <Text bold color="cyan">AI Provider Configuration</Text>
+      <Text>Chat provider: {resolveBackend({})}</Text>
+      <Text>Analysis council: Ollama</Text>
+      <Text>Subagents Registered: {defaultAgentRegistry.list().length}</Text>
+    </Box>,
+  ];
 }
 
 export const CopilotShell: React.FC<CopilotShellProps> = (props) => {
@@ -248,7 +288,7 @@ export const CopilotShell: React.FC<CopilotShellProps> = (props) => {
   function submit(input: string) {
     const shortcut = shortcuts.get(input.trim());
     if (shortcut) return shortcut();
-    void session.submitPrompt(input);
+    void session.runPrompt({ text: input });
   }
 
   useEffect(() => {
@@ -264,23 +304,6 @@ export const CopilotShell: React.FC<CopilotShellProps> = (props) => {
     return <WatchDashboard onBack={closeWatch} onExit={closeWatch} />;
   }
 
-  const panels = [
-    <Conversation session={session} onSubmit={submit} />,
-    <Box flexDirection="column" padding={1}>
-      <Text bold color="cyan">Specialist Agents</Text>
-      <SubagentProgressDisplay progress={session.progress} initiallyExpanded />
-    </Box>,
-    <Box flexDirection="column" padding={1}>
-      <Text bold color="cyan">Manifest Diff</Text>
-      <DiffRenderer diff={session.diff} />
-    </Box>,
-    <Box flexDirection="column" padding={1}>
-      <Text bold color="cyan">AI Provider Configuration</Text>
-      <Text>Chat provider: {resolveBackend({})}</Text>
-      <Text>Analysis council: Ollama</Text>
-      <Text>Subagents Registered: {defaultAgentRegistry.list().length}</Text>
-    </Box>,
-  ];
-
+  const panels = buildTabPanels({ session, onSubmit: submit });
   return <AppContainer activeTab={tab} onTabChange={setTab} onExit={props.onExit}>{panels[tab - 1]}</AppContainer>;
 };

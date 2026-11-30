@@ -42,7 +42,7 @@ describe('Tier 2: F-01 Build & Pipeline Boundaries', () => {
   });
 
   it('TC-E2E-T2-F01-03: Deeply nested source file path resolution (>200 chars)', () => {
-    const deepSubdir = 'a'.repeat(50) + '/' + 'b'.repeat(50) + '/' + 'c'.repeat(50);
+    const deepSubdir = 'a'.repeat(50) + '/' + 'b'.repeat(50) + '/' + 'c'.repeat(50) + '/' + 'd'.repeat(50);
     const resolvedPath = path.resolve(ROOT_DIR, deepSubdir, 'deeplyNestedModule.ts');
 
     expect(resolvedPath.length).toBeGreaterThan(200);

@@ -71,16 +71,32 @@ export interface ComposerProps {
   terminalWidth?: number;
 }
 
-function isSlashPrefix(buffer: string) {
-  return buffer.startsWith('/') && !buffer.includes(' ');
+interface KeyEvent {
+  input: string;
+  key: Key;
 }
 
-function isNewline(input: string, key: Key) {
-  return key.return ? key.shift || key.meta : input === '\n';
+function isSlashPrefix(state: { buffer: string }): boolean {
+  return state.buffer.startsWith('/') && !state.buffer.includes(' ');
 }
 
-function isPrintable(input: string, key: Key) {
-  return Boolean(input) && !key.ctrl && !key.meta;
+function isNewline(event: KeyEvent): boolean {
+  return event.key.return ? Boolean(event.key.shift || event.key.meta) : event.input === '\n';
+}
+
+function isPrintable(event: KeyEvent): boolean {
+  return Boolean(event.input) && !event.key.ctrl && !event.key.meta;
+}
+
+function normalizeCommands(
+  commands?: SlashCommandDefinition[],
+  propSlashCommands?: ComposerProps['slashCommands']
+): SlashCommandDefinition[] {
+  if (commands) return commands;
+  if (!propSlashCommands) return DEFAULT_SLASH_COMMANDS;
+  return propSlashCommands.map((c) =>
+    'command' in c ? c : { command: c.name, description: c.description, usage: c.usage }
+  );
 }
 
 /**
@@ -109,41 +125,31 @@ export const Composer: FC<ComposerProps> = ({
   const [showAutocomplete, setShowAutocomplete] = useState(false);
   const [autocompleteIndex, setAutocompleteIndex] = useState(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
   const isSubmittingRef = useRef(false);
 
-  function setBuffer(value: string) {
-    inputBuffer.current = value;
-    renderBuffer(value);
-  }
+  const setBuffer = (next: { value: string }) => {
+    inputBuffer.current = next.value;
+    renderBuffer(next.value);
+  };
 
-  // Normalize commands list
-  const allCommands: SlashCommandDefinition[] = (commands ??
-    (propSlashCommands
-      ? propSlashCommands.map((c) => ('command' in c ? c : { command: c.name, description: c.description, usage: c.usage }))
-      : DEFAULT_SLASH_COMMANDS)) as SlashCommandDefinition[];
-
+  const allCommands = normalizeCommands(commands, propSlashCommands);
   const registeredCommandNames = allCommands.map((c) => c.command);
-
-  // Filter commands by active buffer prefix
-  const filteredCommands = isSlashPrefix(buffer)
+  const filteredCommands = isSlashPrefix({ buffer })
     ? allCommands.filter((c) => c.command.startsWith(buffer.trim()))
     : [];
 
   useEffect(() => {
-    if (filteredCommands.length === 0) {
-      setAutocompleteIndex(0);
-    } else if (autocompleteIndex >= filteredCommands.length) {
+    if (filteredCommands.length === 0 || autocompleteIndex >= filteredCommands.length) {
       setAutocompleteIndex(0);
     }
   }, [filteredCommands.length, autocompleteIndex]);
 
   const menuOpen = showAutocomplete && filteredCommands.length > 0;
 
-  function completeCommand() {
+  function completeCommand(): boolean {
     const selected = filteredCommands[autocompleteIndex] ?? filteredCommands[0];
     if (!menuOpen || !selected) return false;
-    setBuffer(selected.command + ' ');
+    setBuffer({ value: selected.command + ' ' });
     setShowAutocomplete(false);
     return true;
   }
@@ -163,21 +169,12 @@ export const Composer: FC<ComposerProps> = ({
     }
     isSubmittingRef.current = true;
     onSubmit(trimmed);
-    setBuffer('');
+    setBuffer({ value: '' });
     draftBuffer.current = '';
     historyIndex.current = -1;
     setShowAutocomplete(false);
     setErrorMessage(null);
     setTimeout(() => { isSubmittingRef.current = false; }, 50);
-  }
-
-  function navigate(direction: -1 | 1) {
-    if (menuOpen) {
-      const count = filteredCommands.length;
-      setAutocompleteIndex(index => (index + direction + count) % count);
-      return;
-    }
-    navigateHistory(direction);
   }
 
   function navigateHistory(direction: -1 | 1) {
@@ -188,22 +185,32 @@ export const Composer: FC<ComposerProps> = ({
     const next = Math.max(0, current + direction);
     if (next >= history.length) {
       historyIndex.current = -1;
-      setBuffer(draftBuffer.current);
+      setBuffer({ value: draftBuffer.current });
       return;
     }
     historyIndex.current = next;
-    setBuffer(history[next]);
+    setBuffer({ value: history[next] });
   }
 
-  function append(input: string, showSuggestions: boolean) {
-    const next = (inputBuffer.current + input).slice(0, maxBufferLength);
-    setBuffer(next);
-    setShowAutocomplete(showSuggestions && isSlashPrefix(next));
+  function navigate(direction: -1 | 1) {
+    if (menuOpen) {
+      const count = filteredCommands.length;
+      setAutocompleteIndex((index) => (index + direction + count) % count);
+      return;
+    }
+    navigateHistory(direction);
+  }
+
+  function append(edit: { text: string; suggest: boolean }) {
+    const next = (inputBuffer.current + edit.text).slice(0, maxBufferLength);
+    setBuffer({ value: next });
+    setShowAutocomplete(edit.suggest && isSlashPrefix({ buffer: next }));
     setErrorMessage(null);
   }
 
   useInput((input, key) => {
-    if (isNewline(input, key)) return append('\n', false);
+    const event = { input, key };
+    if (isNewline(event)) return append({ text: '\n', suggest: false });
     if (key.return || /^\r+$/.test(input)) return submit();
     if (key.tab) {
       completeCommand();
@@ -218,12 +225,12 @@ export const Composer: FC<ComposerProps> = ({
     if (key.downArrow) return navigate(1);
     if (key.backspace || key.delete) {
       const next = inputBuffer.current.slice(0, -1);
-      setBuffer(next);
-      setShowAutocomplete(isSlashPrefix(next));
+      setBuffer({ value: next });
+      setShowAutocomplete(isSlashPrefix({ buffer: next }));
       setErrorMessage(null);
       return;
     }
-    if (isPrintable(input, key)) append(input, true);
+    if (isPrintable(event)) append({ text: input, suggest: true });
   }, { isActive: isFocused && !disabled });
 
   const safeTerminalWidth = terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
@@ -236,7 +243,6 @@ export const Composer: FC<ComposerProps> = ({
       padding={1}
       width={safeTerminalWidth}
     >
-      {/* Slash Autocomplete Suggestions Dropdown */}
       {menuOpen ? (
         <Box flexDirection="column" marginBottom={1} borderStyle="single" borderColor="blue" paddingX={1}>
           <Text dimColor>Available Commands:</Text>
@@ -252,7 +258,6 @@ export const Composer: FC<ComposerProps> = ({
         </Box>
       ) : null}
 
-      {/* Prompt Line */}
       <Box flexDirection="row">
         <Text bold color="green">
           ❯{' '}
@@ -260,14 +265,12 @@ export const Composer: FC<ComposerProps> = ({
         <Text>{buffer.length > 0 ? buffer : <Text dimColor>{placeholder}</Text>}</Text>
       </Box>
 
-      {/* Error Message */}
       {errorMessage ? (
         <Box marginTop={1}>
           <Text color="red">{errorMessage}</Text>
         </Box>
       ) : null}
 
-      {/* Helper Footer */}
       <Box marginTop={1}>
         <Text dimColor>Enter: Send · Shift+Enter: Newline · Up/Down: History · /: Commands</Text>
       </Box>

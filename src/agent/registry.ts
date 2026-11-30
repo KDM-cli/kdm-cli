@@ -1,5 +1,27 @@
 import type { AgentDefinition } from './types.js';
 
+function assertAgentName(agent: AgentDefinition): void {
+  if (typeof agent.name !== 'string') {
+    throw new Error('Agent name must be defined');
+  }
+  if (!agent.name.trim()) {
+    throw new Error('Agent name must be defined');
+  }
+}
+
+function validateAgentDefinition(agent: AgentDefinition): void {
+  if (!agent || typeof agent !== 'object') {
+    throw new Error('Agent definition must be a valid object');
+  }
+  assertAgentName(agent);
+  if (!agent.inputSchema || !agent.outputSchema) {
+    throw new Error(`Agent '${agent.name}' must define inputSchema and outputSchema`);
+  }
+  if (typeof agent.run !== 'function') {
+    throw new Error(`Agent '${agent.name}' must define an executable run() function`);
+  }
+}
+
 /**
  * AgentRegistry — Registry for discovering, registering, and retrieving
  * specialist AI agents (local, bridged, or council) in KDM CLI.
@@ -13,18 +35,7 @@ export class AgentRegistry {
    * Registers a specialist agent definition in the registry.
    */
   register(agent: AgentDefinition): void {
-    if (!agent || typeof agent !== 'object') {
-      throw new Error('Agent definition must be a valid object');
-    }
-    if (!agent.name || typeof agent.name !== 'string' || !agent.name.trim()) {
-      throw new Error('Agent name must be defined');
-    }
-    if (!agent.inputSchema || !agent.outputSchema) {
-      throw new Error(`Agent '${agent.name}' must define inputSchema and outputSchema`);
-    }
-    if (typeof agent.run !== 'function') {
-      throw new Error(`Agent '${agent.name}' must define an executable run() function`);
-    }
+    validateAgentDefinition(agent);
     this.agents.set(agent.name, agent);
   }
 

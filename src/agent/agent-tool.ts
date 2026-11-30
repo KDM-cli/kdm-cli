@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { BaseDeclarativeTool, type ToolExecutionContext } from '../tools/declarative-tool.js';
 import { AgentRegistry, defaultAgentRegistry } from './registry.js';
-import type { AgentContext } from './types.js';
+import type { AgentContext, AgentDefinition } from './types.js';
 
 export const DelegateToAgentInputSchema = z.object({
   agent_name: z
@@ -42,6 +42,53 @@ function parseAgentInput(schema: z.ZodType, raw: unknown, prompt: string): unkno
   throw result.error;
 }
 
+function resolveDelegationLimits(
+  inputDepth: number | undefined,
+  defaultMaxDepth: number,
+  context?: ToolExecutionContext
+): { depth: number; maxDepth: number } {
+  const depth = typeof context?.depth === 'number' ? context.depth : (inputDepth ?? 0);
+  const maxDepth = typeof context?.maxDepth === 'number'
+    ? Math.min(context.maxDepth, defaultMaxDepth)
+    : defaultMaxDepth;
+  if (depth >= maxDepth) {
+    throw new Error(`MaxDelegationDepthExceededError: Depth ${depth} exceeded max limit ${maxDepth}`);
+  }
+  return { depth, maxDepth };
+}
+
+function resolveAgentOrThrow(registry: AgentRegistry, agentName: string): AgentDefinition {
+  const agent = registry.get(agentName);
+  if (!agent) {
+    const available = registry.list().map((a) => a.name).join(', ');
+    throw new Error(`Agent '${agentName}' not found. Available: ${available || 'none'}`);
+  }
+  return agent;
+}
+
+function buildSubagentContext(params: {
+  inputContext?: Record<string, unknown>;
+  context?: ToolExecutionContext;
+  registry: AgentRegistry;
+  depth: number;
+  maxDepth: number;
+}): AgentContext {
+  const ctx = params.context ?? {};
+  const inputCtx = params.inputContext ?? {};
+  return {
+    cwd: (ctx as any).cwd ?? process.cwd(),
+    namespace: ctx.namespace ?? (inputCtx.namespace as string | undefined),
+    clusterContext: inputCtx.clusterContext as string | undefined,
+    signal: ctx.signal,
+    dryRun: ctx.dryRun,
+    registry: params.registry,
+    ...inputCtx,
+    ...ctx,
+    depth: params.depth + 1,
+    maxDepth: params.maxDepth,
+  };
+}
+
 /**
  * AgentTool (`delegate_to_agent`) — Declarative tool enabling orchestrators
  * and Gemini sessions to dispatch subtasks to specialized subagents.
@@ -68,45 +115,22 @@ export class AgentTool extends BaseDeclarativeTool<DelegateToAgentInput, any> {
    * context propagation, and result schema validation.
    */
   async execute(input: DelegateToAgentInput, context?: ToolExecutionContext): Promise<any> {
-    const depth = typeof context?.depth === 'number' ? context.depth : input.depth ?? 0;
-    const maxDepth = typeof context?.maxDepth === 'number'
-      ? Math.min(context.maxDepth, this.maxDepth) : this.maxDepth;
-    if (depth >= maxDepth) {
-      throw new Error(
-        `MaxDelegationDepthExceededError: Depth ${depth} exceeded max limit ${maxDepth}`
-      );
-    }
-
-    const agent = this.registry.get(input.agent_name);
-    if (!agent) {
-      const available = this.registry.list().map((a) => a.name).join(', ');
-      throw new Error(
-        `Agent '${input.agent_name}' not found. Available: ${available || 'none'}`
-      );
-    }
+    const { depth, maxDepth } = resolveDelegationLimits(input.depth, this.maxDepth, context);
+    const agent = resolveAgentOrThrow(this.registry, input.agent_name);
 
     const { agent_name: _, depth: _d, input: directInput, context: directContext, prompt, ...rest } = input;
     const rawInput = directInput ?? { prompt, ...rest, ...directContext };
     const validatedInput = parseAgentInput(agent.inputSchema, rawInput, prompt);
 
-    // Construct subagent context
-    const agentContext: AgentContext = {
-      cwd: (context as any)?.cwd ?? process.cwd(),
-      namespace: context?.namespace ?? (input.context?.namespace as string | undefined),
-      clusterContext: input.context?.clusterContext as string | undefined,
-      signal: context?.signal,
-      dryRun: context?.dryRun,
+    const agentContext = buildSubagentContext({
+      inputContext: directContext,
+      context,
       registry: this.registry,
-      ...input.context,
-      ...context,
-      depth: depth + 1,
+      depth,
       maxDepth,
-    };
+    });
 
-    // Execute subagent
     const rawOutput = await agent.run(validatedInput, agentContext);
-
-    // Validate subagent output against agent's outputSchema
     return agent.outputSchema.parse(rawOutput);
   }
 }

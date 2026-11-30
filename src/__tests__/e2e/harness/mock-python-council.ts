@@ -73,12 +73,8 @@ export class MockPythonCouncil {
     return proc;
   }
 
-  /**
-   * Generates a realistic NDJSON sequence for an OOMKilled Pod triage session.
-   */
-  static createOOMKilledCouncilEvents(podName = 'payment-service-8f4b-2x9p', namespace = 'production'): NDJSONEvent[] {
-    const now = new Date().toISOString();
-    const consensus: ConsensusDiagnosis = {
+  private static createOOMKilledConsensus(podName: string, namespace: string): ConsensusDiagnosis {
+    return {
       rootCause: `Pod ${podName} killed due to misaligned JVM heap (-Xmx768m) exceeding container cgroup memory limit (512Mi).`,
       confidence: 'high',
       findings: [
@@ -113,41 +109,25 @@ export class MockPythonCouncil {
       },
       evidenceCitations: ['ev-log-137', 'ev-manifest-cgroup-512', 'ev-node-mem-ok'],
     };
+  }
+
+  /**
+   * Generates a realistic NDJSON sequence for an OOMKilled Pod triage session.
+   */
+  static createOOMKilledCouncilEvents(podName = 'payment-service-8f4b-2x9p', namespace = 'production'): NDJSONEvent[] {
+    const now = new Date().toISOString();
+    const consensus = this.createOOMKilledConsensus(podName, namespace);
 
     return [
       { event: 'analysis_start', analysisId: 'triage-oom-001', timestamp: now },
       { event: 'evidence_collected', count: 3, ids: ['ev-log-137', 'ev-manifest-cgroup-512', 'ev-node-mem-ok'], timestamp: now },
       { event: 'agent_start', role: 'runtime', message: 'Analyzing pod termination reason and logs...', timestamp: now },
-      {
-        event: 'agent_tool_call',
-        role: 'runtime',
-        tool: 'k8s_get_logs',
-        args: { pod: podName, namespace, tail: 100 },
-        timestamp: now,
-      },
-      {
-        event: 'agent_tool_result',
-        role: 'runtime',
-        tool: 'k8s_get_logs',
-        durationMs: 42,
-        timestamp: now,
-      },
+      { event: 'agent_tool_call', role: 'runtime', tool: 'k8s_get_logs', args: { pod: podName, namespace, tail: 100 }, timestamp: now },
+      { event: 'agent_tool_result', role: 'runtime', tool: 'k8s_get_logs', durationMs: 42, timestamp: now },
       { event: 'agent_complete', role: 'runtime', summary: 'Found OutOfMemoryError in logs.', timestamp: now },
       { event: 'agent_start', role: 'config', message: 'Verifying container resource limits vs codebase manifests...', timestamp: now },
-      {
-        event: 'agent_tool_call',
-        role: 'config',
-        tool: 'inspect_manifests',
-        args: { file: 'charts/payment-service/values.yaml' },
-        timestamp: now,
-      },
-      {
-        event: 'agent_tool_result',
-        role: 'config',
-        tool: 'inspect_manifests',
-        durationMs: 15,
-        timestamp: now,
-      },
+      { event: 'agent_tool_call', role: 'config', tool: 'inspect_manifests', args: { file: 'charts/payment-service/values.yaml' }, timestamp: now },
+      { event: 'agent_tool_result', role: 'config', tool: 'inspect_manifests', durationMs: 15, timestamp: now },
       { event: 'agent_complete', role: 'config', summary: 'Discovered JAVA_OPTS -Xmx768m exceeding 512Mi limit.', timestamp: now },
       { event: 'diagnosis_ready', consensus, timestamp: now },
     ];

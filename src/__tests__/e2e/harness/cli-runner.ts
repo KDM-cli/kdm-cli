@@ -36,6 +36,60 @@ export interface RunCLIOptions {
   cwd?: string;
 }
 
+function formatArgs(msgs: unknown[]): string {
+  return msgs.map((m) => (typeof m === 'object' ? JSON.stringify(m) : String(m))).join(' ') + '\n';
+}
+
+function overrideTTY(isTTY?: boolean): () => void {
+  if (isTTY === undefined) return () => {};
+  const originalStdout = process.stdout.isTTY;
+  const originalStdin = process.stdin.isTTY;
+  Object.defineProperty(process.stdout, 'isTTY', { value: isTTY, configurable: true });
+  Object.defineProperty(process.stdin, 'isTTY', { value: isTTY, configurable: true });
+  return () => {
+    Object.defineProperty(process.stdout, 'isTTY', { value: originalStdout, configurable: true });
+    Object.defineProperty(process.stdin, 'isTTY', { value: originalStdin, configurable: true });
+  };
+}
+
+function captureProcessIO() {
+  let stdout = '';
+  let stderr = '';
+  let exitCode = 0;
+
+  const writeSpy = (stream: NodeJS.WriteStream, append: (str: string) => void) =>
+    vi.spyOn(stream, 'write').mockImplementation(((chunk: any, encoding?: any, cb?: any) => {
+      append(typeof chunk === 'string' ? chunk : chunk.toString(encoding));
+      if (typeof cb === 'function') cb();
+      return true;
+    }) as any);
+
+  const spies = [
+    vi.spyOn(console, 'log').mockImplementation((...msgs) => { stdout += formatArgs(msgs); }),
+    vi.spyOn(console, 'error').mockImplementation((...msgs) => { stderr += formatArgs(msgs); }),
+    vi.spyOn(console, 'warn').mockImplementation((...msgs) => { stderr += formatArgs(msgs); }),
+    writeSpy(process.stdout, (s) => { stdout += s; }),
+    writeSpy(process.stderr, (s) => { stderr += s; }),
+    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      exitCode = typeof code === 'number' ? code : 0;
+      const err: any = new Error(`process.exit(${exitCode})`);
+      err.exitCode = exitCode;
+      throw err;
+    }) as any),
+  ];
+
+  return {
+    read: () => ({ stdout, stderr, exitCode }),
+    restore: () => spies.forEach((s) => s.mockRestore()),
+  };
+}
+
+function resolveParseErrorExitCode(err: any, currentExitCode: number): number {
+  if (err.exitCode !== undefined) return err.exitCode;
+  if (err.code === 'commander.helpDisplayed' || err.code === 'commander.version') return 0;
+  return currentExitCode === 0 ? 1 : currentExitCode;
+}
+
 /**
  * Creates a fresh, isolated Commander instance with all KDM commands registered,
  * exitOverride() enabled, and no global side-effects.
@@ -51,26 +105,20 @@ export function createE2EProgram(): Command {
     .exitOverride()
     .action(async () => {
       if (process.stdout.isTTY && process.stdin.isTTY) {
-        // TTY interactive mode
         console.log('Launching interactive copilot shell...');
-      } else {
-        // Non-interactive fallback summary
-        try {
-          const [dockerRes, k8sRes] = await Promise.allSettled([
-            checkDockerConnection(),
-            checkK8sConnection(),
-          ]);
-          console.log('KDM Non-Interactive Status Summary:');
-          console.log(
-            `Docker: ${dockerRes.status === 'fulfilled' && dockerRes.value ? 'Connected' : 'Disconnected'}`
-          );
-          console.log(
-            `Kubernetes: ${k8sRes.status === 'fulfilled' && k8sRes.value ? 'Connected' : 'Disconnected'}`
-          );
-          program.outputHelp();
-        } catch {
-          // ignore in fallback
-        }
+        return;
+      }
+      try {
+        const [dockerRes, k8sRes] = await Promise.allSettled([
+          checkDockerConnection(),
+          checkK8sConnection(),
+        ]);
+        console.log('KDM Non-Interactive Status Summary:');
+        console.log(`Docker: ${dockerRes.status === 'fulfilled' && dockerRes.value ? 'Connected' : 'Disconnected'}`);
+        console.log(`Kubernetes: ${k8sRes.status === 'fulfilled' && k8sRes.value ? 'Connected' : 'Disconnected'}`);
+        program.outputHelp();
+      } catch {
+        // ignore in fallback
       }
     });
 
@@ -99,94 +147,25 @@ export async function runCLI(
   options: RunCLIOptions = {}
 ): Promise<CLIExecutionResult> {
   const program = createE2EProgram();
-  let stdout = '';
-  let stderr = '';
-  let exitCode = 0;
-
-  const originalStdoutIsTTY = process.stdout.isTTY;
-  const originalStdinIsTTY = process.stdin.isTTY;
-
-  if (options.isTTY !== undefined) {
-    Object.defineProperty(process.stdout, 'isTTY', {
-      value: options.isTTY,
-      configurable: true,
-    });
-    Object.defineProperty(process.stdin, 'isTTY', {
-      value: options.isTTY,
-      configurable: true,
-    });
-  }
-
-  const logSpy = vi.spyOn(console, 'log').mockImplementation((...msgs: unknown[]) => {
-    stdout += msgs.map((m) => (typeof m === 'object' ? JSON.stringify(m) : String(m))).join(' ') + '\n';
-  });
-
-  const errSpy = vi.spyOn(console, 'error').mockImplementation((...msgs: unknown[]) => {
-    stderr += msgs.map((m) => (typeof m === 'object' ? JSON.stringify(m) : String(m))).join(' ') + '\n';
-  });
-
-  const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...msgs: unknown[]) => {
-    stderr += msgs.map((m) => (typeof m === 'object' ? JSON.stringify(m) : String(m))).join(' ') + '\n';
-  });
-
-  const stdoutWriteSpy = vi
-    .spyOn(process.stdout, 'write')
-    .mockImplementation(((chunk: any, encoding?: any, cb?: any) => {
-      const str = typeof chunk === 'string' ? chunk : chunk.toString(encoding);
-      stdout += str;
-      if (typeof cb === 'function') cb();
-      return true;
-    }) as any);
-
-  const stderrWriteSpy = vi
-    .spyOn(process.stderr, 'write')
-    .mockImplementation(((chunk: any, encoding?: any, cb?: any) => {
-      const str = typeof chunk === 'string' ? chunk : chunk.toString(encoding);
-      stderr += str;
-      if (typeof cb === 'function') cb();
-      return true;
-    }) as any);
-
-  const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-    exitCode = typeof code === 'number' ? code : 0;
-    const err: any = new Error(`process.exit(${exitCode})`);
-    err.exitCode = exitCode;
-    throw err;
-  }) as any);
+  const restoreTTY = overrideTTY(options.isTTY);
+  const io = captureProcessIO();
+  let exitCodeOverride: number | undefined;
 
   try {
     await program.parseAsync(['node', 'kdm', ...args]);
   } catch (err: any) {
-    if (err.exitCode !== undefined) {
-      exitCode = err.exitCode;
-    } else if (err.code === 'commander.helpDisplayed') {
-      exitCode = 0;
-    } else if (err.code === 'commander.version') {
-      exitCode = 0;
-    } else if (exitCode === 0) {
-      exitCode = 1;
-    }
+    exitCodeOverride = resolveParseErrorExitCode(err, io.read().exitCode);
   } finally {
-    logSpy.mockRestore();
-    errSpy.mockRestore();
-    warnSpy.mockRestore();
-    stdoutWriteSpy.mockRestore();
-    stderrWriteSpy.mockRestore();
-    exitSpy.mockRestore();
-
-    if (options.isTTY !== undefined) {
-      Object.defineProperty(process.stdout, 'isTTY', {
-        value: originalStdoutIsTTY,
-        configurable: true,
-      });
-      Object.defineProperty(process.stdin, 'isTTY', {
-        value: originalStdinIsTTY,
-        configurable: true,
-      });
-    }
+    io.restore();
+    restoreTTY();
   }
 
-  return { stdout, stderr, exitCode };
+  const captured = io.read();
+  return {
+    stdout: captured.stdout,
+    stderr: captured.stderr,
+    exitCode: exitCodeOverride ?? captured.exitCode,
+  };
 }
 
 /**

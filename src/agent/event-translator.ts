@@ -184,14 +184,24 @@ export function translateAgentEventToNDJSON(agentEvent: AgentEvent): NDJSONEvent
   return translate?.(agentEvent, agentEvent.timestamp || utcIso()) ?? null;
 }
 
+function failedProgressEvent(progress: SubagentProgress): AgentEvent {
+  const error = progress.result || progress.toolCall?.output || 'Agent failed';
+  return { agentName: progress.agentName, type: 'agent_error', payload: { error } };
+}
+
+function progressPayload(progress: SubagentProgress): Pick<AgentEvent, 'type' | 'payload'> {
+  if (progress.toolCall) return makeToolEvent(progress.toolCall);
+  const fallback = progress.state === 'completed' ? 'Completed' : 'Failed';
+  return makeAgentEvent({}, { ...progress, result: progress.result || fallback });
+}
+
 /** Translates SubagentProgress into a KDM council event. */
 export function translateSubagentProgressToNDJSON(progress: SubagentProgress): NDJSONEvent | null {
   if (!progress) return null;
-  const { agentName, toolCall, state, result } = progress;
-  const event = toolCall ? makeToolEvent(toolCall) : makeAgentEvent({}, {
-    ...progress, result: result || (state === 'completed' ? 'Completed' : 'Failed'),
-  });
-  return translateAgentEventToNDJSON({ ...event, agentName });
+  if (progress.state === 'error' || progress.toolCall?.status === 'error') {
+    return translateAgentEventToNDJSON(failedProgressEvent(progress));
+  }
+  return translateAgentEventToNDJSON({ ...progressPayload(progress), agentName: progress.agentName });
 }
 
 /**

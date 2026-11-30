@@ -189,6 +189,18 @@ describe('CodebaseInvestigatorAgent (F-05)', () => {
     expect(result.discoveredManifests).toContain('Chart.yaml');
   });
 
+  it('uses delegated AgentContext.cwd when workspaceRoot is omitted', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdm-investigator-cwd-'));
+    try {
+      fs.writeFileSync(path.join(tmpDir, 'Chart.yaml'), 'name: delegated\nversion: 1.0.0\n');
+      const agentDef = CodebaseInvestigatorAgent.toDefinition();
+      const result = await agentDef.run({}, { cwd: tmpDir });
+      expect(result.discoveredManifests).toContain('Chart.yaml');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('TC-INV-12: Real filesystem workspace discovery with temp directory', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdm-investigator-test-'));
     try {

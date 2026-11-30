@@ -29,64 +29,52 @@ export interface MockGenAIClientOptions {
   failError?: Error;
 }
 
+function buildFallbackParts(chunk: MockGenAIChunk): MockGenAIPart[] {
+  if (chunk.thought) return [{ thought: true, text: chunk.thought }];
+  if (chunk.text) return [{ text: chunk.text }];
+  return [];
+}
+
+function normalizeStreamChunk(chunk: MockGenAIChunk) {
+  return {
+    text: chunk.text ?? '',
+    candidates: chunk.candidates ?? [{ content: { parts: buildFallbackParts(chunk), role: 'model' } }],
+  };
+}
+
 export class MockGenAIStreamBuilder {
   private chunks: MockGenAIChunk[] = [];
   private shouldFail = false;
   private failAfterChunks = -1;
   private failError: Error = new Error('Simulated GenAI stream failure');
 
+  private pushPartChunk(part: MockGenAIPart, meta: Partial<MockGenAIChunk>): this {
+    this.chunks.push({
+      ...meta,
+      candidates: [{ content: { parts: [part], role: 'model' } }],
+    });
+    return this;
+  }
+
   /**
    * Appends reasoning/thought tokens (thinking mode).
    */
   addThought(thought: string): this {
-    this.chunks.push({
-      thought,
-      candidates: [
-        {
-          content: {
-            parts: [{ thought: true, text: thought }],
-            role: 'model',
-          },
-        },
-      ],
-    });
-    return this;
+    return this.pushPartChunk({ thought: true, text: thought }, { thought });
   }
 
   /**
    * Appends regular generated text chunk.
    */
   addText(text: string): this {
-    this.chunks.push({
-      text,
-      candidates: [
-        {
-          content: {
-            parts: [{ text }],
-            role: 'model',
-          },
-        },
-      ],
-    });
-    return this;
+    return this.pushPartChunk({ text }, { text });
   }
 
   /**
    * Appends a function call / tool invocation part.
    */
   addFunctionCall(name: string, args: Record<string, unknown>): this {
-    this.chunks.push({
-      functionCalls: [{ name, args }],
-      candidates: [
-        {
-          content: {
-            parts: [{ functionCall: { name, args } }],
-            role: 'model',
-          },
-        },
-      ],
-    });
-    return this;
+    return this.pushPartChunk({ functionCall: { name, args } }, { functionCalls: [{ name, args }] });
   }
 
   /**
@@ -99,42 +87,28 @@ export class MockGenAIStreamBuilder {
     return this;
   }
 
+  private checkStreamFailure(count: number): void {
+    if (this.shouldFail && count >= this.failAfterChunks) {
+      throw this.failError;
+    }
+  }
+
   /**
    * Converts the recorded chunks into an AsyncIterable compatible with @google/genai stream.
    */
   toAsyncIterable(): AsyncIterable<{ text?: string; candidates?: MockGenAICandidate[] }> {
+    const builder = this;
     const chunks = this.chunks;
-    const shouldFail = this.shouldFail;
-    const failAfter = this.failAfterChunks;
-    const failErr = this.failError;
 
     return {
       async *[Symbol.asyncIterator]() {
         let count = 0;
         for (const chunk of chunks) {
-          if (shouldFail && count >= failAfter) {
-            throw failErr;
-          }
+          builder.checkStreamFailure(count);
           count++;
-          yield {
-            text: chunk.text ?? '',
-            candidates: chunk.candidates ?? [
-              {
-                content: {
-                  parts: chunk.thought
-                    ? [{ thought: true, text: chunk.thought }]
-                    : chunk.text
-                    ? [{ text: chunk.text }]
-                    : [],
-                  role: 'model',
-                },
-              },
-            ],
-          };
+          yield normalizeStreamChunk(chunk);
         }
-        if (shouldFail && count >= failAfter) {
-          throw failErr;
-        }
+        builder.checkStreamFailure(count);
       },
     };
   }

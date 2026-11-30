@@ -333,58 +333,44 @@ describe('Feature F-02: Google Gemini Modern SDK Provider', () => {
     expect(session.getHistory()[3].role).toBe('model');
   });
 
-  it.each(['sendMessage', 'sendMessageStream'] as const)('preserves signed tool calls in %s', async method => {
+  const createSignedToolClient = () => {
     let callStep = 0;
-    const mockClient = {
+    return {
       models: {
         generateContentStream: vi.fn().mockImplementation(async () => ({
           async *[Symbol.asyncIterator]() {
             if (callStep === 0) {
               callStep++;
               yield {
-                candidates: [
-                  {
-                    content: {
-                      parts: [
-                        {
-                          thoughtSignature: 'c2lnbmVk',
-                          functionCall: {
-                            name: 'k8s_get_resources',
-                            args: { kind: 'pod', namespace: 'default' },
-                            id: 'call-abc',
-                          },
-                        },
-                      ],
-                    },
+                candidates: [{
+                  content: {
+                    parts: [{
+                      thoughtSignature: 'c2lnbmVk',
+                      functionCall: {
+                        name: 'k8s_get_resources',
+                        args: { kind: 'pod', namespace: 'default' },
+                        id: 'call-abc',
+                      },
+                    }],
                   },
-                ],
+                }],
               };
-            } else {
-              yield {
-                text: 'Found 2 pods in default namespace: payment-api and web.',
-                candidates: [
-                  {
-                    content: {
-                      parts: [{ text: 'Found 2 pods in default namespace: payment-api and web.' }],
-                    },
-                  },
-                ],
-              };
+              return;
             }
+            yield {
+              text: 'Found 2 pods in default namespace: payment-api and web.',
+              candidates: [{ content: { parts: [{ text: 'Found 2 pods in default namespace: payment-api and web.' }] } }],
+            };
           },
         })),
       },
     };
+  };
 
-    const toolHandler = vi.fn().mockResolvedValue({
-      count: 2,
-      pods: ['payment-api', 'web'],
-    });
-
-    const session = new GeminiSession(mockClient, {
-      model: 'gemini-2.0-flash',
-      toolHandler,
-    });
+  it.each(['sendMessage', 'sendMessageStream'] as const)('preserves signed tool calls in %s', async method => {
+    const mockClient = createSignedToolClient();
+    const toolHandler = vi.fn().mockResolvedValue({ count: 2, pods: ['payment-api', 'web'] });
+    const session = new GeminiSession(mockClient, { model: 'gemini-2.0-flash', toolHandler });
 
     if (method === 'sendMessage') {
       const response = await session.sendMessage('Show pods');
@@ -396,12 +382,8 @@ describe('Feature F-02: Google Gemini Modern SDK Provider', () => {
       }
       expect(text.join('')).toBe('Found 2 pods in default namespace: payment-api and web.');
     }
-    expect(toolHandler).toHaveBeenCalledWith('k8s_get_resources', {
-      kind: 'pod',
-      namespace: 'default',
-    });
+    expect(toolHandler).toHaveBeenCalledWith('k8s_get_resources', { kind: 'pod', namespace: 'default' });
     const history = session.getHistory();
-    // user -> model (functionCall) -> user (functionResponse) -> model (text)
     expect(history).toHaveLength(4);
     expect(mockClient.models.generateContentStream.mock.calls[1][0].contents[1].parts[0])
       .toMatchObject({ thoughtSignature: 'c2lnbmVk', functionCall: { id: 'call-abc' } });

@@ -3,6 +3,18 @@ import { GoogleGeminiAIClient } from '../../../ai/google-gemini';
 import type { AIProviderConfig } from '../../../config/schema';
 import { MockGenAIStreamBuilder } from '../harness';
 
+async function collectThoughtAndTextParts(stream: AsyncIterable<any>) {
+  const thoughts: string[] = [];
+  const texts: string[] = [];
+  for await (const chunk of stream) {
+    for (const part of chunk.candidates?.[0]?.content?.parts || []) {
+      if (part.thought) thoughts.push(part.text || '');
+      else if (part.text) texts.push(part.text);
+    }
+  }
+  return { thoughts, texts };
+}
+
 describe('Tier 1: F-02 Google Gemini Modern SDK Provider', () => {
   it('TC-E2E-T1-F02-01: Client configuration and initialization via AIProviderConfig', async () => {
     const client = new GoogleGeminiAIClient();
@@ -114,19 +126,7 @@ describe('Tier 1: F-02 Google Gemini Modern SDK Provider', () => {
       contents: 'Diagnose OOM',
     });
 
-    const thoughts: string[] = [];
-    const texts: string[] = [];
-
-    for await (const chunk of stream) {
-      const parts = chunk.candidates?.[0]?.content?.parts || [];
-      for (const part of parts) {
-        if (part.thought) {
-          thoughts.push(part.text || '');
-        } else if (part.text) {
-          texts.push(part.text);
-        }
-      }
-    }
+    const { thoughts, texts } = await collectThoughtAndTextParts(stream);
 
     expect(thoughts).toHaveLength(2);
     expect(thoughts[0]).toContain('Correlating exit code 137');

@@ -232,6 +232,21 @@ describe('EventTranslator (F-04)', () => {
     expect((ndjson as any).summary).toBe('Node memory is healthy');
   });
 
+  it('preserves failed tool call error state when translating to NDJSON and back', () => {
+    const failedTool: SubagentProgress = {
+      agentName: 'runtime',
+      state: 'running',
+      toolCall: { name: 'k8s_get_logs', args: { pod: 'api' }, status: 'error', output: 'Forbidden' },
+    };
+    const ndjson = translateSubagentProgressToNDJSON(failedTool);
+    expect(ndjson?.event).toBe('agent_failed');
+    expect(translateNDJSONToSubagentProgress(ndjson)).toEqual({
+      agentName: 'runtime',
+      state: 'error',
+      result: 'Forbidden',
+    });
+  });
+
   it('TC-EVT-13: EventTranslator stateful chunk buffer and reassembly', () => {
     const translator = new EventTranslator();
 

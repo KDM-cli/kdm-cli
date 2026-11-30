@@ -52,27 +52,14 @@ export function parseDiffWithLineNumbers(diffText: string): DiffLine[] {
 
     if (line.startsWith('+') && !line.startsWith('+++')) {
       currentNewLine++;
-      result.push({
-        type: 'add',
-        newLine: currentNewLine,
-        content: line,
-      });
+      result.push({ type: 'add', newLine: currentNewLine, content: line });
     } else if (line.startsWith('-') && !line.startsWith('---')) {
       currentOldLine++;
-      result.push({
-        type: 'del',
-        oldLine: currentOldLine,
-        content: line,
-      });
+      result.push({ type: 'del', oldLine: currentOldLine, content: line });
     } else if (line.startsWith(' ')) {
       currentOldLine++;
       currentNewLine++;
-      result.push({
-        type: 'context',
-        oldLine: currentOldLine,
-        newLine: currentNewLine,
-        content: line,
-      });
+      result.push({ type: 'context', oldLine: currentOldLine, newLine: currentNewLine, content: line });
     } else {
       result.push({ type: 'other', content: line });
     }
@@ -98,12 +85,28 @@ function DiffDisplayLine({ line, color, parsed, width }: { line: string; color?:
   );
 }
 
-function resolveDiff({ diff, diffContent, oldContent, newContent, filePath }: DiffRendererProps) {
+function resolveDiff({ diff, diffContent, oldContent, newContent, filePath }: DiffRendererProps): string {
   if (diff !== undefined) return diff;
   if (diffContent !== undefined) return diffContent;
-  if (oldContent === undefined || newContent === undefined || oldContent === newContent) return '';
+  if (oldContent === undefined || newContent === undefined) return '';
+  if (oldContent === newContent) return '';
   const name = filePath || 'manifest.yaml';
   return createTwoFilesPatch(name, `${name}.patched`, oldContent, newContent);
+}
+
+function normalizeRawDiff(rawDiff: string): string {
+  // Decode transport-escaped single-line diffs without corrupting literal '\n' inside multiline diffs.
+  if (rawDiff.includes('\n')) return rawDiff.trim();
+  return rawDiff.replace(/\\n/g, '\n').trim();
+}
+
+function computeGutterWidth(parsedLines: DiffLine[], showLineNumbers: boolean): number {
+  if (!showLineNumbers) return 3;
+  const maxLineNum = parsedLines.reduce((max, item) => {
+    const lineNum = Math.max(item.oldLine || 0, item.newLine || 0);
+    return Math.max(max, lineNum);
+  }, 0);
+  return maxLineNum > 0 ? maxLineNum.toString().length + 1 : 3;
 }
 
 /**
@@ -126,35 +129,25 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
   disableTruncation = false,
 }) => {
   const fileLabel = filePath || filename;
-
   const rawDiff = useMemo(
     () => resolveDiff({ diff, diffContent, oldContent, newContent, filePath: fileLabel }),
     [diff, diffContent, oldContent, newContent, fileLabel]
   );
 
   const safeTerminalWidth = terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
-
-  const normalizedDiff = rawDiff.replace(/\\n/g, '\n').trim();
-
+  const normalizedDiff = normalizeRawDiff(rawDiff);
   const rawLines = normalizedDiff.split('\n');
-  const totalLineCount = rawLines.length;
-  const effectiveMaxLines = disableTruncation ? totalLineCount : maxLines;
-  const displayLines = rawLines.slice(0, effectiveMaxLines);
-  const remainingCount = totalLineCount - displayLines.length;
+  const displayLines = rawLines.slice(0, disableTruncation ? rawLines.length : maxLines);
+  const remainingCount = rawLines.length - displayLines.length;
 
-  const parsedLines = useMemo(() => {
-    return showLineNumbers ? parseDiffWithLineNumbers(normalizedDiff) : [];
-  }, [showLineNumbers, normalizedDiff]);
-
-  const maxLineNum = useMemo(() => {
-    if (!showLineNumbers) return 0;
-    return parsedLines.reduce((max, item) => {
-      const lineNum = Math.max(item.oldLine || 0, item.newLine || 0);
-      return Math.max(max, lineNum);
-    }, 0);
-  }, [showLineNumbers, parsedLines]);
-
-  const gutterWidth = maxLineNum > 0 ? maxLineNum.toString().length + 1 : 3;
+  const parsedLines = useMemo(
+    () => (showLineNumbers ? parseDiffWithLineNumbers(normalizedDiff) : []),
+    [showLineNumbers, normalizedDiff]
+  );
+  const gutterWidth = useMemo(
+    () => computeGutterWidth(parsedLines, showLineNumbers),
+    [parsedLines, showLineNumbers]
+  );
 
   if (!normalizedDiff) {
     return (
@@ -165,33 +158,23 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
   }
 
   return (
-    <Box
-      flexDirection="column"
-      borderStyle="round"
-      borderColor="cyan"
-      padding={1}
-      width={safeTerminalWidth}
-    >
-      {/* Header */}
+    <Box flexDirection="column" borderStyle="round" borderColor="cyan" padding={1} width={safeTerminalWidth}>
       <Box flexDirection="row" justifyContent="space-between" marginBottom={0}>
-        <Text bold color="cyan">
-          ── Manifest Unified Diff ───────────────────
-        </Text>
+        <Text bold color="cyan">── Manifest Unified Diff ───────────────────</Text>
         {fileLabel ? <Text dimColor>File: {fileLabel}</Text> : null}
       </Box>
 
-      {/* Diff Lines */}
       {displayLines.map((line, index) => (
-        <DiffDisplayLine key={index} line={line} color={disableColor ? undefined : diffLineColor(line)}
-          parsed={parsedLines[index]} width={gutterWidth} />
+        <DiffDisplayLine
+          key={index}
+          line={line}
+          color={disableColor ? undefined : diffLineColor(line)}
+          parsed={parsedLines[index]}
+          width={gutterWidth}
+        />
       ))}
 
-      {/* Truncation notice */}
-      {remainingCount > 0 ? (
-        <Text dimColor italic>
-          ... and {remainingCount} more lines
-        </Text>
-      ) : null}
+      {remainingCount > 0 ? <Text dimColor italic>... and {remainingCount} more lines</Text> : null}
     </Box>
   );
 };

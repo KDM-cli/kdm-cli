@@ -42,6 +42,16 @@ export interface SubagentProgressDisplayProps {
   historyOverrides?: SubagentActivityItem[];
 }
 
+function serializeArgValue(key: string, value: unknown): string {
+  if (typeof value === 'string') return `${key}="${value}"`;
+  if (typeof value === 'bigint') return `${key}=${value.toString()}n`;
+  try {
+    return `${key}=${JSON.stringify(value)}`;
+  } catch {
+    return `${key}=[Complex]`;
+  }
+}
+
 /**
  * Formats tool call arguments cleanly into key="val" pairs, truncated to max 60 chars.
  */
@@ -49,8 +59,7 @@ export function formatToolArgs(args: Record<string, unknown> | string | undefine
   if (!args) return '';
   if (typeof args === 'string') {
     try {
-      const parsed = JSON.parse(args);
-      return formatToolArgs(parsed);
+      return formatToolArgs(JSON.parse(args));
     } catch {
       return args.length > 60 ? args.slice(0, 60) + '...' : args;
     }
@@ -59,31 +68,13 @@ export function formatToolArgs(args: Record<string, unknown> | string | undefine
   try {
     const entries = Object.entries(args);
     if (entries.length === 0) return '';
-
-    const formatted = entries
-      .map(([k, v]) => {
-        if (typeof v === 'string') return `${k}="${v}"`;
-        if (typeof v === 'bigint') return `${k}=${v.toString()}n`;
-        try {
-          return `${k}=${JSON.stringify(v)}`;
-        } catch {
-          return `${k}=[Complex]`;
-        }
-      })
-      .join(', ');
-
+    const formatted = entries.map(([k, v]) => serializeArgValue(k, v)).join(', ');
     return formatted.length > 60 ? formatted.slice(0, 60) + '...' : formatted;
   } catch {
     return String(args).slice(0, 60);
   }
 }
 
-/**
- * SubagentProgressDisplay component:
- * Real-time multi-agent observability card rendering subagent status,
- * live streaming thoughts (💭), active tool calls with spinners, checkmarks,
- * cancelled alerts, duration/args formatting, and Ctrl+O expandable cards.
- */
 const statusStyles = {
   running: { color: 'cyan', icon: <Text bold color="yellow"><InkSpinner /></Text> },
   completed: { color: 'green', icon: <Text bold color="green">✔</Text> },
@@ -92,10 +83,10 @@ const statusStyles = {
 };
 
 const statusMessages: Record<SubagentProgress['state'], (agent: SubagentProgress) => string> = {
-  running: agent => agent.thought || `Running subagent ${agent.agentName}...`,
-  completed: agent => agent.result || `Subagent ${agent.agentName} completed.`,
-  error: agent => `Subagent ${agent.agentName} failed: ${agent.result || 'Unknown error'}`,
-  cancelled: agent => `Subagent ${agent.agentName} was cancelled.`,
+  running: (agent) => agent.thought || `Running subagent ${agent.agentName}...`,
+  completed: (agent) => agent.result || `Subagent ${agent.agentName} completed.`,
+  error: (agent) => `Subagent ${agent.agentName} failed: ${agent.result || 'Unknown error'}`,
+  cancelled: (agent) => `Subagent ${agent.agentName} was cancelled.`,
 };
 
 const toolIcons = {
@@ -132,12 +123,23 @@ function ToolProgress({ tool, name, expanded, cancelled }: {
   );
 }
 
+function CardResult({ agent, expanded }: { agent: SubagentProgress; expanded: boolean }) {
+  if (!expanded || !agent.result || agent.state === 'error') return null;
+  return (
+    <Box paddingLeft={4} marginTop={1}>
+      <Text color="green" wrap="wrap">Result: {agent.result}</Text>
+    </Box>
+  );
+}
+
 function AgentProgressCard({ agent, expanded, width }: { agent: SubagentProgress; expanded: boolean; width?: number }) {
   const displayName = getAgentDisplayName(agent.agentName) || agent.agentName;
   const style = statusStyles[agent.state];
   const cancelled = agent.state === 'cancelled';
+  const topSpace = expanded ? 1 : 0;
+
   return (
-    <Box flexDirection="column" borderStyle={expanded ? 'single' : undefined} borderColor={style.color} paddingX={expanded ? 1 : 0}>
+    <Box flexDirection="column" borderStyle={expanded ? 'single' : undefined} borderColor={style.color} paddingX={topSpace}>
       <Box flexDirection="row" alignItems="center">
         <Text>  </Text>
         {style.icon}
@@ -146,20 +148,18 @@ function AgentProgressCard({ agent, expanded, width }: { agent: SubagentProgress
         <Text italic color={style.color} wrap="wrap">{statusMessages[agent.state](agent)}</Text>
       </Box>
       {agent.thought && (
-        <Box paddingLeft={4} marginTop={expanded ? 1 : 0}>
+        <Box paddingLeft={4} marginTop={topSpace}>
           <ThinkingMessage thought={agent.thought} compact={!expanded} terminalWidth={width} />
         </Box>
       )}
       {agent.toolCall && <ToolProgress tool={agent.toolCall} name={displayName} expanded={expanded} cancelled={cancelled} />}
-      {expanded && agent.result && agent.state !== 'error' && (
-        <Box paddingLeft={4} marginTop={1}><Text color="green" wrap="wrap">Result: {agent.result}</Text></Box>
-      )}
+      <CardResult agent={agent} expanded={expanded} />
     </Box>
   );
 }
 
 function ActivityHistory({ entries }: { entries: SubagentActivityItem[] }) {
-  return <>{entries.map(item => (
+  return <>{entries.map((item) => (
     <Box key={item.id} paddingLeft={2} flexDirection="row">
       <Text dimColor>[{item.type}] </Text>
       <Text color="cyan">{item.displayName || item.id}: </Text>
@@ -197,7 +197,7 @@ export const SubagentProgressDisplay: FC<SubagentProgressDisplayProps> = ({
 }) => {
   const [internalExpanded, setInternalExpanded] = useState(initiallyExpanded);
   const expanded = controlledExpanded ?? internalExpanded;
-  const toggleExpand = onToggleExpand ?? (() => setInternalExpanded(previous => !previous));
+  const toggleExpand = onToggleExpand ?? (() => setInternalExpanded((previous) => !previous));
 
   useInput((input, key) => {
     if (key.ctrl && input.toLowerCase() === 'o') toggleExpand();
@@ -207,12 +207,12 @@ export const SubagentProgressDisplay: FC<SubagentProgressDisplayProps> = ({
   if (!agents.length && !historyOverrides.length) return null;
 
   const width = terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
-  const hasFailure = agents.some(agent => agent.state === 'error');
+  const hasFailure = agents.some((agent) => agent.state === 'error');
   return (
     <Box flexDirection="column" borderStyle={borderStyle} borderColor={hasFailure ? 'red' : 'cyan'} padding={1} width={width}>
       <AgentProgressHeader agents={agents} title={title} expanded={expanded} />
       <Box flexDirection="column" gap={1}>
-        {agents.map(agent => <AgentProgressCard key={agent.agentName} agent={agent} expanded={expanded} width={width} />)}
+        {agents.map((agent) => <AgentProgressCard key={agent.agentName} agent={agent} expanded={expanded} width={width} />)}
         <ActivityHistory entries={historyOverrides} />
       </Box>
     </Box>

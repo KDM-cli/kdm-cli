@@ -19,7 +19,7 @@ export type {
 
 export function normalizeTools(tools?: any[]): any[] | undefined {
   if (!tools || tools.length === 0) return undefined;
-  return tools.every(tool => typeof tool?.name === 'string')
+  return tools.every((tool) => typeof tool?.name === 'string')
     ? [{ functionDeclarations: tools }]
     : tools;
 }
@@ -29,6 +29,60 @@ export type ContentPart = Part;
 export interface SessionContent {
   role: 'user' | 'model';
   parts: ContentPart[];
+}
+
+function extractChunkParts(chunk: GenerateContentResponse): ContentPart[] {
+  const candidate = chunk.candidates?.[0];
+  const parts: ContentPart[] = [...(candidate?.content?.parts ?? [])];
+  if (!parts.length && chunk.text) {
+    parts.push({ text: chunk.text });
+  }
+  if (!parts.some((part) => part.functionCall) && chunk.functionCalls) {
+    parts.push(...chunk.functionCalls.map((functionCall) => ({ functionCall })));
+  }
+  return parts;
+}
+
+function toFunctionCallPart(part: ContentPart): FunctionCallPart | null {
+  if (!part.functionCall) return null;
+  const { name = '', args = {}, id } = part.functionCall;
+  return { name, args, id };
+}
+
+function collectPartsDelta(parts: ContentPart[]) {
+  const textParts: string[] = [];
+  const thoughts: string[] = [];
+  const calls: FunctionCallPart[] = [];
+
+  for (const part of parts) {
+    if (part.text) {
+      (part.thought ? thoughts : textParts).push(part.text);
+    }
+    const call = toFunctionCallPart(part);
+    if (call) calls.push(call);
+  }
+  return { textParts, thoughts, calls };
+}
+
+export function parseGeminiChunk(chunk: GenerateContentResponse) {
+  const parts = extractChunkParts(chunk);
+  const { textParts, thoughts, calls } = collectPartsDelta(parts);
+  const text = textParts.join('');
+  const thought = thoughts.join('');
+  const event: StreamChunk = {
+    text: text || undefined,
+    thought: thought || undefined,
+    isThought: Boolean(thought),
+    functionCalls: calls.length ? calls : undefined,
+    finishReason: chunk.candidates?.[0]?.finishReason,
+  };
+  return { parts, calls, text, textParts, thoughts, event };
+}
+
+function notifyChunkDelta(delta: ReturnType<typeof parseGeminiChunk>, options?: SendMessageOptions): void {
+  if (!options) return;
+  if (options.onText) delta.textParts.forEach((part) => options.onText?.(part));
+  if (options.onThought) delta.thoughts.forEach((part) => options.onThought?.(part));
 }
 
 export class GeminiSession {
@@ -43,14 +97,15 @@ export class GeminiSession {
   private maxToolRoundtrips: number;
 
   constructor(client: any, options?: GeminiSessionOptions) {
+    const opts = options ?? {};
     this.client = client;
-    this.model = options?.model ?? 'gemini-2.0-flash';
-    this.systemInstruction = options?.systemInstruction;
-    this.temperature = options?.temperature ?? 0.7;
-    this.thinkingConfig = options?.thinkingConfig;
-    this.tools = normalizeTools(options?.tools);
-    this.toolHandler = options?.toolHandler;
-    this.maxToolRoundtrips = options?.maxToolRoundtrips ?? 10;
+    this.model = opts.model ?? 'gemini-2.0-flash';
+    this.systemInstruction = opts.systemInstruction;
+    this.temperature = opts.temperature ?? 0.7;
+    this.thinkingConfig = opts.thinkingConfig;
+    this.tools = normalizeTools(opts.tools);
+    this.toolHandler = opts.toolHandler;
+    this.maxToolRoundtrips = opts.maxToolRoundtrips ?? 10;
   }
 
   getHistory(): SessionContent[] {
@@ -77,7 +132,8 @@ export class GeminiSession {
   }
 
   private async *streamTurn(
-    message: string, options?: SendMessageOptions
+    message: string,
+    options?: SendMessageOptions
   ): AsyncGenerator<StreamChunk, SessionMessageResponse> {
     this.history.push({ role: 'user', parts: [{ text: message }] });
     let text = '';
@@ -96,13 +152,12 @@ export class GeminiSession {
         functionCalls.push(...delta.calls);
         text += delta.text;
         thoughts.push(...delta.thoughts);
-        delta.textParts.forEach(part => options?.onText?.(part));
-        delta.thoughts.forEach(part => options?.onThought?.(part));
+        notifyChunkDelta(delta, options);
         yield delta.event;
       }
 
       this.history.push({ role: 'model', parts });
-      if (functionCalls.length === 0 || !this.toolHandler) break;
+      if (!functionCalls.length || !this.toolHandler) break;
       const responses = await this.runTools(this.toolHandler, functionCalls, options);
       this.history.push({ role: 'user', parts: responses });
     }
@@ -111,15 +166,16 @@ export class GeminiSession {
   }
 
   private openStream(options?: SendMessageOptions): Promise<AsyncIterable<GenerateContentResponse>> {
+    const opts = options ?? {};
     return this.client.models.generateContentStream({
       model: this.model,
       contents: this.history,
       config: {
         systemInstruction: this.systemInstruction,
         temperature: this.temperature,
-        thinkingConfig: options?.thinkingConfig ?? this.thinkingConfig,
+        thinkingConfig: opts.thinkingConfig ?? this.thinkingConfig,
         tools: this.tools,
-        abortSignal: options?.abortSignal,
+        abortSignal: opts.abortSignal,
       },
     });
   }
@@ -132,45 +188,21 @@ export class GeminiSession {
     const responses: ContentPart[] = [];
     for (const call of calls) {
       options?.onToolCall?.(call);
-      let result: Record<string, unknown>;
-      try {
-        result = await handler(call.name, call.args);
-      } catch (error) {
-        result = { error: error instanceof Error ? error.message : String(error) };
-      }
+      const result = await this.invokeSingleTool(handler, call);
       options?.onToolResult?.(call.name, result);
       responses.push({ functionResponse: { name: call.name, response: result, id: call.id } });
     }
     return responses;
   }
-}
 
-export function parseGeminiChunk(chunk: GenerateContentResponse) {
-  const candidate = chunk.candidates?.[0];
-  const parts: ContentPart[] = [...(candidate?.content?.parts ?? [])];
-  if (!parts.length && chunk.text) parts.push({ text: chunk.text });
-  if (!parts.some(part => part.functionCall)) {
-    parts.push(...(chunk.functionCalls ?? []).map(functionCall => ({ functionCall })));
-  }
-
-  const textParts: string[] = [];
-  const thoughts: string[] = [];
-  const calls: FunctionCallPart[] = [];
-  for (const part of parts) {
-    if (part.text) (part.thought ? thoughts : textParts).push(part.text);
-    if (part.functionCall) {
-      const { name = '', args = {}, id } = part.functionCall;
-      calls.push({ name, args, id });
+  private async invokeSingleTool(
+    handler: NonNullable<GeminiSessionOptions['toolHandler']>,
+    call: FunctionCallPart
+  ): Promise<Record<string, unknown>> {
+    try {
+      return await handler(call.name, call.args);
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
     }
   }
-  const text = textParts.join('');
-  const thought = thoughts.join('');
-  const event: StreamChunk = {
-    text: text || undefined,
-    thought: thought || undefined,
-    isThought: Boolean(thought),
-    functionCalls: calls.length ? calls : undefined,
-    finishReason: candidate?.finishReason,
-  };
-  return { parts, calls, text, textParts, thoughts, event };
 }

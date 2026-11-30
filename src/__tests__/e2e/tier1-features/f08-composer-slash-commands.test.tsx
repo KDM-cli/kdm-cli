@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { renderTUI, ComposerView } from '../harness';
+import { renderTUI, stripAnsi, ComposerView } from '../harness';
 
 describe('Tier 1: F-08 Interactive Prompt & Slash Command Composer', () => {
   it('TC-E2E-T1-F08-01: Multiline prompt input and editing in Composer', async () => {
@@ -58,24 +58,24 @@ describe('Tier 1: F-08 Interactive Prompt & Slash Command Composer', () => {
     const history = ['/pods', 'diagnose payment', '/watch'];
     const onSubmit = vi.fn();
 
-    const { stdin, wait, getCleanOutput, unmount } = renderTUI(
+    const { stdin, wait, getLastFrame, unmount } = renderTUI(
       <ComposerView onSubmit={onSubmit} history={history} />
     );
 
     // Navigate Up to most recent command
     stdin.sendUp();
     await wait(20);
-    expect(getCleanOutput()).toContain('/watch');
+    expect(stripAnsi(getLastFrame())).toContain('/watch');
 
     // Navigate Up again
     stdin.sendUp();
     await wait(20);
-    expect(getCleanOutput()).toContain('diagnose payment');
+    expect(stripAnsi(getLastFrame())).toContain('diagnose payment');
 
     // Navigate Down back to /watch
     stdin.sendDown();
     await wait(20);
-    expect(getCleanOutput()).toContain('/watch');
+    expect(stripAnsi(getLastFrame())).toContain('/watch');
 
     unmount();
   });

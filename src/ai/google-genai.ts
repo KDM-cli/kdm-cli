@@ -13,6 +13,84 @@ import { GeminiSession, normalizeTools, parseGeminiChunk } from './gemini-sessio
 
 export { normalizeTools };
 
+const OPTION_KEYS = ['schema', 'validator', 'model', 'temperature', 'systemInstruction'] as const;
+
+function resolveApiKey(config: AIProviderConfig): string | undefined {
+  return (
+    config.password ||
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_GENAI_API_KEY ||
+    process.env.GOOGLE_API_KEY
+  );
+}
+
+function buildClientOptions(
+  apiKey: string,
+  baseUrl?: string,
+  customHeaders?: Record<string, string>
+): GoogleGenAIOptions {
+  const options: GoogleGenAIOptions = { apiKey };
+  if (baseUrl || customHeaders) {
+    options.httpOptions = { baseUrl, headers: customHeaders };
+  }
+  return options;
+}
+
+function readCandidateParts(response: any): any[] {
+  const candidates = response.candidates;
+  if (!Array.isArray(candidates) || !candidates.length) return [];
+  const content = candidates[0].content;
+  return Array.isArray(content?.parts) ? content.parts : [];
+}
+
+function collectResponseText(response: any): string {
+  return readCandidateParts(response)
+    .filter((part: any) => !part.thought && Boolean(part.text))
+    .map((part: any) => part.text)
+    .join('');
+}
+
+function extractText(response: any): string {
+  if (response.text !== undefined && response.text !== null) {
+    return response.text;
+  }
+  return collectResponseText(response);
+}
+
+function isStructuredOptions<T>(input: unknown): input is StructuredOutputOptions<T> {
+  if (input === null || typeof input !== 'object') return false;
+  return OPTION_KEYS.some((key) => Object.hasOwn(input, key));
+}
+
+function parseJsonPayload(rawText: string): unknown {
+  if (!rawText.trim()) {
+    throw new Error('Google GenAI returned empty response for structured output request');
+  }
+  try {
+    return JSON.parse(rawText);
+  } catch (err: any) {
+    throw new Error(`Failed to parse structured JSON output from Gemini: ${err.message}. Response was: ${rawText}`);
+  }
+}
+
+function validateParsedOutput<T>(parsed: unknown, validator: StructuredOutputOptions<T>['validator']): T {
+  if (!validator) return parsed as T;
+  if (typeof (validator as any).parse === 'function') {
+    return (validator as any).parse(parsed);
+  }
+  return (validator as (data: unknown) => T)(parsed);
+}
+
+function emitChunkCallbacks(
+  delta: ReturnType<typeof parseGeminiChunk>,
+  options: GenerateContentOptions
+): void {
+  const { onText, onThought, onFunctionCall } = options;
+  if (onText) delta.textParts.forEach((text) => onText(text));
+  if (onThought) delta.thoughts.forEach((thought) => onThought(thought));
+  if (onFunctionCall) delta.calls.forEach((call) => onFunctionCall(call));
+}
+
 export class GoogleGenAIClient implements ModernAIClient, AIClient {
   readonly name = 'google-genai';
   private client?: any;
@@ -36,13 +114,15 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
     this.client = client;
   }
 
-  async configure(config: AIProviderConfig): Promise<void> {
-    const key =
-      config.password ||
-      process.env.GEMINI_API_KEY ||
-      process.env.GOOGLE_GENAI_API_KEY ||
-      process.env.GOOGLE_API_KEY;
+  private requireClient(): any {
+    if (!this.client) {
+      throw new Error('GoogleGenAIClient is not configured. Call configure() before use.');
+    }
+    return this.client;
+  }
 
+  async configure(config: AIProviderConfig): Promise<void> {
+    const key = resolveApiKey(config);
     if (!key && !this.client) {
       throw new Error('API key is required for Google GenAI provider (password field in AIProviderConfig)');
     }
@@ -57,19 +137,13 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
     this.customHeaders = config.customHeaders;
 
     if (!this.client) {
-      const options: GoogleGenAIOptions = { apiKey: this.apiKey };
-      if (this.baseUrl || this.customHeaders) {
-        options.httpOptions = { baseUrl: this.baseUrl, headers: this.customHeaders };
-      }
-      this.client = new GoogleGenAI(options);
+      this.client = new GoogleGenAI(buildClientOptions(this.apiKey, this.baseUrl, this.customHeaders));
     }
   }
 
   async getCompletion(prompt: string): Promise<string> {
-    if (!this.client) {
-      throw new Error('GoogleGenAIClient is not configured. Call configure() before use.');
-    }
-    const response = await this.client.models.generateContent({
+    const client = this.requireClient();
+    const response = await client.models.generateContent({
       model: this.model,
       contents: prompt,
       config: {
@@ -79,66 +153,56 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
         maxOutputTokens: this.maxOutputTokens,
       },
     });
+    return extractText(response);
+  }
 
-    if (response.text !== undefined && response.text !== null) {
-      return response.text;
-    }
+  private buildStreamRequest(promptOrParts: string | any[], options: GenerateContentOptions) {
+    const contents =
+      typeof promptOrParts === 'string'
+        ? [{ role: 'user', parts: [{ text: promptOrParts }] }]
+        : promptOrParts;
 
-    const parts = response.candidates?.[0]?.content?.parts ?? [];
-    return parts
-      .filter((p: any) => !p.thought && p.text)
-      .map((p: any) => p.text)
-      .join('');
+    return {
+      model: options.model ?? this.model,
+      contents,
+      config: {
+        temperature: options.temperature ?? this.temperature,
+        topP: options.topP ?? this.topP,
+        topK: options.topK ?? this.topK,
+        maxOutputTokens: options.maxOutputTokens ?? this.maxOutputTokens,
+        systemInstruction: options.systemInstruction,
+        thinkingConfig: options.thinkingConfig ?? this.thinkingConfig,
+        tools: normalizeTools(options.tools),
+        responseMimeType: options.responseMimeType,
+        responseSchema: options.responseSchema,
+        abortSignal: options.abortSignal,
+      },
+    };
   }
 
   async *generateContentStream(
     promptOrParts: string | any[],
     options?: GenerateContentOptions
   ): AsyncIterable<StreamChunk> {
-    if (!this.client) {
-      throw new Error('GoogleGenAIClient is not configured. Call configure() before use.');
-    }
-
-    const contents =
-      typeof promptOrParts === 'string'
-        ? [{ role: 'user', parts: [{ text: promptOrParts }] }]
-        : promptOrParts;
-
-    const stream = await this.client.models.generateContentStream({
-      model: options?.model ?? this.model,
-      contents,
-      config: {
-        temperature: options?.temperature ?? this.temperature,
-        topP: options?.topP ?? this.topP,
-        topK: options?.topK ?? this.topK,
-        maxOutputTokens: options?.maxOutputTokens ?? this.maxOutputTokens,
-        systemInstruction: options?.systemInstruction,
-        thinkingConfig: options?.thinkingConfig ?? this.thinkingConfig,
-        tools: normalizeTools(options?.tools),
-        responseMimeType: options?.responseMimeType,
-        responseSchema: options?.responseSchema,
-        abortSignal: options?.abortSignal,
-      },
-    });
+    const client = this.requireClient();
+    const opts = options ?? {};
+    const stream = await client.models.generateContentStream(this.buildStreamRequest(promptOrParts, opts));
 
     for await (const chunk of stream) {
       const delta = parseGeminiChunk(chunk);
-      delta.textParts.forEach(text => options?.onText?.(text));
-      delta.thoughts.forEach(thought => options?.onThought?.(thought));
-      delta.calls.forEach(call => options?.onFunctionCall?.(call));
+      emitChunkCallbacks(delta, opts);
       yield delta.event;
     }
   }
 
   createSession(options?: GeminiSessionOptions): GeminiSession {
-    if (!this.client) {
-      throw new Error('GoogleGenAIClient is not configured. Call configure() before use.');
-    }
-    return new GeminiSession(this.client, {
-      model: options?.model ?? this.model,
-      temperature: options?.temperature ?? this.temperature,
-      thinkingConfig: options?.thinkingConfig ?? this.thinkingConfig,
-      ...options,
+    const client = this.requireClient();
+    const opts = options ?? {};
+    return new GeminiSession(client, {
+      model: opts.model ?? this.model,
+      temperature: opts.temperature ?? this.temperature,
+      thinkingConfig: opts.thinkingConfig ?? this.thinkingConfig,
+      ...opts,
     });
   }
 
@@ -146,18 +210,12 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
     prompt: string,
     schemaOrOptions: unknown | StructuredOutputOptions<T>
   ): Promise<T> {
-    if (!this.client) {
-      throw new Error('GoogleGenAIClient is not configured. Call configure() before use.');
-    }
-
-    const input = schemaOrOptions;
-    const isOptions = input !== null && typeof input === 'object' &&
-      ['schema', 'validator', 'model', 'temperature', 'systemInstruction'].some(key => Object.hasOwn(input, key));
-    const options = isOptions
-      ? (schemaOrOptions as StructuredOutputOptions<T>)
+    const client = this.requireClient();
+    const options: StructuredOutputOptions<T> = isStructuredOptions<T>(schemaOrOptions)
+      ? schemaOrOptions
       : { schema: schemaOrOptions };
 
-    const response = await this.client.models.generateContent({
+    const response = await client.models.generateContent({
       model: options.model ?? this.model,
       contents: prompt,
       config: {
@@ -168,34 +226,8 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
       },
     });
 
-    let rawText = response.text ?? '';
-    if (!rawText.trim()) {
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      rawText = parts
-        .filter((p: any) => !p.thought && p.text)
-        .map((p: any) => p.text)
-        .join('');
-    }
-
-    if (!rawText.trim()) {
-      throw new Error('Google GenAI returned empty response for structured output request');
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch (err: any) {
-      throw new Error(`Failed to parse structured JSON output from Gemini: ${err.message}. Response was: ${rawText}`);
-    }
-
-    if (options.validator) {
-      if (typeof (options.validator as any).parse === 'function') {
-        return (options.validator as any).parse(parsed);
-      }
-      return (options.validator as (data: unknown) => T)(parsed);
-    }
-
-    return parsed as T;
+    const parsed = parseJsonPayload(extractText(response));
+    return validateParsedOutput(parsed, options.validator);
   }
 
   async close(): Promise<void> {

@@ -419,9 +419,31 @@ describe('F-06: Subagent Progress & Thought UI', () => {
     const output = stripAnsi(getLastFrame());
     expect(output).toContain('Runtime Agent');
     expect(output).toContain('k8s_get_logs');
+    expect(output).toContain('pod="auth-api"');
     expect(output).toContain('completed in 45ms');
     expect(output).toContain('✔'); // Green checkmark for toolCall success
     unmount();
+  });
+
+  it('tracks concurrent tool calls independently without overwriting arguments', async () => {
+    let session: ReturnType<typeof useStreaming>;
+    function Consumer() {
+      session = useStreaming();
+      return <Text>{session.activeTools.map((t) => `${t.agentName}:${t.status}`).join(',')}</Text>;
+    }
+    const { wait, unmount } = renderTUI(<StreamingProvider><Consumer /></StreamingProvider>);
+    try {
+      const idA = session!.startToolCall({ agentName: 'runtime', toolName: 'k8s_get_logs', args: { pod: 'api-a' } });
+      const idB = session!.startToolCall({ agentName: 'config', toolName: 'k8s_get_logs', args: { pod: 'api-b' } });
+      await wait();
+      expect(session!.activeTools).toHaveLength(2);
+      session!.finishToolCall({ id: idA, toolName: 'k8s_get_logs', status: 'success', output: 'ok', durationMs: 12 });
+      await wait();
+      expect(session!.activeTools.find((t) => t.id === idA)?.status).toBe('success');
+      expect(session!.activeTools.find((t) => t.id === idB)?.status).toBe('running');
+    } finally {
+      unmount();
+    }
   });
 
   it('tracks tool output, errors, and stream reset through the provider', async () => {
