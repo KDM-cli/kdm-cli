@@ -106,24 +106,9 @@ const IGNORED_DIRS = new Set([
 export function parseMemoryBytes(memStr: string): number {
   const match = memStr.trim().match(/^(\d+(?:\.\d+)?)\s*([KMGTP]i?|B)?$/i);
   if (!match) return 0;
-  const num = parseFloat(match[1]);
-  const unit = (match[2] || 'B').toUpperCase();
-  switch (unit) {
-    case 'KI':
-    case 'K':
-      return num * 1024;
-    case 'MI':
-    case 'M':
-      return num * 1024 * 1024;
-    case 'GI':
-    case 'G':
-      return num * 1024 * 1024 * 1024;
-    case 'TI':
-    case 'T':
-      return num * 1024 * 1024 * 1024 * 1024;
-    default:
-      return num;
-  }
+  const powers = new Map([['K', 1], ['M', 2], ['G', 3], ['T', 4]]);
+  const unit = (match[2] ?? 'B')[0].toUpperCase();
+  return Number(match[1]) * 1024 ** (powers.get(unit) ?? 0);
 }
 
 export function isBinaryFile(filename: string): boolean {
@@ -135,13 +120,7 @@ export function isBinaryFile(filename: string): boolean {
 }
 
 export function isManifestFile(filename: string): boolean {
-  if (isBinaryFile(filename)) return false;
-  const base = path.basename(filename);
-  if (base.endsWith('.yaml') || base.endsWith('.yml')) return true;
-  if (base === 'Dockerfile' || base.includes('Dockerfile') || base.endsWith('.dockerfile'))
-    return true;
-  if (base === 'Chart.yaml' || base === 'values.yaml') return true;
-  return false;
+  return !isBinaryFile(filename) && /\.ya?ml$|Dockerfile|\.dockerfile$/.test(path.basename(filename));
 }
 
 function getManifestContainers(document: YAMLMap): YAMLMap[] {

@@ -87,16 +87,23 @@ function diffLineColor(line: string) {
   return diffColors[line.slice(0, 3)] ?? diffColors[line.slice(0, 2)] ?? diffColors[line[0]];
 }
 
-function renderDiffLine(line: string, index: number, color?: string, parsed?: DiffLine, width = 0) {
-  const key = `diff-line-${index}`;
-  if (!parsed) return <Text key={key} color={color}>{line}</Text>;
+function DiffDisplayLine({ line, color, parsed, width }: { line: string; color?: string; parsed?: DiffLine; width: number }) {
+  if (!parsed) return <Text color={color}>{line}</Text>;
   const number = parsed.newLine ?? parsed.oldLine ?? '';
   return (
-    <Box key={key} flexDirection="row">
+    <Box flexDirection="row">
       <Text dimColor>{String(number).padStart(width)} </Text>
       <Text color={color}>{line}</Text>
     </Box>
   );
+}
+
+function resolveDiff({ diff, diffContent, oldContent, newContent, filePath }: DiffRendererProps) {
+  if (diff !== undefined) return diff;
+  if (diffContent !== undefined) return diffContent;
+  if (oldContent === undefined || newContent === undefined || oldContent === newContent) return '';
+  const name = filePath || 'manifest.yaml';
+  return createTwoFilesPatch(name, `${name}.patched`, oldContent, newContent);
 }
 
 /**
@@ -120,17 +127,10 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
 }) => {
   const fileLabel = filePath || filename;
 
-  // Resolve diff string
-  const rawDiff = useMemo(() => {
-    if (diff !== undefined) return diff;
-    if (diffContent !== undefined) return diffContent;
-    if (oldContent !== undefined && newContent !== undefined) {
-      if (oldContent === newContent) return '';
-      const name = fileLabel || 'manifest.yaml';
-      return createTwoFilesPatch(name, `${name}.patched`, oldContent, newContent);
-    }
-    return '';
-  }, [diff, diffContent, oldContent, newContent, fileLabel]);
+  const rawDiff = useMemo(
+    () => resolveDiff({ diff, diffContent, oldContent, newContent, filePath: fileLabel }),
+    [diff, diffContent, oldContent, newContent, fileLabel]
+  );
 
   const safeTerminalWidth = terminalWidth ? Math.max(0, Math.floor(terminalWidth)) : undefined;
 
@@ -181,9 +181,10 @@ export const DiffRenderer: FC<DiffRendererProps> = ({
       </Box>
 
       {/* Diff Lines */}
-      {displayLines.map((line, index) =>
-        renderDiffLine(line, index, disableColor ? undefined : diffLineColor(line), parsedLines[index], gutterWidth)
-      )}
+      {displayLines.map((line, index) => (
+        <DiffDisplayLine key={index} line={line} color={disableColor ? undefined : diffLineColor(line)}
+          parsed={parsedLines[index]} width={gutterWidth} />
+      ))}
 
       {/* Truncation notice */}
       {remainingCount > 0 ? (

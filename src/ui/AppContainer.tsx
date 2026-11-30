@@ -5,7 +5,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useInput, type Key } from 'ink';
 
 export interface AppContainerProps {
   children?: React.ReactNode;
@@ -17,6 +17,27 @@ export interface AppContainerProps {
   title?: string;
   version?: string;
   onTabChange?: (tab: number) => void;
+}
+
+const tabs = ['Monitor', 'Agents', 'Diffs', 'Settings'];
+
+function wantsExit(input: string, key: Key, activeTab: number) {
+  const lower = input.toLowerCase();
+  return input === '\u0003' || (key.ctrl && lower === 'c') || (activeTab !== 1 && lower === 'q');
+}
+
+function useSigtermHandler({ registerSignalHandlers, onExit, onSignal }: AppContainerProps) {
+  useEffect(() => {
+    if (!registerSignalHandlers) return;
+    const handleSigterm = () => {
+      onSignal?.('SIGTERM');
+      onExit?.();
+    };
+    process.on('SIGTERM', handleSigterm);
+    return () => {
+      process.removeListener('SIGTERM', handleSigterm);
+    };
+  }, [registerSignalHandlers, onExit, onSignal]);
 }
 
 export const AppContainer: React.FC<AppContainerProps> = ({
@@ -38,12 +59,7 @@ export const AppContainer: React.FC<AppContainerProps> = ({
 
   useInput(
     (input, key) => {
-      // Exit controls
-      if (
-        (activeTab !== 1 && input.toLowerCase() === 'q') ||
-        (key.ctrl && (input === 'c' || input === 'C')) ||
-        input === '\u0003'
-      ) {
+      if (wantsExit(input, key, activeTab)) {
         onExit?.();
         return;
       }
@@ -57,17 +73,7 @@ export const AppContainer: React.FC<AppContainerProps> = ({
     }
   );
 
-  useEffect(() => {
-    if (!registerSignalHandlers) return;
-    const handleSigterm = () => {
-      onSignal?.('SIGTERM');
-      onExit?.();
-    };
-    process.on('SIGTERM', handleSigterm);
-    return () => {
-      process.removeListener('SIGTERM', handleSigterm);
-    };
-  }, [registerSignalHandlers, onExit, onSignal]);
+  useSigtermHandler({ registerSignalHandlers, onExit, onSignal });
 
   return (
     <Box flexDirection="column" width="100%" height="100%">
@@ -77,10 +83,9 @@ export const AppContainer: React.FC<AppContainerProps> = ({
           {title} {version}
         </Text>
         <Box>
-          <Text color={activeTab === 1 ? 'green' : 'dim'}>[Alt+1: Monitor] </Text>
-          <Text color={activeTab === 2 ? 'green' : 'dim'}>[Alt+2: Agents] </Text>
-          <Text color={activeTab === 3 ? 'green' : 'dim'}>[Alt+3: Diffs] </Text>
-          <Text color={activeTab === 4 ? 'green' : 'dim'}>[Alt+4: Settings]</Text>
+          {tabs.map((label, index) => (
+            <Text key={label} color={activeTab === index + 1 ? 'green' : 'dim'}>[Alt+{index + 1}: {label}] </Text>
+          ))}
         </Box>
       </Box>
 

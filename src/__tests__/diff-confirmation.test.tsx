@@ -93,66 +93,32 @@ describe('F-07: Manifest Diff & Confirmation Queue', () => {
     unmount();
   });
 
-  it('TC-DIFF-05: Risk level badge HIGH renders [HIGH RISK ACTION REQUIRED]', () => {
-    const request: ConfirmationRequest = {
-      id: 'conf-req-001',
-      toolName: 'k8s_delete_pod',
-      args: { pod: 'auth-svc-7f89' },
-      riskLevel: 'high',
-      prompt: 'Permanently delete pod auth-svc-7f89 to trigger restart?',
-    };
-
-    const onDecision = vi.fn();
+  it.each<ConfirmationRequest>([
+    {
+      id: 'delete-pod', toolName: 'k8s_delete_pod', args: { pod: 'auth-svc' },
+      riskLevel: 'high', prompt: 'Permanently delete pod auth-svc?',
+    },
+    {
+      id: 'apply-patch', toolName: 'k8s_apply_patch', args: { resource: 'payment-service' },
+      riskLevel: 'medium', prompt: 'Apply memory limit increase?',
+    },
+    {
+      id: 'label-pod', toolName: 'k8s_label_pod', args: { pod: 'checkout-api' },
+      riskLevel: 'low', prompt: 'Attach diagnostic label?',
+    },
+  ])('shows the $riskLevel risk and action details', request => {
     const { getCleanOutput, unmount } = renderTUI(
-      <ToolConfirmationQueue request={request} onDecision={onDecision} />
+      <ToolConfirmationQueue request={request} onDecision={vi.fn()} />
     );
-
-    const output = getCleanOutput();
-    expect(output).toContain('[HIGH RISK ACTION REQUIRED]');
-    expect(output).toContain('conf-req-001');
-    expect(output).toContain('k8s_delete_pod');
-    expect(output).toContain('Permanently delete pod');
-    unmount();
-  });
-
-  it('TC-DIFF-06: Risk level badge MEDIUM renders [MEDIUM RISK ACTION REQUIRED]', () => {
-    const request: ConfirmationRequest = {
-      id: 'conf-req-002',
-      toolName: 'k8s_apply_patch',
-      args: { resource: 'payment-service', namespace: 'default' },
-      riskLevel: 'medium',
-      prompt: 'Apply memory limit increase to 1024Mi?',
-    };
-
-    const onDecision = vi.fn();
-    const { getCleanOutput, unmount } = renderTUI(
-      <ToolConfirmationQueue request={request} onDecision={onDecision} />
-    );
-
-    const output = getCleanOutput();
-    expect(output).toContain('[MEDIUM RISK ACTION REQUIRED]');
-    expect(output).toContain('conf-req-002');
-    unmount();
-  });
-
-  it('TC-DIFF-07: Risk level badge LOW renders [LOW RISK ACTION REQUIRED]', () => {
-    const request: ConfirmationRequest = {
-      id: 'conf-req-003',
-      toolName: 'k8s_label_pod',
-      args: { pod: 'checkout-api', label: 'diagnose=active' },
-      riskLevel: 'low',
-      prompt: 'Attach diagnostic label to pod?',
-    };
-
-    const onDecision = vi.fn();
-    const { getCleanOutput, unmount } = renderTUI(
-      <ToolConfirmationQueue request={request} onDecision={onDecision} />
-    );
-
-    const output = getCleanOutput();
-    expect(output).toContain('[LOW RISK ACTION REQUIRED]');
-    expect(output).toContain('conf-req-003');
-    unmount();
+    try {
+      const output = getCleanOutput();
+      expect(output).toContain(`[${request.riskLevel.toUpperCase()} RISK ACTION REQUIRED]`);
+      expect(output).toContain(request.id);
+      expect(output).toContain(request.toolName);
+      expect(output).toContain(request.prompt);
+    } finally {
+      unmount();
+    }
   });
 
   it('TC-DIFF-08: Interactive approval flow ("y" / "Y" keypress -> ALLOW)', async () => {

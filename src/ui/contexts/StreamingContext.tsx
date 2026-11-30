@@ -87,7 +87,7 @@ const initialStreamingState: StreamingState = {
   streamError: null,
 };
 
-function streamingReducer(state: StreamingState, action: StreamingAction): StreamingState {
+function reduceAgentProgress(state: StreamingState, action: StreamingAction): StreamingState | undefined {
   switch (action.type) {
     case 'UPDATE_SUBAGENT_PROGRESS': {
       const p = action.payload;
@@ -148,7 +148,13 @@ function streamingReducer(state: StreamingState, action: StreamingAction): Strea
         },
       };
     }
+    default:
+      return undefined;
+  }
+}
 
+function reduceActiveTools(state: StreamingState, action: StreamingAction): StreamingState | undefined {
+  switch (action.type) {
     case 'START_TOOL_CALL':
       return {
         ...state,
@@ -187,7 +193,15 @@ function streamingReducer(state: StreamingState, action: StreamingAction): Strea
         ],
       };
     }
+    default:
+      return undefined;
+  }
+}
 
+function streamingReducer(state: StreamingState, action: StreamingAction): StreamingState {
+  const updated = reduceAgentProgress(state, action) ?? reduceActiveTools(state, action);
+  if (updated) return updated;
+  switch (action.type) {
     case 'CLEAR_STREAM':
       return initialStreamingState;
 

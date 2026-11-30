@@ -183,44 +183,22 @@ describe('F-08: Interactive Prompt & Slash Command Composer', () => {
     unmount();
   });
 
-  it('TC-COMPOSER-09: Tab key completion autocompletes matching command', async () => {
-    const onSubmit = vi.fn();
-    const { stdin, wait, getLastFrame, unmount } = renderTUI(
-      <Composer onSubmit={onSubmit} />
-    );
-
-    stdin.send('/w');
-    await wait(30);
-    expect(stripAnsi(getLastFrame())).toContain('/watch');
-
-    // Send Tab
-    stdin.sendTab();
-    await wait(30);
-
-    const output = stripAnsi(getLastFrame());
-    expect(output).toContain('/watch ');
-    expect(output).not.toContain('Available Commands:');
-    unmount();
-  });
-
-  it('TC-COMPOSER-10: Escape key dismisses autocomplete while preserving input buffer', async () => {
-    const onSubmit = vi.fn();
-    const { stdin, wait, getLastFrame, unmount } = renderTUI(
-      <Composer onSubmit={onSubmit} />
-    );
-
-    stdin.send('/po');
-    await wait(30);
-    expect(stripAnsi(getLastFrame())).toContain('Available Commands:');
-
-    // Dismiss with Escape
-    stdin.sendEscape();
-    await wait(30);
-
-    const output = stripAnsi(getLastFrame());
-    expect(output).not.toContain('Available Commands:');
-    expect(output).toContain('/po');
-    unmount();
+  it.each([
+    { input: '/w', key: '\t', expected: '/watch ' },
+    { input: '/po', key: '\u001b', expected: '/po' },
+  ])('closes autocomplete after $input and $key', async ({ input, key, expected }) => {
+    const { stdin, wait, getLastFrame, unmount } = renderTUI(<Composer onSubmit={vi.fn()} />);
+    try {
+      stdin.send(input);
+      await wait(30);
+      expect(getLastFrame()).toContain('Available Commands:');
+      stdin.send(key);
+      await wait(30);
+      expect(getLastFrame()).not.toContain('Available Commands:');
+      expect(getLastFrame()).toContain(expected);
+    } finally {
+      unmount();
+    }
   });
 
   it('TC-COMPOSER-11: Multiline prompt input inserts newline character', async () => {

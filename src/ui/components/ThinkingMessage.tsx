@@ -55,43 +55,20 @@ function normalizeThoughtLines(
 ): string[] {
   if (!thought) return [];
 
-  let subject = '';
-  let description = '';
-
-  if (typeof thought === 'string') {
-    const cleaned = stripAnsi(thought);
-    const normalized = normalizeEscapedNewlines(cleaned);
-    const limit = maxPreviewLength ?? (compact ? 120 : 1500);
-
-    const processed = normalized.length > limit ? compactPreview(normalized, limit) : normalized;
-    const parts = processed.split('\n');
-    subject = parts[0] || '';
-    description = parts.slice(1).join('\n');
-  } else {
-    subject = normalizeEscapedNewlines(stripAnsi(thought.subject || ''));
-    description = normalizeEscapedNewlines(stripAnsi(thought.description || ''));
-  }
-
-  const lines: string[] = [];
-  const trimmedSubj = subject.trim();
-  if (trimmedSubj && !isNoise(trimmedSubj)) {
-    lines.push(trimmedSubj);
-  }
-
-  if (description) {
-    const descLines = description
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => !isNoise(l));
-    const maxLines = compact ? 3 : 50;
-    if (descLines.length > maxLines) {
-      lines.push(...descLines.slice(0, maxLines), '... [+more]');
-    } else {
-      lines.push(...descLines);
-    }
-  }
-
+  const previewLength = maxPreviewLength ?? (compact ? 120 : 1500);
+  const [subject, ...description] = thoughtSegments(thought, previewLength);
+  const descLines = description.map(line => line.trim()).filter(line => !isNoise(line));
+  const maxLines = compact ? 3 : 50;
+  const lines = isNoise(subject) ? [] : [subject.trim()];
+  lines.push(...descLines.slice(0, maxLines));
+  if (descLines.length > maxLines) lines.push('... [+more]');
   return lines;
+}
+
+function thoughtSegments(thought: string | ThoughtSummary, previewLength: number): string[] {
+  const clean = (text = '') => normalizeEscapedNewlines(stripAnsi(text));
+  if (typeof thought === 'string') return compactPreview(clean(thought), previewLength).split('\n');
+  return [clean(thought.subject), ...clean(thought.description).split('\n')];
 }
 
 /**

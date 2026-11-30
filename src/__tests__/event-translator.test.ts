@@ -31,111 +31,41 @@ describe('EventTranslator (F-04)', () => {
     expect(translateNDJSONToSubagentProgress(JSON.stringify(event))).toMatchObject(expected);
   });
 
-  it('TC-EVT-01: Translate agent_start to SubagentProgress', () => {
-    const event: NDJSONEvent = {
-      event: 'agent_start',
-      role: 'runtime',
-      message: 'Inspecting container exit codes...',
-      timestamp,
-    };
-
-    const progress = translateNDJSONToSubagentProgress(event);
-    expect(progress).toEqual({
-      agentName: 'runtime',
-      state: 'running',
-      thought: 'Inspecting container exit codes...',
-    });
-  });
-
-  it('TC-EVT-02: Translate agent_tool_call to SubagentProgress', () => {
-    const event: NDJSONEvent = {
-      event: 'agent_tool_call',
-      role: 'config',
-      tool: 'k8s_get_resources',
-      args: { kind: 'configmap', namespace: 'prod' },
-      timestamp,
-    };
-
-    const progress = translateNDJSONToSubagentProgress(event);
-    expect(progress).toEqual({
-      agentName: 'config',
-      state: 'running',
-      toolCall: {
-        name: 'k8s_get_resources',
-        args: { kind: 'configmap', namespace: 'prod' },
-        status: 'running',
+  const progressCases: Array<{ event: NDJSONEvent; expected: SubagentProgress }> = [
+    {
+      event: { event: 'agent_start', role: 'runtime', message: 'Inspecting exit codes', timestamp },
+      expected: { agentName: 'runtime', state: 'running', thought: 'Inspecting exit codes' },
+    },
+    {
+      event: { event: 'agent_tool_call', role: 'config', tool: 'k8s_get_resources', args: { kind: 'configmap' }, timestamp },
+      expected: {
+        agentName: 'config', state: 'running',
+        toolCall: { name: 'k8s_get_resources', args: { kind: 'configmap' }, status: 'running' },
       },
-    });
-  });
-
-  it('TC-EVT-03: Translate agent_tool_result to SubagentProgress', () => {
-    const event: NDJSONEvent = {
-      event: 'agent_tool_result',
-      role: 'config',
-      tool: 'k8s_get_resources',
-      durationMs: 142,
-      timestamp,
-    };
-
-    const progress = translateNDJSONToSubagentProgress(event);
-    expect(progress).toEqual({
-      agentName: 'config',
-      state: 'running',
-      toolCall: {
-        name: 'k8s_get_resources',
-        args: {},
-        status: 'success',
-        output: 'completed in 142ms',
+    },
+    {
+      event: { event: 'agent_tool_result', role: 'config', tool: 'k8s_get_resources', durationMs: 142, timestamp },
+      expected: {
+        agentName: 'config', state: 'running',
+        toolCall: { name: 'k8s_get_resources', args: {}, status: 'success', output: 'completed in 142ms' },
       },
-    });
-  });
+    },
+    {
+      event: { event: 'agent_progress', role: 'resource', message: 'Evaluating memory counters', timestamp },
+      expected: { agentName: 'resource', state: 'running', thought: 'Evaluating memory counters' },
+    },
+    {
+      event: { event: 'agent_complete', role: 'runtime', summary: 'Container was OOMKilled', timestamp },
+      expected: { agentName: 'runtime', state: 'completed', result: 'Container was OOMKilled' },
+    },
+    {
+      event: { event: 'agent_failed', role: 'config', error: 'Config query failed', timestamp },
+      expected: { agentName: 'config', state: 'error', result: 'Config query failed' },
+    },
+  ];
 
-  it('TC-EVT-04: Translate agent_progress to SubagentProgress', () => {
-    const event: NDJSONEvent = {
-      event: 'agent_progress',
-      role: 'resource',
-      message: 'Evaluating cgroup v2 memory.current counters',
-      timestamp,
-    };
-
-    const progress = translateNDJSONToSubagentProgress(event);
-    expect(progress).toEqual({
-      agentName: 'resource',
-      state: 'running',
-      thought: 'Evaluating cgroup v2 memory.current counters',
-    });
-  });
-
-  it('TC-EVT-05: Translate agent_complete to SubagentProgress', () => {
-    const event: NDJSONEvent = {
-      event: 'agent_complete',
-      role: 'runtime',
-      summary: 'Container was OOMKilled with exit code 137',
-      timestamp,
-    };
-
-    const progress = translateNDJSONToSubagentProgress(event);
-    expect(progress).toEqual({
-      agentName: 'runtime',
-      state: 'completed',
-      result: 'Container was OOMKilled with exit code 137',
-    });
-  });
-
-  it('TC-EVT-06: Translate agent_failed to SubagentProgress', () => {
-    const event: NDJSONEvent = {
-      event: 'agent_failed',
-      role: 'config',
-      error: 'Secret not found: database-creds',
-      timestamp,
-    };
-
-    const progress = translateNDJSONToSubagentProgress(event);
-    expect(progress).toEqual({
-      agentName: 'config',
-      state: 'error',
-      result: 'Secret not found: database-creds',
-    });
+  it.each(progressCases)('translates $event.event to subagent progress', ({ event, expected }) => {
+    expect(translateNDJSONToSubagentProgress(event)).toEqual(expected);
   });
 
   it('TC-EVT-07: Translate diagnosis_ready to SubagentProgress with SynthesizerAgent', () => {

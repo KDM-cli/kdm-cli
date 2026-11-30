@@ -103,7 +103,7 @@ const initialUIState: UIState = {
   },
 };
 
-function uiStateReducer(state: UIState, action: UIStateAction): UIState {
+function reduceDialogs(state: UIState, action: UIStateAction): UIState | undefined {
   switch (action.type) {
     case 'SET_ACTIVE_DIALOG':
       return {
@@ -140,7 +140,13 @@ function uiStateReducer(state: UIState, action: UIStateAction): UIState {
         focusedComponent: stillHasPending ? 'confirmationQueue' : 'composer',
       };
     }
+    default:
+      return undefined;
+  }
+}
 
+function reduceCardExpansion(state: UIState, action: UIStateAction): UIState | undefined {
+  switch (action.type) {
     case 'TOGGLE_CARD_EXPANSION':
       return {
         ...state,
@@ -169,7 +175,15 @@ function uiStateReducer(state: UIState, action: UIStateAction): UIState {
 
     case 'COLLAPSE_ALL_CARDS':
       return { ...state, expandedCards: {} };
+    default:
+      return undefined;
+  }
+}
 
+function uiStateReducer(state: UIState, action: UIStateAction): UIState {
+  const updated = reduceDialogs(state, action) ?? reduceCardExpansion(state, action);
+  if (updated) return updated;
+  switch (action.type) {
     case 'SET_FOCUSED_COMPONENT':
       return { ...state, focusedComponent: action.payload };
 
