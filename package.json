@@ -47,7 +47,7 @@
   "author": "",
   "license": "AGPL-3.0-only",
   "dependencies": {
-    "@google/genai": "^1.30.0",
+    "@google/genai": "^3.8.0",
     "@kubernetes/client-node": "^1.4.0",
     "@vr_patel/tui": "^1.0.0",
     "chalk": "^6.0.0",
