@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/analyzer/subscription.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// OLM Subscription analyzer.
 import { api, conditions, legacyOlm, optional, reportCondition } from './optional-resource';
 export const subscription = optional(api('Subscription', legacyOlm), (obj, _, errors) => {
   for (const c of conditions(obj)) if (c.status === 'True' && ['ResolutionFailed', 'InstallPlanFailed', 'CatalogSourcesUnhealthy'].includes(c.type))

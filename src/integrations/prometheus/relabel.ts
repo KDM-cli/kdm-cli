@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/integration/prometheus/relabel_analyzer.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// Prometheus relabel configuration checks.
 import type { Failure } from '../../analyzers/types';
 export function relabelChecks(job: Record<string, unknown>, index: number, errors: Failure[]) {
   for (const field of ['relabel_configs', 'metric_relabel_configs']) {

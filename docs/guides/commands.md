@@ -109,7 +109,7 @@ kdm analyse [resource] [options]
 | `-n, --namespace <namespace>` | Scope Kubernetes analysis to a single namespace | All namespaces / kubeconfig default |
 | `-L, --selector <selector>` | Kubernetes label selector (e.g., `app=nginx,env=prod`) | — |
 | `-f, --filter <filter>` | Analyzer name(s) to run (repeatable) | Saved `activeFilters` or 5 core filters |
-| `--profile <name>` | Select `default`, `k8sgpt-core`, `optional-crds` or `integrations` for this scan | Saved selection |
+| `--profile <name>` | Select `default`, `core`, `optional-crds` or `integrations` for this scan | Saved selection |
 | `-o, --output <format>` | Output format: `text` or `json` | `text` |
 | `-m, --max-concurrency <number>` | Max parallel analyzers (`1`–`100`) | `10` |
 | `-s, --with-stat` | Include execution timing and analyzer statistics | `false` |

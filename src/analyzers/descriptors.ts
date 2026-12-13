@@ -10,7 +10,7 @@ export interface ResourceRequirement {
   subresource?: string;
 }
 
-export const analyzerProfiles = ['default', 'k8sgpt-core', 'optional-crds', 'integrations'] as const;
+export const analyzerProfiles = ['default', 'core', 'optional-crds', 'integrations'] as const;
 export type AnalyzerProfile = typeof analyzerProfiles[number];
 
 export interface AnalyzerDescriptor {
@@ -28,8 +28,8 @@ function resource(kind: string, apiVersion = 'v1', scope: ResourceRequirement['s
 }
 
 // Profile membership is independent of the five default filters.
-const defaults = ['default', 'k8sgpt-core'] as const;
-const core = ['k8sgpt-core'] as const;
+const defaults = ['default', 'core'] as const;
+const core = ['core'] as const;
 const gateway = 'gateway.networking.k8s.io/v1';
 
 function describe(name: string, subject: ResourceRequirement,

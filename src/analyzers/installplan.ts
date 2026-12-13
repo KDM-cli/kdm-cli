@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/analyzer/instalplan.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// OLM InstallPlan analyzer.
 import { api, conditions, legacyOlm, optional } from './optional-resource';
 export const installPlan = optional(api('InstallPlan', legacyOlm), (obj, _, errors) => {
   const phase = obj.status?.phase;

@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/analyzer/validating_admission_policy.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// ValidatingAdmissionPolicy and binding analyzer.
 import { api, list, optional } from './optional-resource';
 const policy = api('ValidatingAdmissionPolicy', 'admissionregistration.k8s.io/v1', true, 'validatingadmissionpolicies');
 

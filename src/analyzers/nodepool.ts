@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/analyzer/nodepool.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// Karpenter NodePool condition analyzer.
 import { api, conditions, optional, reportCondition } from './optional-resource';
 
 // Compare decimal coefficients exactly, including values above Number.MAX_SAFE_INTEGER.

@@ -9,7 +9,7 @@ describe('analyzer metadata', () => {
     const descriptors = registry.list().filter(a => registry.isBuiltIn(a.name)).map(a => registry.describe(a.name));
     expect(descriptors.map(d => d.name)).toEqual([...builtInDescriptors.map(d => d.name), ...registry.profile('optional-crds'), ...registry.profile('integrations')]);
     expect(registry.defaults()).toEqual(['Pod', 'Deployment', 'Service', 'PersistentVolumeClaim', 'Node']);
-    expect(builtInDescriptors.filter(d => d.profiles.includes('k8sgpt-core'))).toHaveLength(14);
+    expect(builtInDescriptors.filter(d => d.profiles.includes('core'))).toHaveLength(14);
     for (const d of descriptors) {
       expect(d.subject?.apiVersion).toBeTruthy();
       for (const alias of d.aliases) expect(registry.canonical(alias.toUpperCase())).toBe(d.name);

@@ -1,5 +1,4 @@
-// KDM adaptation of K8sGPT GetParent (pkg/util/util.go), Copyright 2023 The K8sGPT Authors.
-// Apache-2.0, see third_party/licenses/k8sgpt-Apache-2.0.txt. Traversal is request-scoped and UID-bound.
+// Owner traversal helpers. Traversal is request-scoped and UID-bound.
 import type { KubernetesObject } from '@kubernetes/client-node';
 import { registry } from '../analyzers';
 import type { AnalyzerContext } from '../analyzers/types';

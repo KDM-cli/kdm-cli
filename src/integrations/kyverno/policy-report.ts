@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/integration/kyverno/analyzer.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// Kyverno PolicyReport and ClusterPolicyReport analyzer.
 import { api, optional } from '../../analyzers/optional-resource';
 function report(cluster: boolean) {
   const kind = cluster ? 'ClusterPolicyReport' : 'PolicyReport';

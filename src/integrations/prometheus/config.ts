@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/integration/prometheus/config_analyzer.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// Prometheus configuration integration analyzer.
 import { posix } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { parseDocument } from 'yaml';

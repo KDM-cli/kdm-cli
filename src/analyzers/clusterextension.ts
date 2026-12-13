@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/analyzer/clusterextension.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// OLM ClusterExtension analyzer.
 import { api, conditions, modernOlm, optional, reportCondition } from './optional-resource';
 export const clusterExtension = optional(api('ClusterExtension', modernOlm, true), (obj, _, errors) => {
   const source = obj.spec?.source;

@@ -144,7 +144,7 @@ it('validates bounded Prometheus config without returning YAML fragments', () =>
 
 it('keeps both existing profiles intact and selects optional checks explicitly', () => {
   expect(registry.defaults()).toEqual(['Pod', 'Deployment', 'Service', 'PersistentVolumeClaim', 'Node']);
-  expect(registry.profile('k8sgpt-core')).toHaveLength(14);
+  expect(registry.profile('core')).toHaveLength(14);
   expect(registry.profile('optional-crds')).toHaveLength(12);
   expect(registry.profile('integrations')).toHaveLength(5);
 });

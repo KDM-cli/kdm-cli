@@ -327,7 +327,7 @@ describe('Phase 8 analyzers — healthy resource green paths', () => {
       name: 'ConfigMap with binary data',
       analyzer: ConfigMapAnalyzer,
       setup: () => vi.mocked(listConfigMaps).mockResolvedValueOnce([{
-        metadata: { name: 'certs', namespace: 'default', annotations:{'k8sgpt.ai/skip-usage-check':'true'} },
+        metadata: { name: 'certs', namespace: 'default', annotations:{'kdm.cli/skip-usage-check':'true'} },
         binaryData: { 'ca.crt': 'base64data' },
       } as any]),
     },

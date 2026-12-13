@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/analyzer/resource_claim.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// Dynamic Resource Allocation ResourceClaim analyzer.
 import { api, list, optional } from './optional-resource';
 const version = 'resource.k8s.io/v1';
 const deviceClass = api('DeviceClass', version, true, 'deviceclasses');

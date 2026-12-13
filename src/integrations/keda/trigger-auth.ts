@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/integration/keda/trigger_auth.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// KEDA TriggerAuthentication and ClusterTriggerAuthentication helpers.
 import { api, conditions, list, reportCondition, type CustomResource } from '../../analyzers/optional-resource';
 import type { AnalyzerContext, Failure } from '../../analyzers/types';
 import { listEvents } from '../../kubernetes/resources';

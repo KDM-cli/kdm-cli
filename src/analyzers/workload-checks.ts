@@ -84,8 +84,8 @@ export async function configUsage(cm: k.V1ConfigMap, c: AnalyzerContext, errors:
   if (
     !name ||
     name === 'kube-root-ca.crt' ||
-    annotations['k8sgpt.ai/skip-usage-check'] === 'true' ||
-    labels['k8sgpt.ai/dynamically-loaded'] === 'true' ||
+    annotations['kdm.cli/skip-usage-check'] === 'true' ||
+    labels['kdm.cli/dynamically-loaded'] === 'true' ||
     ['grafana_dashboard', 'grafana_datasource', 'prometheus_rule', 'fluentd_config'].some((key) =>
       Object.hasOwn(labels, key),
     )

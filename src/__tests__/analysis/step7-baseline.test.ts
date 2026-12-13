@@ -11,12 +11,12 @@ afterEach(() => vi.restoreAllMocks());
 
 it('opts into the 14 core checks without replacing persisted or explicit selection', () => {
   expect(resolveRequest({}).filters).toEqual(['Job']);
-  const core = resolveRequest({ profile: 'k8sgpt-core' }).filters;
+  const core = resolveRequest({ profile: 'core' }).filters;
   expect(core).toHaveLength(14);
   expect(core).toContain('MutatingWebhookConfiguration');
   expect(resolveRequest({ profile: 'default' }).filters).toEqual(registry.defaults());
-  expect(resolveRequest({ profile: 'k8sgpt-core', filters: ['Pod'] }).filters).toEqual(['Pod']);
-  expect(resolveRequest({ profile: 'k8sgpt-core', targetResource: 'pod/test' }).filters).toEqual(['Pod']);
+  expect(resolveRequest({ profile: 'core', filters: ['Pod'] }).filters).toEqual(['Pod']);
+  expect(resolveRequest({ profile: 'core', targetResource: 'pod/test' }).filters).toEqual(['Pod']);
   expect(resolveRequest({}).filters).toEqual(['Job']);
 });
 

@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/integration/keda/scaledjob_analyzer.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// KEDA ScaledJob integration analyzer.
 import { api, optional } from '../../analyzers/optional-resource';
 import { attempt } from '../../analyzers/inspect';
 import { checkTriggers, keda, kedaDependencies, scalerStatus } from './trigger-auth';

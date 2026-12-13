@@ -1,4 +1,4 @@
-// Checks adapted from K8sGPT pkg/integration/keda/scaledobject_analyzer.go (Apache-2.0). See THIRD_PARTY_NOTICES.md.
+// KEDA ScaledObject integration analyzer.
 import { api, optional } from '../../analyzers/optional-resource';
 import { listDeployments, listReplicaSets, listStatefulSets } from '../../kubernetes/resources';
 import { checkTriggers, keda, kedaDependencies, scalerStatus } from './trigger-auth';

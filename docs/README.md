@@ -7,19 +7,12 @@
 - **[CLI Command Reference](guides/commands.md)** — Complete commands, flags, Copilot slash commands, interactive TUI shortcuts, HTTP/MCP APIs, and environment variables
 - **[Coding Style & CodeScene Compliance](guides/coding-style.md)** — Code health thresholds, complexity rules, and refactoring patterns
 
-## Planning & Specs
-
-- **[Migration Plans](plan/migration/README.md)** — Index of workflow scope, architecture, source reviews and reference inventory
-- **[K8sGPT Workflow Scope](plan/migration/k8sgpt-workflow-scope-plan.md)** — Analyzer-first scanning, optional explanations and report-grounded follow-up
-- **[Earlier Multi-Agent Roadmap](plan/migration/multi-agent-implementation-plan.md)** — Historical architecture specification; current migration scope takes precedence
-
 ## Documentation Layout
 
 | Path | Purpose |
 | :--- | :--- |
 | `docs/guides/` | Concept guides, architecture internals, CLI command reference, and coding standards |
 | `docs/releases/` | Per-version release notes (`v*.md`) generated and indexed automatically |
-| `docs/plan/migration/` | Migration scope, engineering plans, source comparisons, reference inventory and historical roadmap |
 
 ---
 

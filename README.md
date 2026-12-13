@@ -216,7 +216,7 @@ kdm analyze --output json                              # Output results in struc
 
 ### Multi-Agent SRE Architecture (`--multi-agent`)
 
-Use `kdm analyze --profile k8sgpt-core` to select 14 checks for one run. Use `--profile default` for the original five checks. The optional `optional-crds` and `integrations` profiles cover admission policy, DRA, Karpenter, OLM, KEDA, Kyverno and Prometheus. Omitting the flag restores the saved filter selection.
+Use `kdm analyze --profile core` to select 14 core Kubernetes checks for one run. Use `--profile default` for the original five checks. The optional `optional-crds` and `integrations` profiles cover admission policy, DRA, Karpenter, OLM, KEDA, Kyverno and Prometheus. Omitting the flag restores the saved filter selection.
 
 Plain scans run the selected analyzers without starting AI or Python. A named workload scan resolves the root first and follows supported owner relationships by UID. For example, a Deployment scan can report failures on its differently named Pods.
 
@@ -227,8 +227,6 @@ JSON reports include `findings`, `evidence` and the existing `results`. Match a 
 Scans check API discovery and share reads within one run. The defaults allow 1,000 API calls, 15 seconds per call, 120 seconds per scan, 64 KiB per container log and 1 MiB for retained data and evidence. Denied reads and truncation reduce coverage.
 
 JSON reports include `mode` and `coverage.status`. Check coverage before interpreting the workload count. A partial, failed or cancelled scan can have zero findings and still return the legacy status `ProblemDetected`. Noninteractive scans exit with 0 for complete coverage, 1 for partial or failed collection and 130 for cancellation.
-
-See the [migration checkpoint](docs/plan/migration/checkpoint.md) for current coverage and the [master plan](docs/plan/migration/k8sgpt-master-migration-plan.md) for the investigation and remediation scope.
 
 #### CLI Flags & Configuration Options
 
@@ -463,8 +461,6 @@ KDM automatically checks for failure conditions and sends notifications when con
 - [What Is KDM?](docs/guides/what-is-kdm.md) — Introduction, core capabilities, setup, and concepts
 - [Coding Style Guide](docs/guides/coding-style.md) — Code health thresholds and style rules
 - [Documentation Index & Changelog](docs/README.md)
-- [Migration Plans](docs/plan/migration/README.md) — K8sGPT workflow scope, engineering plans and source comparisons
-- [Earlier Multi-Agent Roadmap](docs/plan/migration/multi-agent-implementation-plan.md) — Historical specification
 - [Contribution Guide](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Security Policy](SECURITY.md)

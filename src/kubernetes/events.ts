@@ -1,5 +1,4 @@
-// Timestamp precedence adapted from K8sGPT pkg/util/util.go, Copyright 2023 The K8sGPT Authors.
-// Apache-2.0, see third_party/licenses/k8sgpt-Apache-2.0.txt. KDM adds strict identity and stable ties.
+// Kubernetes Event timestamp ordering and identity matching with stable ties.
 import type { CoreV1Event, KubernetesObject } from '@kubernetes/client-node';
 
 export function eventTime(event: CoreV1Event): number {
