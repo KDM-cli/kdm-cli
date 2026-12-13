@@ -32,7 +32,6 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Configure Git
         run: |
@@ -50,11 +49,11 @@ jobs:
 
       - name: Push changes and tags
         run: git push --follow-tags
+        env:
+          SKIP_PRE_PUSH: '1'
 
       - name: Publish to npm
-        run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public --provenance
 
       - name: Get Version
         id: get_version
@@ -73,6 +72,8 @@ jobs:
       - name: Rollback release on failure
         if: failure()
         shell: bash
+        env:
+          SKIP_PRE_PUSH: '1'
         run: |
           VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync('./package.json', 'utf8')).version)")
           TAG="v$VERSION"
