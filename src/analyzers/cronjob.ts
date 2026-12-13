@@ -1,3 +1,4 @@
+import { validSchedule } from './schedule';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listCronJobs } from '../kubernetes/resources';
@@ -11,9 +12,9 @@ const checkCronJobSchedule = (cj: k8s.V1CronJob): Failure[] => {
   const failures: Failure[] = [];
   if (!cj.spec?.schedule) {
     failures.push({ text: 'CronJob has no schedule defined' });
-  }
-  if (cj.spec?.suspend) {
-    failures.push({ text: 'CronJob is suspended' });
+  } else if (!validSchedule(cj.spec.schedule)) failures.push({ text: 'Invalid CronJob schedule' });
+  if ((cj.spec?.startingDeadlineSeconds ?? 0) < 0) {
+    failures.push({ text: 'Negative starting deadline' });
   }
   return failures;
 };
@@ -40,12 +41,14 @@ export const CronJobAnalyzer: Analyzer = {
     return resources.flatMap((cj) => {
       const errors = [...checkCronJobSchedule(cj), ...checkCronJobLastSchedule(cj)];
       if (!errors.length) return [];
-      return [{
-        kind: 'CronJob',
-        name: cj.metadata?.name ?? 'unknown-cronjob',
-        namespace: cj.metadata?.namespace ?? 'default',
-        errors,
-      }];
+      return [
+        {
+          kind: 'CronJob',
+          name: cj.metadata?.name ?? 'unknown-cronjob',
+          namespace: cj.metadata?.namespace ?? 'default',
+          errors,
+        },
+      ];
     });
   },
 };

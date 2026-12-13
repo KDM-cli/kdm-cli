@@ -4,7 +4,7 @@ import { registry } from '../analyzers';
 import { getActiveFilters, rawConfigStore, setActiveFilters } from '../config/store';
 import { Checkbox } from './Checkbox';
 
-export const DEFAULT_FILTERS = ['Pod', 'Deployment', 'Service', 'PersistentVolumeClaim', 'Node'];
+export const DEFAULT_FILTERS = registry.defaults();
 
 export interface FiltersDashboardProps {
   availableAnalyzers?: string[];

@@ -57,7 +57,10 @@ kdm chat [resource]
 
 | Argument / Option | Description | Default |
 | :--- | :--- | :--- |
-| `[resource]` | Optional initial workload or question to scope or seed the Copilot session | — |
+| `[resource]` | Initial workload scope, such as `Pod/api` | — |
+| `-n, --namespace` | Namespace for Kubernetes diagnostics | Configured namespace |
+| `--explain`, `--multi-agent` | Request provider or council explanation for a scan | Scan only |
+| `--backend`, `--model`, `--anonymize` | Select the provider and model, or mask identities during diagnostics | Configured provider |
 | `-t, --tab <number>` | Initial tab index (`1`: Monitor, `2`: Agents, `3`: Diffs, `4`: Settings) | `1` |
 
 > **TTY Requirement:** `kdm copilot` requires an interactive terminal and refuses to start in CI or non-TTY environments (`CI` truthy or `GITHUB_ACTIONS=true`).
@@ -69,7 +72,9 @@ kdm chat [resource]
 | `/pods [-n <namespace>]` | Inspect live Kubernetes pods (optionally filtered to `-n <namespace>`) |
 | `/containers` | List and inspect local Docker containers |
 | `/watch` | View live workload monitoring snapshot |
-| `/analyze [pod-name]` | Run live failure diagnostics across cluster resources or `[pod-name]` |
+| `/analyze [kind/name]` | Scan the selected workload and retain its report |
+| `/ask <question>` | Ask about evidence in the current report |
+| `/rescan` | Refresh the authorized checks and start a new report version |
 | `/investigate` | Run `CodebaseInvestigatorAgent` to correlate cluster failures with local manifests/code |
 | `/diff` | Review proposed remediation YAML diffs and patch previews |
 | `/health` | Display Docker, Kubernetes, and system health snapshot |
@@ -104,10 +109,13 @@ kdm analyse [resource] [options]
 | `-n, --namespace <namespace>` | Scope Kubernetes analysis to a single namespace | All namespaces / kubeconfig default |
 | `-L, --selector <selector>` | Kubernetes label selector (e.g., `app=nginx,env=prod`) | — |
 | `-f, --filter <filter>` | Analyzer name(s) to run (repeatable) | Saved `activeFilters` or 5 core filters |
+| `--profile <name>` | Select `default`, `k8sgpt-core`, `optional-crds` or `integrations` for this scan | Saved selection |
 | `-o, --output <format>` | Output format: `text` or `json` | `text` |
 | `-m, --max-concurrency <number>` | Max parallel analyzers (`1`–`100`) | `10` |
 | `-s, --with-stat` | Include execution timing and analyzer statistics | `false` |
-| `--with-doc` | Include resource remediation documentation references | `false` |
+| `--with-doc` | Look up descriptions in the selected cluster OpenAPI schema | `false` |
+| `--interactive` | Open follow-up after the report. Requires `--explain`, a TTY and text output | Off |
+| `--exclusions <file>` | Load a JSON array of exclusion rules | Stored `exclusions` or none |
 | `--kubeconfig <path>` | Path to custom kubeconfig file | System default kubeconfig |
 | `--kubecontext <context>` | Kubernetes context name | Current context |
 | `-e, --explain` | Use configured AI provider to explain issues and suggest fixes | `false` |
@@ -118,13 +126,36 @@ kdm analyse [resource] [options]
 | `-r, --custom-headers <headers>` | Extra HTTP headers formatted as `Key:Value,Key2:Value2` | — |
 | `-c, --no-cache` | Bypass local diagnosis cache | Cache enabled |
 | `--export-audit <path>` | Write redacted incident report (`.json` or Markdown) to file | — |
-| `--multi-agent` | Run Python + Ollama Multi-Agent Council with 4-tier Fallback Ladder | Config `multi_agent` (`false`) |
+| `--multi-agent` | Run the Python and Ollama council with local rule or raw-summary fallback | Config `multi_agent` (`false`) |
 | `--council-timeout <ms>` | Python Multi-Agent Council timeout in milliseconds | `120000` (or `KDM_COUNCIL_TIMEOUT_MS`) |
 
-**Built-in Analyzer Filters (22):**
+A profile applies to one invocation. Explicit filters take precedence, and a typed target always includes its own analyzer. Without either, a profile overrides saved `activeFilters` for the run. Omit the profile to resume the saved selection. Use `--profile default` to run the original five checks even when a different selection is saved.
+
+Plain scans collect evidence. Use `--explain` to apply the stored engine preference, `--explain --backend <name>` to select a provider, or `--multi-agent` to request the council. To roll back an invocation, remove its overrides. For a binary downgrade, reinstall the previously deployed package version and retain existing configuration, audit exports and evidence. The baseline keeps the existing CLI/HTTP JSON fields alongside coverage, findings and evidence. Legacy Python callers can still submit the original one-shot payload. Explicit council scans use the versioned incident protocol and a shared wall-clock budget. A specialist can read only the observations linked to the current incident. Use an explicit rescan to collect fresh evidence.
+
+For example, run `kdm analyze Pod/api -n production --explain --interactive` and ask “Why did the container restart?” Questions use the retained observations and their evidence IDs. Use `/rescan` to collect new observations. Exit with `exit`, `quit`, `/exit`, `/quit` or Esc.
+
+Each exclusion takes a `fingerprint` copied from a result error (including its `v1:` prefix), a nonempty `reason`, and optionally `expiresAt`. A date such as `2026-12-11` covers that entire UTC day. An ISO timestamp with an offset expires at that instant. Invalid and duplicate rules fail validation. The file replaces the stored rule list for that run.
+
+The fingerprint identifies the cluster, resource group, kind, namespace, name, container and check. Checks without a specific code also include their sanitized message. Recreating a named object can therefore match the same rule. Unverified cluster identities cannot match exclusions. Suppressed findings and evidence remain in JSON and audit exports. The legacy results, problem count and suggested fixes cover visible findings.
+
+A complete scan exits 0 even when it detects workload problems. Partial or failed collection exits 1 and cancellation exits 130. Optional documentation and explanation failures have their own report status. JSON mode writes one report to stdout. Explanation requests use the selected provider and a versioned cache. Local fallback uses rules or the observed failures. With `--anonymize`, the prompt masks observed resource names and namespaces. The local report retains their original names.
+
+**Baseline analyzer filters (24)**
 - **Default 5 Core Filters**: `Pod`, `Deployment`, `Service`, `PersistentVolumeClaim`, `Node`
-- **Additional 17 Expanded Filters**: `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Job`, `CronJob`, `Ingress`, `ConfigMap`, `HorizontalPodAutoscaler`, `PodDisruptionBudget`, `NetworkPolicy`, `Events`, `Logs`, `Security`, `Storage`, `GatewayClass`, `Gateway`, `HTTPRoute`
+- **Additional 19 Expanded Filters**: `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Job`, `CronJob`, `Ingress`, `ConfigMap`, `HorizontalPodAutoscaler`, `PodDisruptionBudget`, `NetworkPolicy`, `Events`, `Logs`, `Security`, `Storage`, `GatewayClass`, `Gateway`, `HTTPRoute`, `ValidatingWebhookConfiguration`, `MutatingWebhookConfiguration`
 - **Integration Analyzers (3)**: `KEDA` (`scaledobjects`), `Kyverno` (`clusterpolicies`), `Prometheus` (`servicemonitors`)
+
+**Optional profiles**
+
+| Profile | Filters |
+| --- | --- |
+| `optional-crds` | ValidatingAdmissionPolicy, ValidatingAdmissionPolicyBinding, ResourceClaim, NodeClaim, NodePool, ClusterCatalog, ClusterExtension, ClusterServiceVersion, Subscription, InstallPlan, CatalogSource, OperatorGroup |
+| `integrations` | ScaledObject, ScaledJob, PolicyReport, ClusterPolicyReport, PrometheusConfig |
+
+Each filter can run individually. A cluster with only Karpenter installed can use `kdm analyze -f NodeClaim -f NodePool`. A profile requests every listed check, so unavailable APIs affect coverage. Missing status alone does not establish a failed workload. KDM evaluates conditions against the object generation when supplied.
+
+KEDA checks Secret key presence in the TriggerAuthentication namespace. For ClusterTriggerAuthentication it verifies the referenced auth object. Kyverno report checks support the served `wgpolicyk8s.io/v1alpha2` API. PrometheusConfig reads mounted ConfigMap or Secret configuration, including gzip, up to 256 KiB after decompression. It checks YAML structure, scrape jobs and selected relabel rules. Evidence records the validator and counts. Full Prometheus semantic validation, external scrape files and generated configurations on unsupported volume sources are outside this validator’s coverage. The original KEDA, Kyverno and Prometheus filters remain available.
 
 **Examples:**
 

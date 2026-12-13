@@ -13,7 +13,7 @@
   },
   "homepage": "https://github.com/KDM-cli/kdm-cli#readme",
   "engines": {
-    "node": ">=20"
+    "node": "^22.18.0 || >=24.0.0"
   },
   "bin": {
     "kdm": "./bin/kdm.js"
@@ -45,7 +45,7 @@
     "devops"
   ],
   "author": "",
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
   "dependencies": {
     "@google/genai": "^1.30.0",
     "@kubernetes/client-node": "^1.4.0",

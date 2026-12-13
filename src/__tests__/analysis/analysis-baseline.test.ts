@@ -264,28 +264,19 @@ describe('Baseline Pipeline Regression Tests', () => {
     expect(resolvedOllama).toBe('ollama');
   });
 
-  it('passes the configured Ollama URL to the Python council', async () => {
+  it('uses the selected Ollama provider directly unless council was requested', async () => {
     registry.clear();
     registry.register(createMockAnalyzer('Pod', [OOM_KILLED_FIXTURE]));
     setAIConfig({ providers: [{ name: 'ollama', model: 'gemma:2b', baseUrl: 'http://ollama.remote:11434' }] });
-    vi.mocked(isPythonAgentAvailable).mockResolvedValueOnce(true);
-    vi.mocked(runPythonAgentCouncil).mockResolvedValueOnce({
-      confidence: 'high',
-      rootCause: 'test cause',
-      bestSolution: { actionTitle: 'test fix', steps: [] },
-      findings: [],
+    mockGetCompletion.mockResolvedValueOnce('Direct explanation');
+    const output = await runAnalysis({ filters: ['Pod'], explain: true, backend: 'ollama', noCache: true });
+    expect(output.results[0].details).toBe('Direct explanation');
+    expect(probesModule.checkCouncilDependencies).not.toHaveBeenCalled();
+    vi.mocked(runAgentCouncilProcess).mockResolvedValueOnce({
+      confidence: 'high', rootCause: 'test cause', bestSolution: { actionTitle: 'test fix', steps: [] }, findings: [],
     } as any);
-
-    await runAnalysis({
-      filters: ['Pod'],
-      explain: true,
-      backend: 'ollama',
-      noCache: true,
-    });
-
-    expect(runPythonAgentCouncil).toHaveBeenCalledWith(expect.objectContaining({
-      baseUrl: 'http://ollama.remote:11434',
-    }));
+    await runAnalysis({ filters: ['Pod'], multiAgent: true });
+    expect(runAgentCouncilProcess).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'http://ollama.remote:11434' }));
   });
 
   // ─── Test 6: Feature Flag Toggle ─────────────────────────────────────────
@@ -306,7 +297,7 @@ describe('Baseline Pipeline Regression Tests', () => {
     expect(legacyResult.status).toBe('ProblemDetected');
     expect(legacyResult.results[0].details).toBe(OOM_KILLED_LLM_RESPONSE);
 
-    // Test 2: With env var flag set, pipeline still works (falls through to legacy)
+    // With explanation intent and no explicit backend, use the environment preference.
     process.env.KDM_MULTI_AGENT = 'true';
     vi.mocked(runAgentCouncilProcess).mockResolvedValue({
       confidence: 'high',
@@ -318,7 +309,6 @@ describe('Baseline Pipeline Regression Tests', () => {
     const multiAgentResult = await runAnalysis({
       filters: ['Pod'],
       explain: true,
-      backend: 'openai',
       noCache: true,
     });
     // Multi-agent mode uses council output instead of the legacy single-prompt response.

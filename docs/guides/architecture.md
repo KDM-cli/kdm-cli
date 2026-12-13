@@ -19,7 +19,7 @@ flowchart TD
     Entry -->|"kdm serve --http"| HTTP["HTTP Server (127.0.0.1:8080)"]
     Entry -->|"show / health / watch / logs / ..."| Dashboards["TUI & CLI Subcommands"]
 
-    Analysis --> Analyzers["Analyzer Registry (22 Built-in + 3 Integrations + Custom)"]
+    Analysis --> Analyzers["Analyzer Registry (24 Built-in + 3 Integrations + Custom)"]
     Analyzers --> K8sAPI["Kubernetes API (@kubernetes/client-node)"]
     Analysis --> Cache["FileCacheProvider (src/cache/)"]
 
@@ -67,9 +67,9 @@ When you run `kdm analyze` (either directly in CLI/JSON mode or via interactive 
 
 ### 2. Concurrent Analyzer Execution
 - Resolved analyzers from `src/analyzers/index.ts` execute in bounded concurrency batches controlled by `-m / --max-concurrency` (default `10`, clamped to `1..100`).
-- **Built-in Kubernetes Analyzers (22)**:
+- **Built-in Kubernetes Analyzers (24)**:
   - Core (5): `Pod`, `Deployment`, `Service`, `PersistentVolumeClaim`, `Node`
-  - Expanded (17): `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Job`, `CronJob`, `Ingress`, `ConfigMap`, `HorizontalPodAutoscaler`, `PodDisruptionBudget`, `NetworkPolicy`, `Events`, `Logs`, `Security`, `Storage`, `GatewayClass`, `Gateway`, `HTTPRoute`
+  - Expanded (19): `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Job`, `CronJob`, `Ingress`, `ConfigMap`, `HorizontalPodAutoscaler`, `PodDisruptionBudget`, `NetworkPolicy`, `Events`, `Logs`, `Security`, `Storage`, `GatewayClass`, `Gateway`, `HTTPRoute`, `ValidatingWebhookConfiguration`, `MutatingWebhookConfiguration`
 - **Integration Analyzers (3)** (`src/integrations/integrations.ts`): `KEDA` (`scaledobjects`), `Kyverno` (`clusterpolicies`), and `Prometheus` (`servicemonitors`).
 - **Custom Analyzers**: User-registered external commands (`--command`) or HTTP endpoints (`--url`) managed via `kdm custom-analyzer`.
 

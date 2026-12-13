@@ -184,7 +184,7 @@ describe('Kubernetes analyzers', () => {
     expect(results).toHaveLength(1);
     const errors = results[0].errors.map((error) => error.text).join('\n');
     expect(errors).toContain("Service target port 'http-port' appears unresolved");
-    expect(errors).toContain('Service target port 9090 appears unresolved');
+    expect(errors).not.toContain('Service target port 9090 appears unresolved');
   });
 
   it('detects pending PVCs without a storage class and status failure conditions', async () => {

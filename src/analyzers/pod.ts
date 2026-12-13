@@ -1,3 +1,4 @@
+import { inspect, warning } from './inspect';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listPods } from '../kubernetes/resources';
@@ -7,6 +8,14 @@ const WAITING_FAILURE_REASONS = new Set([
   'CrashLoopBackOff',
   'ImagePullBackOff',
   'ErrImagePull',
+  'PreCreateHookError',
+  'PreStartHookError',
+  'ImageInspectError',
+  'InvalidImageName',
+  'CreateContainerError',
+  'RunContainerError',
+  'ErrImageNeverPull',
+  'ContainerCannotRun',
   'CreateContainerConfigError',
 ]);
 
@@ -43,9 +52,11 @@ const checkPodScheduling = (pod: k8s.V1Pod): Failure[] => {
   if (pod.status?.phase !== 'Pending') return [];
   const scheduled = pod.status?.conditions?.find((condition) => condition.type === 'PodScheduled');
   if (scheduled?.status === 'False') {
-    return [{
-      text: `Pod is pending and unschedulable${scheduled.reason ? `: ${scheduled.reason}` : ''}${scheduled.message ? ` - ${scheduled.message}` : ''}`,
-    }];
+    return [
+      {
+        text: `Pod is pending and unschedulable${scheduled.reason ? `: ${scheduled.reason}` : ''}${scheduled.message ? ` - ${scheduled.message}` : ''}`,
+      },
+    ];
   }
   return [];
 };
@@ -65,14 +76,35 @@ const checkSingleContainerState = (status: k8s.V1ContainerStatus): Failure[] => 
     });
   }
 
-  if (!status.ready) {
+  const terminated = status.state?.terminated;
+  for (const [when, state] of [
+    ['current', terminated],
+    ['previous', status.lastState?.terminated],
+  ] as const) {
+    if (!state || (state.exitCode === 0 && state.reason !== 'OOMKilled')) continue;
+    failures.push({
+      code: when + '-termination',
+      severity: when === 'current' ? 'error' : 'info',
+      text:
+        'Container ' +
+        status.name +
+        ' ' +
+        when +
+        ' termination, exit ' +
+        state.exitCode +
+        ' ' +
+        (state.reason ?? '') +
+        (state.finishedAt ? ' at ' + new Date(state.finishedAt).toISOString() : ''),
+    });
+  }
+  if (!status.ready && !terminated && !failures.length) {
     failures.push({ text: `Container ${status.name} is not ready` });
   }
 
   if ((status.restartCount ?? 0) > RESTART_WARNING_THRESHOLD) {
     failures.push({ text: `Container ${status.name} restarted ${status.restartCount} times` });
   }
-  return failures;
+  return failures.map((f) => ({ ...f, container: status.name }));
 };
 
 /**
@@ -83,10 +115,9 @@ const checkSingleContainerState = (status: k8s.V1ContainerStatus): Failure[] => 
  */
 const checkContainerStates = (pod: k8s.V1Pod): Failure[] => {
   if (pod.status?.phase === 'Succeeded') return [];
-  return [
-    ...(pod.status?.initContainerStatuses ?? []),
-    ...(pod.status?.containerStatuses ?? []),
-  ].flatMap(checkSingleContainerState);
+  return [...(pod.status?.initContainerStatuses ?? []), ...(pod.status?.containerStatuses ?? [])].flatMap(
+    checkSingleContainerState,
+  );
 };
 
 /**
@@ -107,15 +138,15 @@ export const PodAnalyzer: Analyzer = {
   name: 'Pod',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const pods = await listPods(context);
-    return pods.flatMap((pod) => {
-      const errors = getPodFailures(pod);
-      if (!errors.length) return [];
-      return [{
-        kind: 'Pod',
-        name: podName(pod),
-        namespace: podNamespace(pod),
-        errors,
-      }];
-    });
+    return inspect(
+      context,
+      'Pod',
+      pods,
+      (pod) => getPodFailures(pod),
+      (p, c, e) =>
+        p.status?.phase !== 'Succeeded' && (e.length || p.status?.phase === 'Pending') && c.reads
+          ? warning('Pod', p, c, e)
+          : Promise.resolve(),
+    );
   },
 };

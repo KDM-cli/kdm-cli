@@ -1,6 +1,12 @@
-import { Command } from 'commander';
+import { analyzerProfiles } from '../analyzers/descriptors';
+import { DiagnosticFollowUp } from '../ui/DiagnosticFollowUp';
+import { DiagnosticSession } from '../analysis/diagnostic-session';
+import { readFileSync } from 'node:fs';
+import { Command, Option } from 'commander';
 import chalk from 'chalk';
+import { clean } from '../analysis/evidence';
 import { runAnalysis } from '../analysis/analysis';
+import { canonicalFilter } from '../analysis/request';
 import { formatJsonOutput, formatTextOutput } from '../analysis/output';
 import type { AnalysisOptions } from '../analysis/types';
 import { createSpinner } from '../ui/spinner';
@@ -65,6 +71,9 @@ const parseCouncilTimeout = (value: string): number => {
  * @returns Configured AnalysisOptions.
  */
 const buildAnalysisOptions = (options: any, signal: AbortSignal): AnalysisOptions => ({
+  exclusions: options.exclusions ? JSON.parse(readFileSync(options.exclusions, 'utf8')) : undefined,
+  followUp: Boolean(options.interactive),
+  profile: options.profile,
   filters: options.filter?.length ? options.filter : undefined,
   namespace: options.namespace,
   labelSelector: options.selector,
@@ -147,13 +156,17 @@ async function handleExportAudit(
 ): Promise<void> {
   const primaryResult = result.results?.[0];
   const target = resolveIncidentTarget(primaryResult, runOpts);
-  const consensus = resolveConsensus(primaryResult, result.problems || 0);
+  const consensus = result.coverage && result.coverage.status !== 'complete'
+    ? { rootCause: 'Scan ' + result.coverage.status + '. ' + result.errors.join(' '), confidence: 'low' as const }
+    : result.counts?.suppressed && !result.counts.visible
+      ? { rootCause: 'All detected findings are suppressed', confidence: 'high' as const }
+      : resolveConsensus(primaryResult, result.problems || 0);
 
   const session: IncidentAuditSession = {
     sessionId: `an-${Date.now()}`,
     cliVersion: '4.0.0',
     target,
-    evidence: result.results?.flatMap((r: any) => r.evidence || []) || {},
+    evidence: { observations: result.evidence, findings: result.findings, counts: result.counts, coverage: result.coverage },
     toolCalls: result.toolCalls || [],
     consensus,
   };
@@ -177,10 +190,12 @@ const handleAnalysisError = (
   output: AnalysisOptions['output'],
   spinner: ReturnType<typeof createSpinner> | null,
 ): void => {
-  const errMsg = (error as Error).message || String(error);
+  const errMsg = clean((error as Error).message || String(error));
   spinner?.fail(`Analysis failed: ${errMsg}`);
   if (output === 'json') {
-    logger.error(JSON.stringify({ error: errMsg }, null, 2));
+    logger.error(errMsg);
+    console.log(formatJsonOutput({ errors: [errMsg], status: 'ProblemDetected', problems: 0, results: [],
+      coverage: { status: 'failed', checks: [], limitations: [errMsg] } }));
   } else {
     logger.error(chalk.red(`Analysis failed: ${errMsg}`));
   }
@@ -203,7 +218,7 @@ function normalizeResourceOptions(resourceOrOptions: any, optionsOrCommand?: any
     const parts = trimmed.split('/');
     if (parts.length === 2) {
       const rawKind = parts[0];
-      const kind = rawKind.charAt(0).toUpperCase() + rawKind.slice(1).toLowerCase();
+      const kind = canonicalFilter(rawKind);
       rawOptions.filter = rawOptions.filter || [];
       if (!rawOptions.filter.includes(kind)) {
         rawOptions.filter.push(kind);
@@ -239,25 +254,41 @@ async function handleAnalyze(resourceOrOptions: any, optionsOrCommand?: any): Pr
     output = parseOutput(options.output);
     const runOpts = buildAnalysisOptions(options, abortController.signal);
 
+    if (runOpts.followUp && (!runOpts.interactive || !runOpts.explain)) {
+      throw new Error('--interactive requires --explain, text output and an interactive terminal');
+    }
     if (!runOpts.interactive) {
       const result = await runAnalysis(runOpts);
       if (options.exportAudit) {
         await handleExportAudit(options.exportAudit, runOpts, result);
       }
       printAnalysisResult(result, output);
+      if (result.coverage && result.coverage.status !== 'complete') {
+        process.exitCode = result.coverage.status === 'cancelled' ? 130 : 1;
+      }
       return;
     }
 
     spinner = createSpinner('Analyzing Kubernetes resources...').start();
     const result = await runAnalysis(runOpts);
     spinner.stop('Analysis complete');
+    if (result.coverage && result.coverage.status !== 'complete') process.exitCode = result.coverage.status === 'cancelled' ? 130 : 1;
 
     if (options.exportAudit) {
       await handleExportAudit(options.exportAudit, runOpts, result);
     }
 
-    process.stdout.write('\x1Bc');
-    const app = render(React.createElement(AnalyzeDashboard, { initialOptions: runOpts, initialResult: result }));
+    if (runOpts.followUp) {
+      printAnalysisResult(result, output);
+      if (runOpts.signal?.aborted) return;
+      const chat = render(React.createElement(DiagnosticFollowUp, {
+        session: new DiagnosticSession(result, runOpts), signal: abortController.signal,
+        onExit: () => { abortController.abort(); chat.unmount(); },
+      }));
+      await chat.waitUntilExit();
+      return;
+    }
+    const app = render(React.createElement(AnalyzeDashboard, { initialOptions: runOpts, initialResult: result }), { alternateScreen: true });
     await app?.waitUntilExit?.();
   } catch (error) {
     handleAnalysisError(error, output, spinner);
@@ -277,11 +308,13 @@ export const registerAnalyzeCommand = (program: Command) => {
     .description('Analyze Kubernetes resources for common workload problems')
     .option('-n, --namespace <namespace>', 'Namespace to analyze')
     .option('-L, --selector <selector>', 'Label selector to filter Kubernetes resources')
+    .addOption(new Option('--profile <name>', 'Select a built-in analyzer profile for this scan').choices([...analyzerProfiles]))
     .option('-f, --filter <filter>', 'Analyzer filter to run, such as Pod or Deployment', collectFilter, [])
     .option('-o, --output <format>', 'Output format: text or json', 'text')
     .option('-m, --max-concurrency <number>', 'Maximum number of analyzers to run concurrently', '10')
     .option('-s, --with-stat', 'Print analyzer execution stats')
-    .option('--with-doc', 'Reserve Kubernetes documentation lookup for analyzer output')
+    .option('--exclusions <file>', 'JSON file of fingerprint, reason and optional expiresAt rules')
+    .option('--with-doc', 'Include descriptions from the selected cluster OpenAPI schema')
     .option('--kubeconfig <path>', 'Path to kubeconfig file')
     .option('--kubecontext <context>', 'Kubernetes context to use')
     .option('-e, --explain', 'Enable AI-powered explanations for detected problems')
@@ -292,6 +325,7 @@ export const registerAnalyzeCommand = (program: Command) => {
     .option('-r, --custom-headers <headers>', 'Custom HTTP headers (Key:Value,Key2:Value2)', parseCustomHeaders, {})
     .option('-c, --no-cache', 'Skip cache for AI explanations')
     .option('--export-audit <path>', 'Export sanitized incident audit trail to a JSON file')
+    .option('--interactive', 'Ask follow-up questions about the report (requires --explain and a TTY)')
     .option('--multi-agent', 'Enable experimental multi-agent SRE council')
     .option('--council-timeout <ms>', 'Maximum council runtime in milliseconds', parseCouncilTimeout)
     .action(handleAnalyze);

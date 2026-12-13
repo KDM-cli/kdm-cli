@@ -30,4 +30,4 @@ This project is modular and built on modern tooling:
    *(Note: This fires up `vitest run --pool=forks` with coverage via `@vitest/coverage-v8`, after automatically rebuilding the TypeScript source.)*
 
 ### ⚖️ Open Source & Licensing Safeguard
-This project is proudly protected under the **AGPL-3.0 License**. Because it is a standalone CLI execution tool, running, extending, or contributing to this codebase **does not** impact or "infect" your external proprietary or commercial enterprise apps. Your code remains yours, and we promise transparent attribution!
+This project is released under the **MIT License**. Please preserve existing copyright and license notices when extending or contributing to this codebase.

@@ -39,7 +39,7 @@ class RuntimeLogAgent(BaseSpecialistAgent):
         """Establish the persona, boundaries, and JSON output schema for the runtime specialist."""
         return (
             "You are a Senior Linux & Container Runtime Diagnostics Specialist.\n"
-            "Focus on exit codes (137 OOM, 1 Crash, 126 Exec, 143 SIGTERM), signals, and container logs.\n"
+            "Focus on exit codes (137 SIGKILL, 1 Crash, 126 Exec, 143 SIGTERM), signals, and container logs.\n"
             "If previous logs are unavailable, explicitly note no crash log was persisted.\n"
             "If no runtime crash or fatal signal is detected, report healthy with confidence 'low' and empty hypotheses.\n"
             "Return ONLY valid JSON:\n"

@@ -25,6 +25,16 @@ import * as factoryModule from '../ai/factory';
 import { logger } from '../utils/logger';
 import { clearConfig, setAIConfig } from '../config/store';
 
+// Keep failure injection independent of the user's persisted provider settings.
+vi.mock('conf', () => ({
+  default: class {
+    store: Record<string, unknown> = {};
+    set(key: string, value: unknown) { this.store[key] = value; }
+    get(key: string) { return this.store[key]; }
+    clear() { this.store = {}; }
+  },
+}));
+
 // ─── Test Fixtures & Helpers ──────────────────────────────────────────────────
 
 function createProblemResult(
@@ -70,6 +80,7 @@ async function explainDegradedProblem(
 
   const result = createProblemResult(kind, name, failureText);
   await explainSingleResult({
+    useCouncil: true,
     result,
     backend: 'ollama',
     language: 'english',
@@ -170,7 +181,8 @@ describe('Graceful Degradation & Fallback Ladder (Phase 18)', () => {
       expect(result.fallbackReason).toContain('Python 3');
       expect(result.details).toContain('✔ Root Cause Identified: Container Out-Of-Memory (OOMKilled)');
       expect(result.details).toContain("Exit code 137 detected in container 'checkout'");
-      expect(result.details).toContain('Memory limit 256Mi exceeded');
+      expect(result.details).toContain('Reported memory limit: 256Mi');
+      expect(result.details).not.toContain('512Mi');
       expect(result.details).toContain('Confidence: 100%');
       expect(loggerWarnSpy).toHaveBeenCalledWith(
         expect.stringContaining('Python 3 or ollama package is not available')
@@ -230,7 +242,7 @@ describe('Graceful Degradation & Fallback Ladder (Phase 18)', () => {
       );
     });
 
-    it('simulates inconclusive rule match with cloud AI available -> degrades to Step 3 (Legacy AI)', async () => {
+    it('keeps local-only egress when a cloud credential is configured', async () => {
       setAIConfig({
         providers: [
           { name: 'ollama', model: 'llama3.1' },
@@ -250,9 +262,8 @@ describe('Graceful Degradation & Fallback Ladder (Phase 18)', () => {
 
       const result = await explainDegradedProblem('Pod', 'custom-service', UNKNOWN_FAILURE);
 
-      expect(result.fallbackBadge).toBe('LEGACY CLOUD AI');
-      expect(result.fallbackStep).toBe('legacy_ai');
-      expect(result.details).toContain('OpenAI Cloud Diagnosis');
+      expect(result.fallbackStep).toBe('raw_summary');
+      expect(mockOpenAiClient.getCompletion).not.toHaveBeenCalled();
     });
 
     it('simulates inconclusive rules and zero AI available -> degrades to Step 4 (Raw K8s Summary)', async () => {
@@ -286,6 +297,7 @@ describe('Graceful Degradation & Fallback Ladder (Phase 18)', () => {
       const output = await runAnalysis({
         filters: ['Pod'],
         explain: true,
+        multiAgent: true,
         backend: 'ollama',
         noCache: true,
       });

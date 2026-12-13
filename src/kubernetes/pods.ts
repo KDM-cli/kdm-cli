@@ -70,73 +70,28 @@ export interface K8sClusterStats {
   source: 'metrics-server' | 'requests' | 'N/A';
 }
 
-/**
- * Parses a Kubernetes CPU quantity (e.g., "450m", "2", "125000000n") into millicores.
- * @param q The CPU quantity representation as a string or number.
- * @returns The parsed CPU value in millicores.
- */
-export function parseK8sCpuQuantity(q: string | number): number {
-  if (typeof q === 'number') return q * 1000;
-  if (!q) return 0;
-  const match = q.trim().match(/^([0-9.]+)([a-zA-Z]*)$/);
+// Monitoring displays use floating point. Do not use these rounded values for quota enforcement.
+const scales: Record<string,number> = {
+  '':1,n:1e-9,u:1e-6,m:1e-3,k:1e3,M:1e6,G:1e9,T:1e12,P:1e15,E:1e18,
+  Ki:2**10,Mi:2**20,Gi:2**30,Ti:2**40,Pi:2**50,Ei:2**60,
+};
+
+function quantity(q:string|number,unit:number) {
+  const match=String(q).trim().match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+))([eE][+-]?\d+|[a-zA-Z]*)$/);
   if (!match) return 0;
-  const val = parseFloat(match[1]);
-  const suffix = match[2];
-  switch (suffix) {
-    case 'n':
-      return val / 1000000; // nanocores to millicores
-    case 'u':
-      return val / 1000; // microcores to millicores
-    case 'm':
-      return val;
-    case '':
-      return val * 1000; // cores to millicores
-    default:
-      return 0;
+  const [,value,suffix]=match;
+  // Scale subunits by integer division to preserve exact whole millicores.
+  const divisor = ({ n: 1e9, u: 1e6, m: 1e3 } as Record<string, number>)[suffix];
+  if (divisor) {
+    const converted = Number(value) / (divisor / unit);
+    return Number.isFinite(converted) ? converted : 0;
   }
+  const result=/^[eE][+-]?\d+$/.test(suffix) ? Number(value+suffix)*unit : Number(value)*(scales[suffix]*unit);
+  return Number.isFinite(result) ? result : 0;
 }
 
-/**
- * Parses a Kubernetes memory quantity (e.g., "1Gi", "512Mi", "2k") into bytes.
- * @param q The memory quantity representation as a string or number.
- * @returns The parsed memory value in bytes.
- */
-export function parseK8sMemoryQuantity(q: string | number): number {
-  if (typeof q === 'number') return q;
-  if (!q) return 0;
-  const match = q.trim().match(/^([0-9.]+)([a-zA-Z]*)$/);
-  if (!match) return 0;
-  const val = parseFloat(match[1]);
-  const suffix = match[2];
-
-  if (suffix === '') {
-    return val;
-  }
-  
-  const binaryPower: Record<string, number> = {
-    Ki: 1024,
-    Mi: 1024 * 1024,
-    Gi: 1024 * 1024 * 1024,
-    Ti: 1024 * 1024 * 1024 * 1024,
-    Pi: 1024 * 1024 * 1024 * 1024 * 1024,
-  };
-  
-  const decimalPower: Record<string, number> = {
-    k: 1000,
-    M: 1000 * 1000,
-    G: 1000 * 1000 * 1000,
-    T: 1000 * 1000 * 1000 * 1000,
-    P: 1000 * 1000 * 1000 * 1000 * 1000,
-  };
-
-  if (suffix in binaryPower) {
-    return val * binaryPower[suffix];
-  }
-  if (suffix in decimalPower) {
-    return val * decimalPower[suffix];
-  }
-  return 0;
-}
+export function parseK8sCpuQuantity(q:string|number) { return quantity(q,1000); }
+export function parseK8sMemoryQuantity(q:string|number) { return quantity(q,1); }
 
 /**
  * Formats a byte number to binary-scaled string (e.g. "2GiB").
@@ -147,7 +102,7 @@ export const formatK8sBytes = (bytes: number): string => {
   if (bytes <= 0) return '0B';
   const k = 1024;
   const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  const i = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1));
   const num = bytes / Math.pow(k, i);
   return `${parseFloat(num.toFixed(1))}${sizes[i]}`;
 };

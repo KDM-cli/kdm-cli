@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import { checkDockerConnection } from '../docker/client';
 import { checkK8sConnection } from '../kubernetes/client';
 import { checkMinikubeConnection } from '../minikube/client';
+import { registerRemediateCommand } from './remediate';
 import { registerShowCommand } from './show';
 import { registerHealthCommand } from './health';
 import { registerWatchCommand } from './watch';
@@ -29,6 +30,7 @@ program
 
 // Register modular commands
 registerShowCommand(program);
+registerRemediateCommand(program);
 registerHealthCommand(program);
 registerWatchCommand(program);
 registerLogsCommand(program);

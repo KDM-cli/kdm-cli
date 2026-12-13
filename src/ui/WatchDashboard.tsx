@@ -1,3 +1,5 @@
+import { runAnalysis } from '../analysis/analysis';
+import { formatTextOutput } from '../analysis/output';
 import React, { useState, useEffect } from 'react';
 import { Box, Text, useInput, useApp } from 'ink';
 import { getRunningPods, PodData, getK8sClusterStats, K8sClusterStats } from '../kubernetes/pods';
@@ -168,13 +170,12 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
     setRunningAi(true);
     setAiDiagnosis(null);
     try {
-      let failureDetails = '';
       if ('namespace' in res) {
-        failureDetails = `Namespace: ${res.namespace}, Status: ${res.status}, Restarts: ${res.restarts}`;
-      } else {
-        failureDetails = `State: ${res.state}, Status: ${res.status}`;
+        const report = await runAnalysis({ targetResource: 'Pod/' + res.name, namespace: res.namespace, explain: true });
+        setAiDiagnosis(formatTextOutput(report));
+        return;
       }
-
+      const failureDetails = `State: ${res.state}, Status: ${res.status}`;
       const prompt = [
         `Simplify the following monitor failure message and provide a solution.`,
         `Provide the most likely root cause and a recommended fix.`,

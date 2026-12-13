@@ -2,7 +2,10 @@ import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listNodes } from '../kubernetes/resources';
 
-const PRESSURE_CONDITIONS = new Set(['MemoryPressure', 'DiskPressure', 'PIDPressure', 'NetworkUnavailable']);
+const PRESSURE_CONDITIONS = new Set(['MemoryPressure', 'DiskPressure', 'PIDPressure', 'NetworkUnavailable','ContainerRuntimeUnhealthy','CorruptDockerOverlay2','CperHardwareErrorFatal',
+  'DiskBadBlock','FrequentContainerdRestart','FrequentDockerRestart','FrequentKubeletRestart','FrequentUnregisterNetDevice',
+  'KernelDeadlock','KubeProxyUnhealthy','KubeletUnhealthy','NTPProblem','ReadonlyFilesystem','XfsShutdown',
+  'ContainerRuntimeProblem','FilesystemCorruptionProblem','KubeletProblem','VMEventScheduled']);
 
 /**
  * Resolves the name of the Node, defaulting to 'unknown-node' if missing.
@@ -33,9 +36,11 @@ const checkNodeReady = (node: k8s.V1Node): Failure | null => {
 const getPressureFailures = (node: k8s.V1Node): Failure[] => {
   const failures: Failure[] = [];
   for (const condition of node.status?.conditions ?? []) {
-    if (PRESSURE_CONDITIONS.has(condition.type) && condition.status === 'True') {
+    const positive=['AcceleratedHardwareReady','ContainerRuntimeReady','KernelReady','NetworkingReady','StorageReady'];
+    if ((PRESSURE_CONDITIONS.has(condition.type) && condition.status !== 'False') ||
+        (positive.includes(condition.type) && condition.status !== 'True')) {
       failures.push({
-        text: `Node condition ${condition.type} is True${condition.message ? `: ${condition.message}` : ''}`,
+        text: `Node condition ${condition.type} is ${condition.status}${condition.message ? `: ${condition.message}` : ''}`,
       });
     }
   }
@@ -49,7 +54,7 @@ const getPressureFailures = (node: k8s.V1Node): Failure[] => {
  */
 const getUnschedulableFailure = (node: k8s.V1Node): Failure | null => {
   if (node.spec?.unschedulable) {
-    return { text: 'Node is marked unschedulable' };
+    return { severity:'info', text: 'Node is marked unschedulable' };
   }
   return null;
 };

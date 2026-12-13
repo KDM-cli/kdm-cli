@@ -17,8 +17,7 @@ const ERROR_PATTERNS = [
  * @param line The log line to check.
  * @returns True if the line contains an error pattern.
  */
-const isErrorLine = (line: string): boolean =>
-  ERROR_PATTERNS.some((pattern) => pattern.test(line));
+const isErrorLine = (line: string): boolean => ERROR_PATTERNS.some((pattern) => pattern.test(line));
 
 /**
  * Scans log text for error pattern matches, returning the first few matches as failures.
@@ -50,7 +49,16 @@ const analyzeContainerLogs = async (
   context: AnalyzerContext,
 ): Promise<Failure[]> => {
   const log = await readPodLog(podName, namespace, containerName, context);
-  return scanLogForErrors(log, containerName);
+  const failures = scanLogForErrors(log, containerName);
+  for (const failure of failures) {
+    context.containers?.set(failure, containerName);
+    if (context.previous) {
+      failure.previous = true;
+      failure.code = 'previous-log';
+      failure.text = 'Previous ' + failure.text;
+    }
+  }
+  return failures;
 };
 
 /**
@@ -59,16 +67,29 @@ const analyzeContainerLogs = async (
  * @param context Analyzer context options.
  * @returns Array of failures found across all containers.
  */
-const analyzePodLogs = async (
-  pod: k8s.V1Pod,
-  context: AnalyzerContext,
-): Promise<Failure[]> => {
+const analyzePodLogs = async (pod: k8s.V1Pod, context: AnalyzerContext): Promise<Failure[]> => {
   const allErrors: Failure[] = [];
   const podName = pod.metadata?.name ?? '';
   const namespace = pod.metadata?.namespace ?? 'default';
-  for (const container of pod.spec?.containers ?? []) {
-    const errors = await analyzeContainerLogs(podName, namespace, container.name, context);
-    allErrors.push(...errors);
+  const statuses = [...(pod.status?.initContainerStatuses ?? []), ...(pod.status?.containerStatuses ?? [])];
+  for (const container of [...(pod.spec?.initContainers ?? []), ...(pod.spec?.containers ?? [])]) {
+    const status = statuses.find((s) => s.name === container.name);
+    if (status?.state?.terminated?.exitCode === 0 && !status.restartCount) continue;
+    for (const previous of status?.restartCount ? [false, true] : [false]) {
+      context.signal?.throwIfAborted();
+      try {
+        allErrors.push(
+          ...(await analyzeContainerLogs(podName, namespace, container.name, {
+            ...context,
+            previous,
+            podUid: pod.metadata?.uid,
+          })),
+        );
+      } catch (error) {
+        if (!context.reportReadError) throw error;
+        context.reportReadError(`logs ${namespace}/${podName}/${container.name}`, error);
+      }
+    }
   }
   return allErrors;
 };
@@ -80,7 +101,9 @@ const analyzePodLogs = async (
  */
 const isPodUnhealthy = (pod: k8s.V1Pod): boolean =>
   pod.status?.phase === 'Failed' ||
-  (pod.status?.containerStatuses?.some((cs) => !cs.ready) ?? false);
+  [...(pod.status?.initContainerStatuses ?? []), ...(pod.status?.containerStatuses ?? [])].some(
+    (cs) => cs.restartCount > 0 || (!cs.ready && cs.state?.terminated?.exitCode !== 0),
+  );
 
 /**
  * Builds the AnalyzerResult object for a pod with error logs.

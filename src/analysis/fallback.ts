@@ -16,7 +16,6 @@ import { logger } from '../utils/logger';
 import { RuleEngine } from '../rules';
 import type { RuleMatch } from '../rules/types';
 import { createAIClient } from '../ai/factory';
-import { getAIConfig } from '../config/store';
 
 export type FallbackStep = 'council' | 'rule_engine' | 'legacy_ai' | 'raw_summary';
 
@@ -83,32 +82,10 @@ export function applyRuleEngineFallback(
 }
 
 /**
- * Resolves a viable cloud AI fallback backend when Ollama is unreachable.
- */
-function resolveCloudFallbackBackend(currentBackend: string): string | null {
-  if (currentBackend.toLowerCase() !== 'ollama') {
-    return currentBackend;
-  }
-
-  try {
-    const aiConfig = getAIConfig();
-    const cloudProvider = aiConfig?.providers?.find(
-      (p) => p.name.toLowerCase() !== 'ollama' && Boolean(p.password)
-    );
-    if (cloudProvider?.name) {
-      return cloudProvider.name;
-    }
-  } catch {
-    // Fail-safe
-  }
-  return null;
-}
-
-/**
  * Attempts Step 3 of the ladder: Legacy AI Client completion.
  */
 export async function applyLegacyAiFallback(ctx: FallbackContext): Promise<string | null> {
-  const targetBackend = resolveCloudFallbackBackend(ctx.backend);
+  const targetBackend = ctx.backend;
   if (!targetBackend) return null;
 
   try {

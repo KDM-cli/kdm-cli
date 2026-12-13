@@ -293,19 +293,32 @@ export class MockClusterEnvironment {
       });
     this.spies.push(containersSpy);
 
-    // Mock listNodes
-    const nodesSpy = vi.spyOn(resourcesModule, 'listNodes').mockImplementation(async () => {
-      if (!this.k8sConnected) {
-        throw new Error('Kubernetes API connection refused');
-      }
-      return this.nodes.map((n) => ({
-        name: n.name,
-        status: n.status,
-        roles: n.roles.join(','),
-        version: n.version,
-      })) as any;
-    });
-    this.spies.push(nodesSpy);
+    // Supply the resource API used by the deterministic scan.
+    const checkConnection = () => {
+      if (!this.k8sConnected) throw new Error('Kubernetes API connection refused');
+    };
+    this.spies.push(vi.spyOn(resourcesModule, 'listPods').mockImplementation(async (options = {}) => {
+      checkConnection();
+      return this.pods.filter(p => !options.namespace || p.namespace === options.namespace).map(p =>
+        p.rawPod ?? {
+          metadata: { name: p.name, namespace: p.namespace, uid: p.name },
+          spec: { containers: [{ name: 'app' }], nodeName: p.node },
+          status: { phase: p.phase },
+        });
+    }));
+    for (const method of ['listServices', 'listDeployments', 'listPersistentVolumeClaims'] as const) {
+      this.spies.push(vi.spyOn(resourcesModule, method).mockImplementation(async () => {
+        checkConnection();
+        return [];
+      }));
+    }
+    this.spies.push(vi.spyOn(resourcesModule, 'listNodes').mockImplementation(async () => {
+      checkConnection();
+      return this.nodes.map(n => ({
+        metadata: { name: n.name, uid: n.name },
+        status: { conditions: [{ type: 'Ready', status: n.status === 'Ready' ? 'True' : 'False' }] },
+      }));
+    }));
 
     // Mock checkK8sConnection
     const k8sConnSpy = vi.spyOn(k8sClientModule, 'checkK8sConnection').mockImplementation(async () => {

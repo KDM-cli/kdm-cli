@@ -248,7 +248,8 @@ class TestConsensusGenerator(unittest.TestCase):
         )
         self.assertIn("memory limit", diagnosis.root_cause.lower())
         self.assertEqual(diagnosis.confidence, CONFIDENCE_HIGH)
-        self.assertIn("payment-svc", diagnosis.best_solution.command_to_run or "")
+        self.assertIn("payment-svc", diagnosis.best_solution.action_title)
+        self.assertIsNone(diagnosis.best_solution.command_to_run)
         self.assertIn("ev.pod.container.status", diagnosis.evidence_citations)
         self.assertIn("ev.pod.exit_code_137", diagnosis.evidence_citations)
 

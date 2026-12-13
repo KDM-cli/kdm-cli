@@ -3,99 +3,79 @@ import { promisify } from 'node:util';
 import type { Analyzer, AnalyzerContext, AnalyzerResult } from './types';
 
 const execAsync = promisify(exec);
+const maxBytes = 1024 * 1024;
+const timeout = 30000;
 
-/** Configuration for a custom analyzer. */
 export interface CustomAnalyzerConfig {
-  /** Unique name of the custom analyzer. */
   name: string;
-  /** External command to execute (mutually exclusive with url). */
   command?: string;
-  /** HTTP endpoint URL to call (mutually exclusive with command). */
   url?: string;
 }
 
-/**
- * Runs a command-based custom analyzer and converts its output to AnalyzerResult.
- * @param config Custom analyzer configuration.
- * @param context Analyzer context.
- * @returns Array of analyzer results.
- */
-async function runCommandAnalyzer(
-  config: CustomAnalyzerConfig,
-  context: AnalyzerContext,
-): Promise<AnalyzerResult[]> {
+async function boundedBody(response: Response): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let bytes = 0;
   try {
-    const { stdout } = await execAsync(config.command!, { timeout: 30000 });
-    const trimmed = stdout.trim();
-    if (!trimmed) {
-      return [];
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel();
+        throw new Error('Custom HTTP response exceeds byte limit');
+      }
+      chunks.push(Buffer.from(value));
     }
-    const parsed = JSON.parse(trimmed);
-    return Array.isArray(parsed) ? parsed : [parsed];
-  } catch (error) {
-    return [{
-      kind: 'Custom',
-      name: config.name,
-      errors: [{ text: `Custom analyzer '${config.name}' failed: ${(error as Error).message}` }],
-    }];
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+  } finally {
+    reader.releaseLock();
   }
 }
 
-/**
- * Runs an HTTP-based custom analyzer and converts its response to AnalyzerResult.
- * @param config Custom analyzer configuration.
- * @param context Analyzer context.
- * @returns Array of analyzer results.
- */
-async function runHTTPAnalyzer(
-  config: CustomAnalyzerConfig,
-  context: AnalyzerContext,
-): Promise<AnalyzerResult[]> {
-  try {
-    // SECURITY: Use AbortSignal.timeout to prevent DoS from hanging connections
-    const response = await fetch(config.url!, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ namespace: context.namespace }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!response.ok) {
-      const statusInfo = response.statusText ? `${response.status} ${response.statusText}` : `${response.status}`;
-      throw new Error(`HTTP ${statusInfo}`);
+async function execute(config: CustomAnalyzerConfig, context: AnalyzerContext) {
+  const deadline = AbortSignal.timeout(timeout);
+  const signal = context.signal ? AbortSignal.any([context.signal, deadline]) : deadline;
+  if (config.command) {
+    try {
+      const { stdout } = await execAsync(config.command, { timeout, signal, maxBuffer: maxBytes });
+      return stdout;
+    } catch {
+      // Command lines, stderr and stdout can all contain credentials.
+      throw new Error('Command failed, timed out or exceeded output limit');
     }
-    const text = await response.text();
-    const trimmed = text.trim();
-    if (!trimmed) {
-      return [];
-    }
-    const data = JSON.parse(trimmed);
-    return Array.isArray(data) ? data as AnalyzerResult[] : [data as AnalyzerResult];
-  } catch (error) {
-    return [{
-      kind: 'Custom',
-      name: config.name,
-      errors: [{ text: `Custom analyzer '${config.name}' HTTP call failed: ${(error as Error).message}` }],
-    }];
   }
+  if (!config.url) throw new Error('Custom analyzer has neither command nor URL');
+  const response = await fetch(config.url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ namespace: context.namespace }), signal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(('HTTP ' + response.status + ' ' + response.statusText).trim());
+  }
+  return boundedBody(response);
 }
 
-/**
- * Creates an Analyzer instance from a custom analyzer configuration.
- * Dispatches to either command or HTTP execution.
- * @param config Custom analyzer configuration.
- * @returns Analyzer instance.
- */
 export function createCustomAnalyzer(config: CustomAnalyzerConfig): Analyzer {
   return {
     name: config.name,
-    async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
-      if (config.command) return runCommandAnalyzer(config, context);
-      if (config.url) return runHTTPAnalyzer(config, context);
-      return [{
-        kind: 'Custom',
-        name: config.name,
-        errors: [{ text: `Custom analyzer '${config.name}' has neither command nor URL` }],
-      }];
+    async analyze(context): Promise<AnalyzerResult[]> {
+      try {
+        const text = (await execute(config, context)).trim();
+        if (!text && !context.reportReadError) return [];
+        let parsed;
+        try { parsed = JSON.parse(text); }
+        catch { throw new Error('Invalid custom analyzer JSON'); }
+        return Array.isArray(parsed) ? parsed : [parsed];
+      } catch (error) {
+        if (context.reportReadError) throw error;
+        // Preserve the standalone dashboard adapter. Scans classify failures separately.
+        const action = config.url ? 'HTTP call failed' : 'failed';
+        return [{ kind: 'Custom', name: config.name,
+          errors: [{ text: "Custom analyzer '" + config.name + "' " + action + ': ' + (error as Error).message }] }];
+      }
     },
   };
 }

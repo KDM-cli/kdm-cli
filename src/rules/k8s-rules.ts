@@ -69,7 +69,7 @@ function detectOomFacts(opts: RuleContextOptions): OomFacts | null {
   const hasOomMention = OOM_MENTION_PATTERN.test(opts.text);
   const memLimit = extractPatternCapture(opts.text, OOM_LIMIT_PATTERN);
 
-  const isConfirmed = hasOomMention || (hasExit137 && Boolean(memLimit));
+  const isConfirmed = hasOomMention;
   const confidence = isConfirmed ? 1.0 : 0.8;
   const container = resolveContainerName({ text: opts.text, fallback: opts.context?.container });
 
@@ -85,9 +85,9 @@ function buildOomDetails(facts: OomFacts): string[] {
   }
 
   if (facts.memLimit) {
-    details.push(`Memory limit ${facts.memLimit} exceeded`);
+    details.push(`Reported memory limit: ${facts.memLimit}`);
   } else if (facts.hasOomMention) {
-    details.push('Container memory limit exceeded');
+    details.push('Out-of-memory condition reported');
   }
 
   details.push(`Confidence: ${Math.round(facts.confidence * 100)}%`);
@@ -102,17 +102,14 @@ export class OOMKilledRule implements DiagnosticRule {
     const facts = detectOomFacts({ text: failureText, context });
     if (!facts) return null;
 
-    const kind = (context?.kind || 'deployment').toLowerCase();
-    const { target, ns } = buildTarget(context, 'workload');
-
     return {
       ruleId: this.ruleId,
       title: this.title,
-      rootCause: `Container '${facts.container}' was terminated due to memory limit exhaustion (OOMKilled, exit code 137).`,
+      rootCause: facts.hasOomMention ? `Out-of-memory condition reported for '${facts.container}'.`
+        : 'Possible memory pressure; the termination cause needs corroboration.',
       confidence: facts.confidence,
       details: buildOomDetails(facts),
-      suggestedFix: 'Increase container memory request and limit in workload specification.',
-      commandToRun: `kubectl set resources ${kind}/${target} --limits=memory=512Mi --requests=memory=256Mi${ns}`,
+      suggestedFix: 'Compare measured memory usage with container limits and node pressure at termination.',
     };
   }
 }

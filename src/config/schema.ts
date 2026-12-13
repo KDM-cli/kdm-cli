@@ -1,5 +1,6 @@
 export interface KDMConfig {
   ai?: AIConfig;
+  exclusions?: import('../analysis/exclusions').Exclusion[];
   activeFilters?: string[];
   kubernetes?: KubernetesConfig;
   cache?: CacheConfig;

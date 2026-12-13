@@ -274,18 +274,52 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
       );
 
       const output = mockStdout.frames.join('\n');
-      expect(output).toContain('Root Cause:');
-      expect(output).toContain('[HIGH CONFIDENCE]');
+      expect(output).toContain('Likely cause');
+      expect(output).toContain('Confidence: high');
       expect(output).toContain('Detected Exit Code 137 (OOMKilled)');
-      expect(output).toContain('Specialist Agent Findings:');
+      expect(output).toContain('Evidence');
       expect(output).toContain('Runtime Agent:');
       expect(output).toContain('Config Agent:');
-      expect(output).toContain('Recommended Remediation:');
-      expect(output).toContain('[LOW RISK]');
+      expect(output).toContain('Next steps');
+      expect(output).toContain('Risk: low');
       expect(output).toContain('Increase container memory limit to 512Mi');
       expect(output).toContain('Command: kubectl set resources deployment checkout-api --limits=memory=512Mi -n default');
-      expect(output).toContain('Evidence Citations: pod-exit-code-137, memory-limit-256Mi');
+      expect(output).toContain('pod-exit-code-137');
       unmount();
+    });
+
+    it('orders legacy Markdown sections and keeps heading-like lines inside code examples', () => {
+      const details = [
+        '### ✅ Recommended Fix', 'Inspect the Pod.', '```yaml', 'Evidence: literal field', '```',
+        '### 🔎 Error Analysis', '**Error:** No available replicas.', '**Evidence ID:** obs-123',
+        '**Uncertainty:** Pod status unavailable.', '### 🧠 Root Cause (Most Likely)', 'Readiness is pending.',
+      ].join('\n');
+      const app = render(<ConsensusDiagnosisView details={details} />, { stdout: mockStdout as any, interactive: true });
+      try {
+        const output = mockStdout.frames.join('\n');
+        expect(output).toMatch(/Finding[\s\S]*No available replicas[\s\S]*Evidence[\s\S]*obs-123[\s\S]*Likely cause[\s\S]*Readiness is pending[\s\S]*Uncertainty[\s\S]*Pod status unavailable[\s\S]*Next steps[\s\S]*Evidence: literal field/);
+        expect(output).not.toContain('###');
+      } finally {
+        app.unmount();
+      }
+    });
+
+    it('groups evidence into bullets and keeps commands and verification under their numbered action', () => {
+      const details = [
+        'Finding', '**Observed:** Zero available replicas.', 'Evidence', '- obs-1: Pod is Pending.',
+        'Next steps', '- Inspect Pod events.', '  - **Command:** kubectl describe pod payment-api',
+        '  - Verify: Check the scheduling reason.', '- Review the node conditions.',
+      ].join('\n');
+      const app = render(<ConsensusDiagnosisView details={details} />, { stdout: mockStdout as any, interactive: true });
+      try {
+        const output = mockStdout.frames.join('\n');
+        expect(output).toContain('Observed: Zero available replicas.');
+        expect(output).toContain('• obs-1: Pod is Pending.');
+        expect(output).toMatch(/1\. Inspect Pod events\.[\s\S]*Command: kubectl describe pod payment-api[\s\S]*Verify: Check the scheduling reason\.[\s\S]*2\. Review the node conditions\./);
+        expect(output).not.toContain('• Command:');
+      } finally {
+        app.unmount();
+      }
     });
 
     it('renders string details fallback cleanly', () => {
@@ -296,9 +330,9 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
       );
 
       const output = mockStdout.frames.join('\n');
-      expect(output).toContain('Root Cause');
+      expect(output).toContain('Likely cause');
       expect(output).toContain('Node pressure');
-      expect(output).toContain('Recommended Remediation:');
+      expect(output).toContain('Next steps');
       expect(output).toContain('Scale up node pool');
       unmount();
     });
@@ -450,8 +484,8 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
       allowCompletion!();
 
       // Wait for consensus diagnosis completion view
-      await waitForFrame(mockStdout, 'Root Cause:');
-      await waitForFrame(mockStdout, '[HIGH CONFIDENCE]');
+      await waitForFrame(mockStdout, 'Likely cause');
+      await waitForFrame(mockStdout, 'Confidence: high');
       await waitForFrame(mockStdout, 'Increase container memory limit to 512Mi');
 
       const finalOutput = mockStdout.frames.join('\n');

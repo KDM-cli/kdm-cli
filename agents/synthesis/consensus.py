@@ -298,13 +298,8 @@ def _build_oom_remediation(target: str) -> BestSolution:
     """Build remediation solution for out-of-memory container events."""
     name = target or "workload"
     return BestSolution(
-        action_title=f"Increase Container Memory Limit for {name}",
-        steps=[
-            "Inspect container memory usage and peak consumption.",
-            "Increase limits.memory in deployment manifest (e.g. from 256Mi to 512Mi).",
-            "Rollout restart workload to apply updated resource boundaries.",
-        ],
-        command_to_run=f"kubectl set resources deployment {name} --limits=memory=512Mi",
+        action_title=f"Investigate memory pressure for {name}",
+        steps=["Inspect memory usage near termination.", "Compare it with configured limits and node pressure."],
         risk_level="low",
     )
 

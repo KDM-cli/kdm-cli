@@ -135,13 +135,13 @@ describe('AI Explain Mode', () => {
     expect(output.results[0].details).toBe('noop completion explanation');
   });
 
-  it('returns clear error for missing provider', async () => {
+  it('preserves findings when the selected provider cannot be created', async () => {
     const errorAnalyzer = createMockAnalyzer('TestMissing', 'test', ['Error']);
     registry.register(errorAnalyzer);
 
-    await expect(
-      runAnalysis({ filters: ['TestMissing'], explain: true, backend: 'nonexistent-provider' }),
-    ).rejects.toThrow('Unsupported AI provider');
+    const output = await runAnalysis({ filters: ['TestMissing'], explain: true, backend: 'nonexistent-provider' });
+    expect(output.explanation?.status).toBe('failed');
+    expect(output.findings?.[0].text).toBe('Error');
   });
 
   it('includes details in JSON output when --explain is used', async () => {
@@ -186,7 +186,7 @@ describe('AI Explain Mode', () => {
 
   it('loads explanation from cache when cache hit occurs', async () => {
     setCacheConfig({ type: 'file', enabled: true });
-    vi.mocked(mockCache.load).mockResolvedValueOnce('cached explanation');
+    vi.mocked(mockCache.load).mockResolvedValueOnce(JSON.stringify({ version: 1, text: 'cached explanation' }));
 
     setAIConfig({ providers: [{ name: 'noop', model: '' }] });
     const errorAnalyzer = createMockAnalyzer('TestCache', 'cache-pod', ['Error']);

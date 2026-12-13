@@ -1,0 +1,582 @@
+[
+  {
+    "name": "complete-empty-scan",
+    "report": {
+      "schemaVersion": "kdm.diagnostics/v1",
+      "request": {
+        "schemaVersion": "kdm.diagnostics/v1",
+        "analysisId": "fixture-analysis",
+        "scope": {
+          "runtime": "kubernetes",
+          "clusterId": "fixture-cluster",
+          "context": "fixture-context",
+          "namespace": "demo"
+        },
+        "filters": [
+          "Pod"
+        ],
+        "mode": {
+          "kind": "scan",
+          "followUp": false
+        },
+        "output": "json",
+        "budgets": {
+          "timeoutMs": 30000,
+          "maxConcurrency": 10,
+          "maxApiRequests": 100,
+          "maxEvidenceBytes": 262144,
+          "maxLogBytes": 32768
+        }
+      },
+      "startedAt": "2026-12-10T00:00:00.000Z",
+      "finishedAt": "2026-12-10T00:00:00.000Z",
+      "evidence": [],
+      "findings": [],
+      "coverage": {
+        "status": "complete",
+        "checks": [
+          {
+            "analyzerId": "Pod",
+            "outcome": "completed",
+            "checkedResources": 1,
+            "durationMs": 0,
+            "limitations": []
+          }
+        ],
+        "limitations": []
+      },
+      "counts": {
+        "total": 0,
+        "visible": 0,
+        "suppressed": 0
+      },
+      "explanation": {
+        "status": "not_requested",
+        "explainedFindingIds": [],
+        "limitations": []
+      }
+    }
+  },
+  {
+    "name": "partial-empty-is-not-healthy",
+    "report": {
+      "schemaVersion": "kdm.diagnostics/v1",
+      "request": {
+        "schemaVersion": "kdm.diagnostics/v1",
+        "analysisId": "fixture-analysis",
+        "scope": {
+          "runtime": "kubernetes",
+          "clusterId": "fixture-cluster",
+          "context": "fixture-context",
+          "namespace": "demo"
+        },
+        "filters": [
+          "Pod"
+        ],
+        "mode": {
+          "kind": "scan",
+          "followUp": false
+        },
+        "output": "json",
+        "budgets": {
+          "timeoutMs": 30000,
+          "maxConcurrency": 10,
+          "maxApiRequests": 100,
+          "maxEvidenceBytes": 262144,
+          "maxLogBytes": 32768
+        }
+      },
+      "startedAt": "2026-12-10T00:00:00.000Z",
+      "finishedAt": "2026-12-10T00:00:00.000Z",
+      "evidence": [
+        {
+          "id": "events-denied",
+          "subject": {
+            "runtime": "kubernetes",
+            "clusterId": "fixture-cluster",
+            "apiGroup": "",
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "namespace": "demo",
+            "name": "payment-api-abc",
+            "uid": "fixture-pod-uid"
+          },
+          "source": {
+            "collector": "events.list"
+          },
+          "startedAt": "2026-12-10T00:00:00.000Z",
+          "finishedAt": "2026-12-10T00:00:00.000Z",
+          "outcome": "forbidden",
+          "redaction": "sanitized",
+          "error": {
+            "code": "Forbidden",
+            "message": "Events read denied"
+          }
+        }
+      ],
+      "findings": [],
+      "coverage": {
+        "status": "partial",
+        "checks": [
+          {
+            "analyzerId": "Pod",
+            "outcome": "completed",
+            "checkedResources": 1,
+            "durationMs": 0,
+            "limitations": []
+          },
+          {
+            "analyzerId": "Events",
+            "outcome": "failed",
+            "checkedResources": 0,
+            "durationMs": 0,
+            "limitations": [
+              "Events read denied"
+            ]
+          }
+        ],
+        "limitations": [
+          "Events read denied"
+        ]
+      },
+      "counts": {
+        "total": 0,
+        "visible": 0,
+        "suppressed": 0
+      },
+      "explanation": {
+        "status": "not_requested",
+        "explainedFindingIds": [],
+        "limitations": []
+      }
+    }
+  },
+  {
+    "name": "log-check-has-pod-subject",
+    "report": {
+      "schemaVersion": "kdm.diagnostics/v1",
+      "request": {
+        "schemaVersion": "kdm.diagnostics/v1",
+        "analysisId": "fixture-analysis",
+        "scope": {
+          "runtime": "kubernetes",
+          "clusterId": "fixture-cluster",
+          "context": "fixture-context",
+          "namespace": "demo"
+        },
+        "filters": [
+          "Logs"
+        ],
+        "mode": {
+          "kind": "scan",
+          "followUp": false
+        },
+        "output": "json",
+        "budgets": {
+          "timeoutMs": 30000,
+          "maxConcurrency": 10,
+          "maxApiRequests": 100,
+          "maxEvidenceBytes": 262144,
+          "maxLogBytes": 32768
+        }
+      },
+      "startedAt": "2026-12-10T00:00:00.000Z",
+      "finishedAt": "2026-12-10T00:00:00.000Z",
+      "evidence": [
+        {
+          "id": "pod-termination",
+          "subject": {
+            "runtime": "kubernetes",
+            "clusterId": "fixture-cluster",
+            "apiGroup": "",
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "namespace": "demo",
+            "name": "payment-api-abc",
+            "uid": "fixture-pod-uid"
+          },
+          "source": {
+            "collector": "pods.read",
+            "fieldPath": "status.containerStatuses[0].lastState.terminated",
+            "resourceVersion": "42"
+          },
+          "startedAt": "2026-12-10T00:00:00.000Z",
+          "finishedAt": "2026-12-10T00:00:00.000Z",
+          "outcome": "available",
+          "redaction": "sanitized",
+          "value": {
+            "reason": "OOMKilled",
+            "exitCode": 137
+          }
+        }
+      ],
+      "findings": [
+        {
+          "id": "logs-pod-termination",
+          "check": {
+            "analyzerId": "Logs",
+            "analyzerVersion": "1",
+            "code": "container.terminated"
+          },
+          "subject": {
+            "runtime": "kubernetes",
+            "clusterId": "fixture-cluster",
+            "apiGroup": "",
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "namespace": "demo",
+            "name": "payment-api-abc",
+            "uid": "fixture-pod-uid"
+          },
+          "severity": "error",
+          "category": "runtime",
+          "text": "Container termination observed: OOMKilled",
+          "evidenceIds": [
+            "pod-termination"
+          ],
+          "relatedResources": []
+        }
+      ],
+      "coverage": {
+        "status": "complete",
+        "checks": [
+          {
+            "analyzerId": "Logs",
+            "outcome": "completed",
+            "checkedResources": 1,
+            "durationMs": 0,
+            "limitations": []
+          }
+        ],
+        "limitations": []
+      },
+      "counts": {
+        "total": 1,
+        "visible": 1,
+        "suppressed": 0
+      },
+      "explanation": {
+        "status": "not_requested",
+        "explainedFindingIds": [],
+        "limitations": []
+      }
+    }
+  },
+  {
+    "name": "fully-suppressed-not-resolved",
+    "report": {
+      "schemaVersion": "kdm.diagnostics/v1",
+      "request": {
+        "schemaVersion": "kdm.diagnostics/v1",
+        "analysisId": "fixture-analysis",
+        "scope": {
+          "runtime": "kubernetes",
+          "clusterId": "fixture-cluster",
+          "context": "fixture-context",
+          "namespace": "demo"
+        },
+        "filters": [
+          "Logs"
+        ],
+        "mode": {
+          "kind": "explain",
+          "engine": "provider",
+          "backend": "noop",
+          "followUp": false
+        },
+        "output": "json",
+        "budgets": {
+          "timeoutMs": 30000,
+          "maxConcurrency": 10,
+          "maxApiRequests": 100,
+          "maxEvidenceBytes": 262144,
+          "maxLogBytes": 32768
+        }
+      },
+      "startedAt": "2026-12-10T00:00:00.000Z",
+      "finishedAt": "2026-12-10T00:00:00.000Z",
+      "evidence": [
+        {
+          "id": "pod-termination",
+          "subject": {
+            "runtime": "kubernetes",
+            "clusterId": "fixture-cluster",
+            "apiGroup": "",
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "namespace": "demo",
+            "name": "payment-api-abc",
+            "uid": "fixture-pod-uid"
+          },
+          "source": {
+            "collector": "pods.read",
+            "fieldPath": "status.containerStatuses[0].lastState.terminated",
+            "resourceVersion": "42"
+          },
+          "startedAt": "2026-12-10T00:00:00.000Z",
+          "finishedAt": "2026-12-10T00:00:00.000Z",
+          "outcome": "available",
+          "redaction": "sanitized",
+          "value": {
+            "reason": "OOMKilled",
+            "exitCode": 137
+          }
+        }
+      ],
+      "findings": [
+        {
+          "id": "logs-pod-termination",
+          "check": {
+            "analyzerId": "Logs",
+            "analyzerVersion": "1",
+            "code": "container.terminated"
+          },
+          "subject": {
+            "runtime": "kubernetes",
+            "clusterId": "fixture-cluster",
+            "apiGroup": "",
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "namespace": "demo",
+            "name": "payment-api-abc",
+            "uid": "fixture-pod-uid"
+          },
+          "severity": "error",
+          "category": "runtime",
+          "text": "Container termination observed: OOMKilled",
+          "evidenceIds": [
+            "pod-termination"
+          ],
+          "relatedResources": [],
+          "fingerprint": {
+            "version": "fixture-v1",
+            "value": "fixture-semantic-hash"
+          },
+          "suppression": {
+            "reason": "Synthetic maintenance example",
+            "expiresAt": "2026-12-11T00:00:00Z"
+          }
+        }
+      ],
+      "coverage": {
+        "status": "complete",
+        "checks": [
+          {
+            "analyzerId": "Logs",
+            "outcome": "completed",
+            "checkedResources": 1,
+            "durationMs": 0,
+            "limitations": []
+          }
+        ],
+        "limitations": []
+      },
+      "counts": {
+        "total": 1,
+        "visible": 0,
+        "suppressed": 1
+      },
+      "explanation": {
+        "status": "skipped",
+        "engine": "provider",
+        "explainedFindingIds": [],
+        "limitations": [
+          "No visible findings"
+        ]
+      }
+    }
+  },
+  {
+    "name": "explanation-failure-keeps-facts",
+    "report": {
+      "schemaVersion": "kdm.diagnostics/v1",
+      "request": {
+        "schemaVersion": "kdm.diagnostics/v1",
+        "analysisId": "fixture-analysis",
+        "scope": {
+          "runtime": "kubernetes",
+          "clusterId": "fixture-cluster",
+          "context": "fixture-context",
+          "namespace": "demo"
+        },
+        "filters": [
+          "Logs"
+        ],
+        "mode": {
+          "kind": "explain",
+          "engine": "provider",
+          "backend": "noop",
+          "followUp": false
+        },
+        "output": "json",
+        "budgets": {
+          "timeoutMs": 30000,
+          "maxConcurrency": 10,
+          "maxApiRequests": 100,
+          "maxEvidenceBytes": 262144,
+          "maxLogBytes": 32768
+        }
+      },
+      "startedAt": "2026-12-10T00:00:00.000Z",
+      "finishedAt": "2026-12-10T00:00:00.000Z",
+      "evidence": [
+        {
+          "id": "pod-termination",
+          "subject": {
+            "runtime": "kubernetes",
+            "clusterId": "fixture-cluster",
+            "apiGroup": "",
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "namespace": "demo",
+            "name": "payment-api-abc",
+            "uid": "fixture-pod-uid"
+          },
+          "source": {
+            "collector": "pods.read",
+            "fieldPath": "status.containerStatuses[0].lastState.terminated",
+            "resourceVersion": "42"
+          },
+          "startedAt": "2026-12-10T00:00:00.000Z",
+          "finishedAt": "2026-12-10T00:00:00.000Z",
+          "outcome": "available",
+          "redaction": "sanitized",
+          "value": {
+            "reason": "OOMKilled",
+            "exitCode": 137
+          }
+        }
+      ],
+      "findings": [
+        {
+          "id": "logs-pod-termination",
+          "check": {
+            "analyzerId": "Logs",
+            "analyzerVersion": "1",
+            "code": "container.terminated"
+          },
+          "subject": {
+            "runtime": "kubernetes",
+            "clusterId": "fixture-cluster",
+            "apiGroup": "",
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "namespace": "demo",
+            "name": "payment-api-abc",
+            "uid": "fixture-pod-uid"
+          },
+          "severity": "error",
+          "category": "runtime",
+          "text": "Container termination observed: OOMKilled",
+          "evidenceIds": [
+            "pod-termination"
+          ],
+          "relatedResources": []
+        }
+      ],
+      "coverage": {
+        "status": "complete",
+        "checks": [
+          {
+            "analyzerId": "Logs",
+            "outcome": "completed",
+            "checkedResources": 1,
+            "durationMs": 0,
+            "limitations": []
+          }
+        ],
+        "limitations": []
+      },
+      "counts": {
+        "total": 1,
+        "visible": 1,
+        "suppressed": 0
+      },
+      "explanation": {
+        "status": "failed",
+        "engine": "provider",
+        "explainedFindingIds": [],
+        "limitations": [
+          "Synthetic provider outage"
+        ]
+      }
+    }
+  },
+  {
+    "name": "docker-without-kubernetes-identity",
+    "report": {
+      "schemaVersion": "kdm.diagnostics/v1",
+      "request": {
+        "schemaVersion": "kdm.diagnostics/v1",
+        "analysisId": "fixture-analysis",
+        "scope": {
+          "runtime": "docker",
+          "daemonId": "fixture-daemon"
+        },
+        "filters": [
+          "Container"
+        ],
+        "mode": {
+          "kind": "scan",
+          "followUp": false
+        },
+        "output": "json",
+        "budgets": {
+          "timeoutMs": 30000,
+          "maxConcurrency": 10,
+          "maxApiRequests": 100,
+          "maxEvidenceBytes": 262144,
+          "maxLogBytes": 32768
+        }
+      },
+      "startedAt": "2026-12-10T00:00:00.000Z",
+      "finishedAt": "2026-12-10T00:00:00.000Z",
+      "evidence": [
+        {
+          "id": "docker-state",
+          "subject": {
+            "runtime": "docker",
+            "daemonId": "fixture-daemon",
+            "kind": "Container",
+            "name": "worker",
+            "containerId": "fixture-container-id"
+          },
+          "source": {
+            "collector": "containers.list"
+          },
+          "startedAt": "2026-12-10T00:00:00.000Z",
+          "finishedAt": "2026-12-10T00:00:00.000Z",
+          "outcome": "available",
+          "redaction": "sanitized",
+          "value": {
+            "state": "running"
+          }
+        }
+      ],
+      "findings": [],
+      "coverage": {
+        "status": "complete",
+        "checks": [
+          {
+            "analyzerId": "Container",
+            "outcome": "completed",
+            "checkedResources": 1,
+            "durationMs": 0,
+            "limitations": []
+          }
+        ],
+        "limitations": []
+      },
+      "counts": {
+        "total": 0,
+        "visible": 0,
+        "suppressed": 0
+      },
+      "explanation": {
+        "status": "not_requested",
+        "explainedFindingIds": [],
+        "limitations": []
+      }
+    }
+  }
+]

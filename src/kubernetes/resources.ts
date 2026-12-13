@@ -10,10 +10,33 @@ import {
   getStorageApi,
   type KubernetesClientOptions,
 } from './client';
+import { listResources, readObject, type RequestReads } from './reads';
+import type { ResourceRequirement } from '../analyzers/descriptors';
+import type { DiagnosticEvidence } from '../analysis/contracts';
+import type { EvidenceStore } from '../analysis/evidence';
 
 export interface KubernetesResourceOptions extends KubernetesClientOptions {
   namespace?: string;
+  authorizedNamespace?: string;
   labelSelector?: string;
+  fieldSelector?: string;
+  selected?: ReadonlyMap<string, k8s.KubernetesObject[]>;
+  signal?: AbortSignal;
+  reads?: RequestReads;
+  evidence?: EvidenceStore;
+  requirement?: (kind: string) => ResourceRequirement;
+  onEvidence?: (item: DiagnosticEvidence) => void;
+  podUid?: string;
+  previous?: boolean;
+  /** Negative matches and uniqueness require every page. */
+  requireCompleteList?: boolean;
+  reportReadError?: (source: string, error: unknown) => void;
+  onList?: (kind: string, count: number) => void;
+}
+
+function selectors(options: KubernetesResourceOptions) {
+  options.signal?.throwIfAborted();
+  return { labelSelector: options.labelSelector, ...(options.fieldSelector && { fieldSelector: options.fieldSelector }) };
 }
 
 /**
@@ -37,11 +60,9 @@ const isNotFoundError = (error: unknown): boolean => {
  * @returns List of Pod resources.
  */
 export const listPods = async (options: KubernetesResourceOptions = {}): Promise<k8s.V1Pod[]> => {
-  const api = getK8sApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedPod({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listPodForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1Pod>(options, 'Pod', page => options.namespace
+    ? getK8sApi(options).listNamespacedPod({ namespace: options.namespace, ...selectors(options), ...page })
+    : getK8sApi(options).listPodForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -52,11 +73,9 @@ export const listPods = async (options: KubernetesResourceOptions = {}): Promise
 export const listServices = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1Service[]> => {
-  const api = getK8sApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedService({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listServiceForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1Service>(options, 'Service', page => options.namespace
+    ? getK8sApi(options).listNamespacedService({ namespace: options.namespace, ...selectors(options), ...page })
+    : getK8sApi(options).listServiceForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -67,11 +86,9 @@ export const listServices = async (
 export const listPersistentVolumeClaims = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1PersistentVolumeClaim[]> => {
-  const api = getK8sApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedPersistentVolumeClaim({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listPersistentVolumeClaimForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1PersistentVolumeClaim>(options, 'PersistentVolumeClaim', page => options.namespace
+    ? getK8sApi(options).listNamespacedPersistentVolumeClaim({ namespace: options.namespace, ...selectors(options), ...page })
+    : getK8sApi(options).listPersistentVolumeClaimForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -80,9 +97,7 @@ export const listPersistentVolumeClaims = async (
  * @returns List of Node resources.
  */
 export const listNodes = async (options: KubernetesResourceOptions = {}): Promise<k8s.V1Node[]> => {
-  const api = getK8sApi(options);
-  const response = await api.listNode({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1Node>(options, 'Node', page => getK8sApi(options).listNode({ ...selectors(options), ...page }));
 };
 
 /**
@@ -93,11 +108,9 @@ export const listNodes = async (options: KubernetesResourceOptions = {}): Promis
 export const listConfigMaps = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1ConfigMap[]> => {
-  const api = getK8sApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedConfigMap({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listConfigMapForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1ConfigMap>(options, 'ConfigMap', page => options.namespace
+    ? getK8sApi(options).listNamespacedConfigMap({ namespace: options.namespace, ...selectors(options), ...page })
+    : getK8sApi(options).listConfigMapForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -108,11 +121,9 @@ export const listConfigMaps = async (
 export const listEvents = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.CoreV1Event[]> => {
-  const api = getK8sApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedEvent({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listEventForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.CoreV1Event>(options, 'Event', page => options.namespace
+    ? getK8sApi(options).listNamespacedEvent({ namespace: options.namespace, ...selectors(options), ...page })
+    : getK8sApi(options).listEventForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -130,9 +141,11 @@ export const readEndpoints = async (
 ): Promise<k8s.V1Endpoints | undefined> => {
   const api = getK8sApi(options);
   try {
-    return await api.readNamespacedEndpoints({ name, namespace });
+    return await readObject(options, { kind: 'Endpoints', apiVersion: 'v1', namespace, name,
+      collector: 'get', fieldPath: 'subsets' }, () => api.readNamespacedEndpoints({ name, namespace }));
   } catch (error) {
     if (isNotFoundError(error)) {
+      options.reportReadError?.('Endpoints ' + namespace + '/' + name, error);
       return undefined;
     }
     throw error;
@@ -145,7 +158,7 @@ export const readEndpoints = async (
  * @param namespace Namespace name.
  * @param container Container name.
  * @param options Client config settings.
- * @returns Log string or empty string on failure.
+ * @returns Log text. Failed reads propagate to coverage.
  */
 export const readPodLog = async (
   name: string,
@@ -154,12 +167,11 @@ export const readPodLog = async (
   options: KubernetesResourceOptions = {},
 ): Promise<string> => {
   const api = getK8sApi(options);
-  try {
-    const response = await api.readNamespacedPodLog({ name, namespace, container, tailLines: 100 });
-    return typeof response === 'string' ? response : '';
-  } catch {
-    return '';
-  }
+  options.signal?.throwIfAborted();
+  const limit = options.reads?.maxLogBytes;
+  return readObject(options, { kind: 'Pod', apiVersion: 'v1', namespace, name, container, uid: options.podUid,
+    collector: 'log', fieldPath: options.previous ? 'pods/log.previous' : 'pods/log' }, () =>
+    api.readNamespacedPodLog({ name, namespace, container, tailLines: 100, ...(options.previous && {previous:true}), ...(limit && { limitBytes: limit }) }));
 };
 
 // ─── Apps V1 Resources ──────────────────────────────────────────────
@@ -172,11 +184,9 @@ export const readPodLog = async (
 export const listDeployments = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1Deployment[]> => {
-  const api = getAppsApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedDeployment({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listDeploymentForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1Deployment>(options, 'Deployment', page => options.namespace
+    ? getAppsApi(options).listNamespacedDeployment({ namespace: options.namespace, ...selectors(options), ...page })
+    : getAppsApi(options).listDeploymentForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -187,11 +197,9 @@ export const listDeployments = async (
 export const listReplicaSets = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1ReplicaSet[]> => {
-  const api = getAppsApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedReplicaSet({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listReplicaSetForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1ReplicaSet>(options, 'ReplicaSet', page => options.namespace
+    ? getAppsApi(options).listNamespacedReplicaSet({ namespace: options.namespace, ...selectors(options), ...page })
+    : getAppsApi(options).listReplicaSetForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -202,11 +210,9 @@ export const listReplicaSets = async (
 export const listStatefulSets = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1StatefulSet[]> => {
-  const api = getAppsApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedStatefulSet({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listStatefulSetForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1StatefulSet>(options, 'StatefulSet', page => options.namespace
+    ? getAppsApi(options).listNamespacedStatefulSet({ namespace: options.namespace, ...selectors(options), ...page })
+    : getAppsApi(options).listStatefulSetForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -217,11 +223,9 @@ export const listStatefulSets = async (
 export const listDaemonSets = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1DaemonSet[]> => {
-  const api = getAppsApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedDaemonSet({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listDaemonSetForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1DaemonSet>(options, 'DaemonSet', page => options.namespace
+    ? getAppsApi(options).listNamespacedDaemonSet({ namespace: options.namespace, ...selectors(options), ...page })
+    : getAppsApi(options).listDaemonSetForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 // ─── Batch V1 Resources ─────────────────────────────────────────────
@@ -234,11 +238,9 @@ export const listDaemonSets = async (
 export const listJobs = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1Job[]> => {
-  const api = getBatchApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedJob({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listJobForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1Job>(options, 'Job', page => options.namespace
+    ? getBatchApi(options).listNamespacedJob({ namespace: options.namespace, ...selectors(options), ...page })
+    : getBatchApi(options).listJobForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -249,11 +251,9 @@ export const listJobs = async (
 export const listCronJobs = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1CronJob[]> => {
-  const api = getBatchApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedCronJob({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listCronJobForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1CronJob>(options, 'CronJob', page => options.namespace
+    ? getBatchApi(options).listNamespacedCronJob({ namespace: options.namespace, ...selectors(options), ...page })
+    : getBatchApi(options).listCronJobForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 // ─── Networking V1 Resources ────────────────────────────────────────
@@ -266,11 +266,9 @@ export const listCronJobs = async (
 export const listIngresses = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1Ingress[]> => {
-  const api = getNetworkingApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedIngress({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listIngressForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1Ingress>(options, 'Ingress', page => options.namespace
+    ? getNetworkingApi(options).listNamespacedIngress({ namespace: options.namespace, ...selectors(options), ...page })
+    : getNetworkingApi(options).listIngressForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 /**
@@ -281,11 +279,9 @@ export const listIngresses = async (
 export const listNetworkPolicies = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1NetworkPolicy[]> => {
-  const api = getNetworkingApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedNetworkPolicy({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listNetworkPolicyForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1NetworkPolicy>(options, 'NetworkPolicy', page => options.namespace
+    ? getNetworkingApi(options).listNamespacedNetworkPolicy({ namespace: options.namespace, ...selectors(options), ...page })
+    : getNetworkingApi(options).listNetworkPolicyForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 // ─── Autoscaling V2 Resources ───────────────────────────────────────
@@ -298,11 +294,9 @@ export const listNetworkPolicies = async (
 export const listHPAs = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V2HorizontalPodAutoscaler[]> => {
-  const api = getAutoscalingApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedHorizontalPodAutoscaler({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listHorizontalPodAutoscalerForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V2HorizontalPodAutoscaler>(options, 'HorizontalPodAutoscaler', page => options.namespace
+    ? getAutoscalingApi(options).listNamespacedHorizontalPodAutoscaler({ namespace: options.namespace, ...selectors(options), ...page })
+    : getAutoscalingApi(options).listHorizontalPodAutoscalerForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 // ─── Policy V1 Resources ────────────────────────────────────────────
@@ -315,11 +309,9 @@ export const listHPAs = async (
 export const listPDBs = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1PodDisruptionBudget[]> => {
-  const api = getPolicyApi(options);
-  const response = options.namespace
-    ? await api.listNamespacedPodDisruptionBudget({ namespace: options.namespace, labelSelector: options.labelSelector })
-    : await api.listPodDisruptionBudgetForAllNamespaces({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1PodDisruptionBudget>(options, 'PodDisruptionBudget', page => options.namespace
+    ? getPolicyApi(options).listNamespacedPodDisruptionBudget({ namespace: options.namespace, ...selectors(options), ...page })
+    : getPolicyApi(options).listPodDisruptionBudgetForAllNamespaces({ ...selectors(options), ...page }));
 };
 
 // ─── Storage V1 Resources ───────────────────────────────────────────
@@ -332,9 +324,7 @@ export const listPDBs = async (
 export const listStorageClasses = async (
   options: KubernetesResourceOptions = {},
 ): Promise<k8s.V1StorageClass[]> => {
-  const api = getStorageApi(options);
-  const response = await api.listStorageClass({ labelSelector: options.labelSelector });
-  return response.items ?? [];
+  return listResources<k8s.V1StorageClass>(options, 'StorageClass', page => getStorageApi(options).listStorageClass({ ...selectors(options), ...page }));
 };
 
 // ─── Gateway API (Custom Resources) ────────────────────────────────
@@ -342,6 +332,18 @@ export const listStorageClasses = async (
 /** Gateway API group and version constants. */
 const GATEWAY_API_GROUP = 'gateway.networking.k8s.io';
 const GATEWAY_API_VERSION = 'v1';
+
+export function listCustomResources(options: KubernetesResourceOptions, kind: string,
+  group: string, version: string, plural: string, clusterScoped: boolean): Promise<any[]> {
+  const scope = clusterScoped ? { ...options, namespace: undefined } : options;
+  return listResources(scope, kind, (page, served) => {
+    const api = getCustomObjectsApi(scope);
+    const query = { group, version: served?.split('/').pop() ?? version, plural, ...selectors(scope), ...page };
+    return scope.namespace
+      ? api.listNamespacedCustomObject({ ...query, namespace: scope.namespace })
+      : api.listClusterCustomObject(query);
+  }, [group, version, plural].join('/'));
+}
 
 /**
  * Lists Gateway API custom resources of a specific kind.
@@ -354,14 +356,11 @@ const listGatewayResources = async (
   options: KubernetesResourceOptions = {},
   clusterScoped = false,
 ): Promise<any[]> => {
-  const api = getCustomObjectsApi(options);
+  const kind = ({ gatewayclasses: 'GatewayClass', gateways: 'Gateway', httproutes: 'HTTPRoute' } as Record<string, string>)[plural];
   try {
-    const response = options.namespace && !clusterScoped
-      ? await api.listNamespacedCustomObject({ group: GATEWAY_API_GROUP, version: GATEWAY_API_VERSION, namespace: options.namespace, plural })
-      : await api.listClusterCustomObject({ group: GATEWAY_API_GROUP, version: GATEWAY_API_VERSION, plural });
-    return (response as any)?.items ?? [];
+    return await listCustomResources(options, kind, GATEWAY_API_GROUP, GATEWAY_API_VERSION, plural, clusterScoped);
   } catch (error) {
-    if (isNotFoundError(error)) return [];
+    if (!options.requirement && isNotFoundError(error)) throw new Error('Unsupported API: ' + GATEWAY_API_GROUP + '/' + plural);
     throw error;
   }
 };
