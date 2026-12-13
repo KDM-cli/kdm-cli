@@ -285,6 +285,9 @@ describe('Graceful Degradation & Fallback Ladder (Phase 18)', () => {
         canRunCouncil: false,
         degradationReason: 'Local Ollama service is unreachable (http://localhost:11434)',
       });
+      vi.spyOn(pythonBridge, 'runAgentCouncilProcess').mockRejectedValue(
+        new Error('Council process unavailable')
+      );
 
       const mockPodAnalyzer = {
         name: 'Pod',
