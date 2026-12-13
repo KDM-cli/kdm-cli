@@ -43,6 +43,7 @@ import {
   getRiskColor,
   type RemediationProposal,
 } from '../remediation/safety-prompt';
+import * as resources from '../kubernetes/resources';
 import { registry } from '../analyzers';
 import type { AnalyzerResult } from '../analyzers/types';
 
@@ -284,6 +285,11 @@ describe('Phase 24: Final System Architecture Integration & E2E Validation', () 
         namespace: 'default',
         errors: [{ text: CHECKOUT_API_OOM_FAILURE }],
       };
+
+      vi.spyOn(resources, 'listDeployments').mockResolvedValue([{
+        metadata: { name: 'checkout-api', namespace: 'default', uid: 'checkout-deployment' },
+      }]);
+      vi.spyOn(resources, 'listReplicaSets').mockResolvedValue([]);
 
       vi.spyOn(registry, 'get').mockReturnValue({
         name: 'Deployment',

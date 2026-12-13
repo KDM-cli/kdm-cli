@@ -1,8 +1,11 @@
-import type { AnalysisOptions, AnalysisOutput, AnalysisStats, SuggestedFix } from './types';
-import { registry } from '../analyzers';
-import { measureDuration } from './stats';
-import { getActiveFilters, getAIConfig, getCacheConfig, getConfig } from '../config/store';
-import type { Analyzer, AnalyzerResult } from '../analyzers/types';
+import { councilIncident } from '../agent/council-incident';
+import { diagnosticReportSchema } from './contracts';
+import type { AnalysisOptions, AnalysisOutput, SuggestedFix } from './types';
+import { clean } from './evidence';
+import { sanitizeAuditData } from '../utils/audit-exporter';
+import { scan } from './scan';
+import { getAIConfig, getCacheConfig } from '../config/store';
+import type { AnalyzerResult } from '../analyzers/types';
 import { createAIClient, resolveAIProviderConfig } from '../ai/factory';
 import { buildPrompt } from '../ai/prompts';
 import { anonymize, deanonymize } from '../utils/text';
@@ -27,73 +30,8 @@ import {
   type FallbackContext,
 } from './fallback';
 
-const DEFAULT_FILTERS = ['Pod', 'Deployment', 'Service', 'PersistentVolumeClaim', 'Node'];
-const MAX_ALLOWED_CONCURRENCY = 100;
-const DEFAULT_CONCURRENCY = 10;
 const DEFAULT_LANGUAGE = 'english';
 const DEFAULT_FALLBACK_BACKEND = 'openai';
-
-/**
- * Resolves the list of filters to be run based on option inputs, default configuration,
- * or active filters stored in the client settings.
- * @param options Options passed to the analysis run.
- * @returns An array of string filter names.
- */
-function resolveFilters(options: AnalysisOptions): string[] {
-  if (options.filters?.length) {
-    return options.filters;
-  }
-  const active = getActiveFilters();
-  return active.length > 0 ? active : DEFAULT_FILTERS;
-}
-
-/**
- * Resolves filter strings to their corresponding Analyzer implementations from the registry.
- * Appends error messages to the errors array if a filter name is unrecognized.
- * @param filters The names of the filters to resolve.
- * @param errors The array of error strings to log unknown filters.
- * @returns Resolved Analyzer instances.
- */
-function resolveAnalyzers(filters: string[], errors: string[]): Analyzer[] {
-  const analyzers: Analyzer[] = [];
-  for (const filter of filters) {
-    const analyzer = registry.get(filter);
-    if (analyzer) {
-      analyzers.push(analyzer);
-    } else {
-      errors.push(`Unknown filter: ${filter}`);
-    }
-  }
-  return analyzers;
-}
-
-/**
- * Parses and bounds the concurrency limit within the minimum and maximum constraints.
- * @param maxConcurrency User provided concurrency limit or undefined.
- * @returns Valid concurrency limit integer.
- */
-function resolveConcurrencyLimit(maxConcurrency: number | undefined): number {
-  if (maxConcurrency === undefined) return DEFAULT_CONCURRENCY;
-  if (typeof maxConcurrency !== 'number') return DEFAULT_CONCURRENCY;
-  if (!Number.isInteger(maxConcurrency) || maxConcurrency <= 0) return DEFAULT_CONCURRENCY;
-  return Math.min(maxConcurrency, MAX_ALLOWED_CONCURRENCY);
-}
-
-/**
- * Attaches the currently configured default AI provider metadata to the analysis output.
- * Swallows exceptions to remain fail-safe in non-configured environments.
- * @param output The analysis output object.
- */
-function tryAttachProvider(output: AnalysisOutput): void {
-  try {
-    const aiConfig = getAIConfig();
-    if (aiConfig?.defaultProvider) {
-      output.provider = aiConfig.defaultProvider;
-    }
-  } catch {
-    // Fail-safe if store isn't initialized or fails to load in specific environments
-  }
-}
 
 /**
  * Resolves the AI backend name to use for explain mode.
@@ -107,7 +45,7 @@ export function resolveBackend(options: AnalysisOptions): string {
     const aiConfig = getAIConfig();
     if (aiConfig?.defaultProvider) return aiConfig.defaultProvider;
   } catch {
-    // Fail-safe
+    return 'unavailable';
   }
   return DEFAULT_FALLBACK_BACKEND;
 }
@@ -127,7 +65,7 @@ interface CacheKeyParams {
  */
 async function buildCacheKey(params: CacheKeyParams): Promise<string> {
   const { createHash } = await import('node:crypto');
-  const normalized = `${params.provider}:${params.model}:${params.language}:${params.failureText.trim()}`;
+  const normalized = JSON.stringify(['explain-v1', 'mask-v1', params]);
   return createHash('sha256').update(normalized).digest('hex');
 }
 
@@ -144,7 +82,10 @@ async function tryLoadFromCache(cacheKey: string, noCache: boolean): Promise<str
     const cacheConfig = getCacheConfig();
     if (!cacheConfig.enabled) return null;
     const cache = createCacheProvider(cacheConfig);
-    return await cache.load(cacheKey);
+    const raw = await cache.load(cacheKey);
+    if (!raw) return null;
+    const entry = JSON.parse(raw);
+    return entry?.version === 1 && typeof entry.text === 'string' && entry.text.trim() ? sanitizeAuditData(entry.text) : null;
   } catch {
     logger.warn('Cache read failed, proceeding with AI call');
     return null;
@@ -162,7 +103,7 @@ async function tryStoreToCache(cacheKey: string, data: string): Promise<void> {
     const cacheConfig = getCacheConfig();
     if (!cacheConfig.enabled) return;
     const cache = createCacheProvider(cacheConfig);
-    await cache.store(cacheKey, data);
+    await cache.store(cacheKey, JSON.stringify({ version: 1, text: data }));
   } catch {
     logger.warn('Cache write failed, continuing without caching');
   }
@@ -170,6 +111,11 @@ async function tryStoreToCache(cacheKey: string, data: string): Promise<void> {
 
 /** Parameters for explaining a single analyzer result via AI. */
 export interface ExplainSingleParams {
+  useCouncil?: boolean;
+  report?: AnalysisOutput;
+  signal?: AbortSignal;
+  identities?: string[];
+  evidenceText?: string;
   result: AnalyzerResult;
   backend: string;
   model?: string;
@@ -217,7 +163,7 @@ export function formatConsensusExplanation(consensus: ConsensusDiagnosis): strin
 }
 
 /**
- * Attempts to execute the Python Multi-Agent Council for Ollama backends.
+ * Runs the explicitly requested dashboard council with Ollama.
  */
 async function tryRunAgentCouncil(
   params: ExplainSingleParams,
@@ -235,20 +181,19 @@ async function tryRunAgentCouncil(
       failureText: promptText,
       context: {
         kind: params.result.kind,
-        name: params.result.name,
-        namespace: params.result.namespace,
+        ...(!params.shouldAnonymize && { name: clean(params.result.name), namespace: params.result.namespace && clean(params.result.namespace) }),
       },
       model: params.model || model,
       baseUrl: params.baseUrl || baseUrl,
       timeoutMs: params.timeoutMs,
-      onProgress: params.onAgentProgress,
-      onEvent: params.onEvent,
+      onProgress: event => params.onAgentProgress?.(sanitizeAuditData(event)),
+      onEvent: event => params.onEvent?.(sanitizeAuditData(event)),
     });
-    (params.result as any).consensus = consensus;
+    params.result.consensus = sanitizeAuditData(consensus);
     params.result.fallbackStep = 'council';
-    return formatConsensusExplanation(consensus);
-  } catch (err) {
-    logger.warn(`Multi-agent council failed, using direct completion: ${(err as Error).message}`);
+    return formatConsensusExplanation(params.result.consensus);
+  } catch {
+    logger.warn('Multi-agent council failed');
     return null;
   }
 }
@@ -261,12 +206,12 @@ interface PrimaryExecutionResult {
 
 function preparePromptMapping(
   failureText: string,
-  shouldAnonymize?: boolean
+  shouldAnonymize?: boolean, identities?: string[]
 ): { promptText: string; mapping: { original: string; placeholder: string }[] } {
   if (!shouldAnonymize) {
     return { promptText: failureText, mapping: [] };
   }
-  const anonymized = anonymize(failureText);
+  const anonymized = anonymize(failureText, identities);
   return { promptText: anonymized.text, mapping: anonymized.mapping };
 }
 
@@ -324,12 +269,12 @@ async function attemptPrimaryClient(
 ): Promise<PrimaryExecutionResult> {
   try {
     const rawResponse = await client.getCompletion(prompt);
-    if (rawResponse) {
+    if (rawResponse?.trim()) {
       return { success: true, response: rawResponse };
     }
     return { success: false, degradationReason: `Primary AI backend '${backend}' empty response` };
-  } catch (err) {
-    logger.warn(`Primary AI backend '${backend}' failed: ${(err as Error).message}`);
+  } catch {
+    logger.warn(`Primary AI backend '${backend}' failed`);
     return { success: false, degradationReason: `Primary AI backend '${backend}' failed` };
   }
 }
@@ -341,69 +286,45 @@ async function executePrimaryStep(
   model: string,
   client: Awaited<ReturnType<typeof createAIClient>>,
 ): Promise<PrimaryExecutionResult> {
-  if (params.backend.toLowerCase() === 'ollama') {
+  if (params.useCouncil && params.backend.toLowerCase() === 'ollama') {
     return attemptPrimaryCouncil(params, promptText, model);
   }
   return attemptPrimaryClient(params.backend, prompt, client);
-}
-
-async function executeFallbackSteps(
-  ctx: FallbackContext,
-  params: ExplainSingleParams,
-  cacheKey: string,
-  mapping: { original: string; placeholder: string }[]
-): Promise<void> {
-  if (applyRuleEngineFallback(ctx)) {
-    params.result.details = applyAnonymization(params.result.details || '', mapping, params.shouldAnonymize);
-    if (!params.noCache && params.result.details) {
-      await tryStoreToCache(cacheKey, params.result.details);
-    }
-    return;
-  }
-
-  const legacyResponse = await applyLegacyAiFallback(ctx);
-  if (legacyResponse) {
-    params.result.details = applyAnonymization(legacyResponse, mapping, params.shouldAnonymize);
-    if (!params.noCache) {
-      await tryStoreToCache(cacheKey, legacyResponse);
-    }
-    return;
-  }
-
-  applyRawSummaryFallback(ctx);
-  params.result.details = applyAnonymization(params.result.details || '', mapping, params.shouldAnonymize);
 }
 
 /**
  * Explains a single analyzer result by building a prompt, calling the AI provider,
  * and attaching the response to the result's details field.
  *
- * Implements the 4-Step Fallback Ladder (Phase 18, Issue #289):
- *   Step 1: Multi-Agent Council (Python + Ollama)
- *   Step 2: Deterministic Rule Engine (Synchronous, zero LLM overhead)
- *   Step 3: Legacy AI Client (OpenAI/Claude cloud backends)
- *   Step 4: Raw Kubernetes event and log summary
+ * Uses the selected provider unless the caller explicitly requests council mode.
+ * Existing fallback handling applies if the primary explanation fails.
  *
  * @param params Parameters for the explain operation.
  */
 export async function explainSingleResult(params: ExplainSingleParams): Promise<void> {
-  const failureText = params.result.errors.map((e) => e.text).join('\n');
-  const { promptText, mapping } = preparePromptMapping(failureText, params.shouldAnonymize);
-
+  if (params.useCouncil && params.report?.evidence) {
+    await executeCouncilForResults({ ...params.report, results: [params.result] }, {
+      model: params.model, anonymize: params.shouldAnonymize, signal: params.signal, councilTimeoutMs: params.timeoutMs,
+    }, params.onEvent);
+    return;
+  }
+  const identities = params.identities ?? [params.result.name, params.result.namespace ?? ''];
+  const failureText = safeFailureText(params.result);
+  const evidence = params.evidenceText ?? params.result.errors.flatMap(error => error.evidenceIds ?? []).join(', ');
+  const { promptText, mapping } = preparePromptMapping([failureText, evidence].filter(Boolean).join('\n'), params.shouldAnonymize, identities);
   const prompt = buildPrompt({
     failureText: promptText,
     language: params.language,
     analyzerName: params.result.kind,
   });
 
-  const client = await createAIClient(params.backend, params.model, params.customHeaders);
   const model = params.model || resolveAIProviderConfig(params.backend)?.model || '';
 
   const cacheKey = await buildCacheKey({
-    provider: params.backend,
+    provider: (params.useCouncil ? 'council/' : 'provider/') + params.backend,
     model,
     language: params.language,
-    failureText: promptText,
+    failureText: JSON.stringify([prompt, params.result.errors.map(e => [e.fingerprint, e.evidenceIds]), params.shouldAnonymize]),
   });
 
   const cached = await tryLoadFromCache(cacheKey, params.noCache);
@@ -412,11 +333,19 @@ export async function explainSingleResult(params: ExplainSingleParams): Promise<
     return;
   }
 
-  const primary = await executePrimaryStep(params, promptText, prompt, model, client);
+  let primary: PrimaryExecutionResult;
+  try {
+    const client = await createAIClient(params.backend, params.model, params.customHeaders);
+    primary = await executePrimaryStep(params, promptText, prompt, model, client);
+  } catch {
+    primary = { success: false, degradationReason: 'Selected provider unavailable' };
+  }
   if (primary.success && primary.response) {
-    params.result.details = applyAnonymization(primary.response, mapping, params.shouldAnonymize);
+    const response = sanitizeAuditData(primary.response);
+    if (params.result.consensus) params.result.consensus = restoreConsensusNames(params.result.consensus, mapping);
+    params.result.details = applyAnonymization(response, mapping, params.shouldAnonymize);
     if (!params.noCache) {
-      await tryStoreToCache(cacheKey, primary.response);
+      await tryStoreToCache(cacheKey, response);
     }
     return;
   }
@@ -430,7 +359,7 @@ export async function explainSingleResult(params: ExplainSingleParams): Promise<
     customHeaders: params.customHeaders,
   };
 
-  await executeFallbackSteps(fallbackCtx, params, cacheKey, mapping);
+  if (!applyRuleEngineFallback(fallbackCtx)) applyRawSummaryFallback(fallbackCtx);
 }
 
 /**
@@ -458,160 +387,75 @@ export function buildSuggestedFixes(results: AnalyzerResult[]): SuggestedFix[] {
  * @param results The analyzer results to enrich.
  * @param options The analysis options.
  */
-async function explainResults(results: AnalyzerResult[], options: AnalysisOptions): Promise<void> {
-  if (!options.explain || results.length === 0) return;
+async function explainResults(output: AnalysisOutput, options: AnalysisOptions): Promise<string[]> {
+  const explainedIds: string[] = [];
+  const results = output.results;
+  if (!options.explain || results.length === 0) return explainedIds;
+  const observations = new Map(output.evidence?.map(item => [item.id, item]));
 
   const backend = resolveBackend(options);
   const language = options.language ?? DEFAULT_LANGUAGE;
   const shouldAnonymize = options.anonymize ?? false;
   const noCache = options.noCache ?? false;
 
+  const identities = reportIdentities(output);
   for (const result of results) {
+    if (options.signal?.aborted) break;
     if (!result.errors.length) continue;
-    await explainSingleResult({
-      result,
-      backend,
-      model: options.model,
-      language,
-      shouldAnonymize,
-      noCache,
-      customHeaders: options.customHeaders,
-      timeoutMs: options.councilTimeoutMs,
-    });
-  }
-}
-
-/** Parameters for running a single analyzer. */
-interface RunSingleParams {
-  analyzer: Analyzer;
-  context: any;
-  options: AnalysisOptions;
-  results: AnalyzerResult[];
-  errors: string[];
-  stats: AnalysisStats[];
-}
-
-/**
- * Runs a single analyzer, measures its duration, and collects results, stats, or errors.
- * @param params Parameter inputs for running the analyzer.
- */
-async function runSingleAnalyzer(params: RunSingleParams): Promise<void> {
-  try {
-    const { result: analyzerResults, durationMs } = await measureDuration(
-      () => params.analyzer.analyze(params.context),
-    );
-
-    if (params.options.withStats) {
-      params.stats.push({ analyzer: params.analyzer.name, durationMs });
-    }
-
-    params.results.push(...analyzerResults.filter(result => !params.options.resourceName || result.name === params.options.resourceName));
-  } catch (err: any) {
-    params.errors.push(`Analyzer ${params.analyzer.name} failed: ${err?.message || String(err)}`);
-  }
-}
-
-/**
- * Checks whether the multi-agent council execution mode is requested via CLI flag,
- * environment variable, or persistent configuration setting.
- *
- * @param options Analysis options provided to the execution run.
- * @returns True if multi-agent council mode is enabled.
- */
-function isMultiAgentRequested(options: AnalysisOptions): boolean {
-  if (options.multiAgent === true) return true;
-  if (process.env.KDM_MULTI_AGENT === 'true') return true;
-  try {
-    const config = getConfig();
-    if (config?.multi_agent === true) return true;
-  } catch {
-    // Fail-safe if store fails to read
-  }
-  return false;
-}
-
-/**
- * Executes the selected analyzers concurrently up to the configured concurrency limit.
- */
-async function executeAnalyzersConcurrently(
-  analyzers: Analyzer[],
-  options: AnalysisOptions,
-  context: any,
-  results: AnalyzerResult[],
-  errors: string[],
-  stats: AnalysisStats[],
-): Promise<void> {
-  const limit = resolveConcurrencyLimit(options.maxConcurrency);
-  let index = 0;
-  const workers = Array.from({ length: Math.min(limit, analyzers.length) }, async () => {
-    while (index < analyzers.length) {
-      if (options.signal?.aborted) break;
-      const currentIndex = index++;
-      const analyzer = analyzers[currentIndex];
-
-      await runSingleAnalyzer({
-        analyzer,
-        context,
-        options,
-        results,
-        errors,
-        stats,
+    try {
+      await explainSingleResult({
+        result,
+        identities,
+        evidenceText: [...new Set(result.errors.flatMap(error => error.evidenceIds ?? []))].map(id => {
+          const item = observations.get(id);
+          return JSON.stringify([id, item?.outcome, item?.value]);
+        }).join('\n'),
+        backend,
+        model: options.model,
+        language,
+        shouldAnonymize,
+        noCache,
+        customHeaders: options.customHeaders,
+        timeoutMs: options.councilTimeoutMs,
       });
+      if (!result.fallbackStep && result.details) explainedIds.push(...result.errors.flatMap(error => error.findingId ?? []));
+    } catch {
+      applyRawSummaryFallback({ result, backend, failureText: safeFailureText(result), prompt: '', degradationReason: 'Explanation unavailable' });
     }
-  });
-
-  await Promise.all(workers);
+  }
+  return explainedIds;
 }
 
-/**
- * Packages analyzer results into an aggregated AnalysisOutput payload.
- */
-function buildAnalysisOutput(
-  results: AnalyzerResult[],
-  errors: string[],
-  stats: AnalysisStats[],
-  options: AnalysisOptions,
-): AnalysisOutput {
-  const problems = results.reduce((acc, curr) => acc + curr.errors.length, 0);
-  const suggestedFixes = options.interactive ? buildSuggestedFixes(results) : undefined;
-
-  const output: AnalysisOutput = {
-    errors,
-    status: problems > 0 ? 'ProblemDetected' : 'OK',
-    problems,
-    results,
-    ...(options.withStats ? { stats } : {}),
-    ...(suggestedFixes ? { suggestedFixes } : {}),
-  };
-
-  tryAttachProvider(output);
-  return output;
+function safeFailureText(result: AnalyzerResult) {
+  return result.errors.map(error => {
+    let text = error.text;
+    for (const pair of [...(error.sensitive ?? [])].sort((a, b) => b.unmasked.length - a.unmasked.length)) {
+      if (pair.unmasked) text = text.split(pair.unmasked).join('[REDACTED]');
+    }
+    return clean(text);
+  }).join('\n');
 }
 
-/**
- * Delegates detected failures or target workload diagnostics to the Python Multi-Agent Council bridge.
- * Sets consensus diagnosis on the primary result or safely degrades on bridge failures.
- *
- * @param results Detected analyzer results.
- * @param options Analysis execution options.
- */
+export function reportIdentities(output: AnalysisOutput) {
+  const refs = (output.evidence ?? []).map(item => item.subject).concat((output.findings ?? []).flatMap(finding => [finding.subject, ...finding.relatedResources]));
+  return [...new Set(refs.flatMap(ref => ref.runtime === 'kubernetes'
+    ? [ref.name, ref.namespace ?? '', ref.container ?? ''] : [ref.name]))];
+}
+
 async function executeCouncilForResults(
-  results: AnalyzerResult[],
+  output: AnalysisOutput,
   options: AnalysisOptions,
+  onEvent?: (event: NDJSONEvent) => void,
 ): Promise<void> {
+  const results = output.results;
   const failures = results.filter(result => result.errors.length > 0);
   if (!failures.length || options.signal?.aborted) return;
 
   const baseUrl = resolveOllamaBaseUrl();
-  const deps = await checkCouncilDependencies(baseUrl);
-  if (!deps.canRunCouncil) {
-    await applyCouncilFallbacks(failures, options, deps.degradationReason || 'Council unavailable');
-    return;
-  }
-
   const model = options.model || getAIConfig().providers.find(p => p.name.toLowerCase() === 'ollama')?.model;
   const deadline = performance.now() + resolveCouncilTimeoutMs(options.councilTimeoutMs);
   const pendingFallbacks: AnalyzerResult[] = [];
+  const identities = reportIdentities(output);
   for (const [index, result] of failures.entries()) {
     if (options.signal?.aborted) return;
     const remainingMs = Math.floor(deadline - performance.now());
@@ -619,156 +463,62 @@ async function executeCouncilForResults(
       pendingFallbacks.push(...failures.slice(index));
       break;
     }
-    const failureText = result.errors.map(error => error.text).join('\n');
-    const { promptText, mapping } = preparePromptMapping(failureText, options.anonymize);
     try {
+      const incident = councilIncident(output, result, Boolean(options.anonymize), identities);
       const consensus = await runAgentCouncilProcess({
-        failureText: promptText,
-        context: options.anonymize ? { kind: result.kind } : {
-          kind: result.kind, name: result.name, namespace: result.namespace,
-        },
+        incident, signal: options.signal, onEvent, failureText: '', context: {},
         model, baseUrl, timeoutMs: remainingMs,
       });
-      result.consensus = restoreConsensusNames(consensus, mapping);
+      result.consensus = restoreConsensusNames(sanitizeAuditData(consensus), incident.mapping);
       result.details = formatConsensusExplanation(result.consensus);
       result.fallbackStep = 'council';
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
+      const reason = 'Council process unavailable';
       logger.warn('Multi-agent council bridge failed: ' + reason);
       result.fallbackReason = reason;
       pendingFallbacks.push(result);
     }
   }
   if (!options.signal?.aborted) {
-    await applyCouncilFallbacks(pendingFallbacks, options, 'Council time budget exhausted');
+    applyCouncilFallbacks(pendingFallbacks, 'Council time budget exhausted');
   }
 }
 
-/** Fills result details through the rule, cloud, or raw-summary degradation ladder. */
-async function applyCouncilFallbacks(
-  results: AnalyzerResult[],
-  options: AnalysisOptions,
-  degradationReason: string,
-): Promise<void> {
-  const backend = resolveBackend(options);
+function applyCouncilFallbacks(results: AnalyzerResult[], reason: string) {
   for (const result of results) {
-    if (result.errors.length > 0) {
-      await applyCouncilFallbackForResult(result, options, backend, result.fallbackReason ?? degradationReason);
-    }
+    const context = { result, backend: 'ollama', prompt: '', failureText: safeFailureText(result),
+      degradationReason: result.fallbackReason ?? reason };
+    if (result.errors.length !== 1 || !applyRuleEngineFallback(context)) applyRawSummaryFallback(context);
+    else result.details = 'Heuristic explanation from the reported failure text.\n' + result.details;
   }
 }
 
-function createCouncilFallbackContext(
-  result: AnalyzerResult,
-  options: AnalysisOptions,
-  backend: string,
-  degradationReason: string,
-): { context: FallbackContext; mapping: { original: string; placeholder: string }[] } {
-  const failureText = result.errors.map((error) => error.text).join('\n');
-  const { promptText, mapping } = preparePromptMapping(failureText, options.anonymize);
-  const prompt = buildPrompt({
-    failureText: promptText,
-    language: options.language ?? DEFAULT_LANGUAGE,
-    analyzerName: result.kind,
-  });
-  return {
-    context: {
-      result,
-      backend,
-      failureText: promptText,
-      prompt,
-      degradationReason,
-      customHeaders: options.customHeaders,
-    },
-    mapping,
-  };
-}
-
-async function applyCouncilFallbackForResult(
-  result: AnalyzerResult,
-  options: AnalysisOptions,
-  backend: string,
-  degradationReason: string,
-): Promise<void> {
-  const { context, mapping } = createCouncilFallbackContext(result, options, backend, degradationReason);
-  if (!applyRuleEngineFallback(context) && !(await applyLegacyAiFallback(context))) {
-    applyRawSummaryFallback(context);
-  }
-  result.details = applyAnonymization(result.details || '', mapping, options.anonymize);
-}
-
-/**
- * Runs the Multi-Agent Council pipeline (Phases 1–24) for workload analysis.
- * Concurrently evaluates analyzers and delegates to the Python agent council bridge.
- *
- * @param options Analysis options directing analyzers and multi-agent execution.
- * @returns Aggregated analysis output with council consensus.
- */
-async function runMultiAgentPipeline(options: AnalysisOptions): Promise<AnalysisOutput> {
-  const errors: string[] = [];
-  const results: AnalyzerResult[] = [];
-  const stats: AnalysisStats[] = [];
-
-  const filters = resolveFilters(options);
-  const analyzersToRun = resolveAnalyzers(filters, errors);
-  const context = {
-    namespace: options.namespace,
-    labelSelector: options.labelSelector,
-    kubeconfig: options.kubeconfig,
-    kubecontext: options.kubecontext,
-    withDocs: options.withDocs,
-    signal: options.signal,
-  };
-
-  await executeAnalyzersConcurrently(analyzersToRun, options, context, results, errors, stats);
-  await executeCouncilForResults(results, options);
-
-  return buildAnalysisOutput(results, errors, stats, options);
-}
-
-/**
- * Executes the frozen legacy baseline analysis pipeline (Phase 0).
- * Runs analyzers and delegates to single-prompt cloud or local AI completions.
- *
- * @param options Analysis execution options.
- * @returns Aggregated analysis output.
- */
-async function runLegacyPipeline(options: AnalysisOptions): Promise<AnalysisOutput> {
-  const errors: string[] = [];
-  const results: AnalyzerResult[] = [];
-  const stats: AnalysisStats[] = [];
-
-  const filters = resolveFilters(options);
-  const analyzersToRun = resolveAnalyzers(filters, errors);
-  const context = {
-    namespace: options.namespace,
-    labelSelector: options.labelSelector,
-    kubeconfig: options.kubeconfig,
-    kubecontext: options.kubecontext,
-    withDocs: options.withDocs,
-    signal: options.signal,
-  };
-
-  await executeAnalyzersConcurrently(analyzersToRun, options, context, results, errors, stats);
-  await explainResults(results, options);
-
-  return buildAnalysisOutput(results, errors, stats, options);
-}
-
-/**
- * Executes a full Kubernetes analysis run across selected analyzers,
- * routing to either the experimental Multi-Agent Council or the legacy pipeline.
- *
- * @param options Options configuration directing namespace, filters, context, and stats.
- * @returns Aggregated analysis results containing status, problems, and stats.
- */
 export async function runAnalysis(options: AnalysisOptions): Promise<AnalysisOutput> {
-  if (isMultiAgentRequested(options)) {
-    return runMultiAgentPipeline(options);
+  const { output, stopped, report } = await scan(options);
+  if (stopped || !output.problems || options.signal?.aborted) return output;
+  let ids: string[] = [];
+  if (output.mode === 'council') {
+    output.provider = 'ollama';
+    try {
+      await executeCouncilForResults(output, options);
+    } catch {
+      applyCouncilFallbacks(output.results.filter(row => !row.fallbackStep), 'Council unavailable');
+    }
+    ids = output.results.filter(row => row.fallbackStep === 'council').flatMap(row => row.errors.flatMap(error => error.findingId ?? []));
+  } else if (output.mode === 'provider') {
+    output.provider = resolveBackend(options);
+    ids = await explainResults(output, { ...options, explain: true });
   }
-
-  logger.warn('Legacy single-prompt mode will be deprecated in v4.1.0.');
-  return runLegacyPipeline(options);
+  if (output.mode !== 'scan' && output.explanation) {
+    output.explanation = {
+      status: options.signal?.aborted ? 'cancelled' : ids.length === output.problems ? 'completed' : ids.length ? 'partial' : 'failed',
+      engine: output.mode, explainedFindingIds: ids,
+      limitations: ids.length < output.problems ? ['Explanation unavailable for some visible findings'] : [],
+    };
+  }
+  if (report) diagnosticReportSchema.parse({ ...report, explanation: output.explanation });
+  if (options.interactive) output.suggestedFixes = buildSuggestedFixes(output.results);
+  return output;
 }
 
 export {

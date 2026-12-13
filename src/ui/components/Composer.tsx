@@ -11,7 +11,9 @@ export const DEFAULT_SLASH_COMMANDS: SlashCommandDefinition[] = [
   { command: '/pods', description: 'Inspect Kubernetes pods in namespace', usage: '/pods [-n <namespace>]' },
   { command: '/containers', description: 'Inspect Docker containers', usage: '/containers [--all]' },
   { command: '/watch', description: 'Launch live cluster monitoring dashboard', usage: '/watch' },
-  { command: '/analyze', description: 'Run multi-agent automated root cause analysis', usage: '/analyze [pod-name]' },
+  { command: '/analyze', description: 'Scan Kubernetes resources', usage: '/analyze [pod-name]' },
+  { command: '/ask', description: 'Ask about the retained diagnostic report' },
+  { command: '/rescan', description: 'Refresh the current diagnostic report' },
   { command: '/investigate', description: 'Inspect local workspace manifests' },
   { command: '/diff', description: 'View pending remediation changes' },
   { command: '/health', description: 'Check Docker and Kubernetes connectivity', usage: '/health' },
@@ -159,7 +161,8 @@ export const Composer: FC<ComposerProps> = ({
   }
 
   function submit() {
-    if (completeCommand() || isSubmittingRef.current) return;
+    if (isSubmittingRef.current) return;
+    if (!registeredCommandNames.includes(inputBuffer.current.trim()) && completeCommand()) return;
     const trimmed = inputBuffer.current.trim();
     if (!trimmed) return;
     const parsed = parseSlashCommand(trimmed);

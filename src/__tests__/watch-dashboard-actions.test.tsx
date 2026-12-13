@@ -66,6 +66,70 @@ describe('WatchDashboard actions', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps exit-code questions inside follow-up and exits on the exact command', async () => {
+    const { DiagnosticFollowUp } = await import('../ui/DiagnosticFollowUp');
+    const ask = vi.fn(async () => 'Observed exit code 137');
+    const close = vi.fn();
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    app = render(<DiagnosticFollowUp session={{ version: 1, ask } as never} onExit={close}
+      signal={new AbortController().signal} />, { stdin: stdin as never, stdout: stdout as never, debug: true });
+    await wait();
+    stdin.send('What was the exit code?');
+    await wait();
+    stdin.send('\r');
+    await wait();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    stdin.send('/exit');
+    await wait();
+    stdin.send('\r');
+    await wait();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('routes a named Copilot diagnostic through the scan service and reuses it for /ask', async () => {
+    const analysis = await import('../analysis/analysis');
+    const scan = vi.spyOn(analysis, 'runAnalysis').mockResolvedValue({
+      errors: [], results: [], findings: [], status: 'OK', problems: 0,
+      scope: { runtime: 'kubernetes', clusterId: 'test', context: 'current', namespace: 'demo' },
+    });
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    try {
+      app = render(<CopilotShell targetResource="Pod/api" analysisOptions={{ namespace: 'demo', backend: 'noop' }} />,
+        { stdin: stdin as never, stdout: stdout as never, debug: true });
+      await wait();
+      stdin.send('/analyze');
+      await wait();
+      stdin.send('\r');
+      await wait();
+      expect(scan).toHaveBeenCalledWith(expect.objectContaining({ targetResource: 'Pod/api', namespace: 'demo', backend: 'noop' }));
+      expect(getCompletion).not.toHaveBeenCalled();
+      stdin.send('/ask What did we observe?');
+      await wait();
+      stdin.send('\r');
+      await wait();
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(getCompletion).toHaveBeenCalledWith(expect.stringContaining('retained diagnostic report'));
+    } finally { scan.mockRestore(); }
+  });
+
+  it('runs watch analysis against the selected Pod and namespace', async () => {
+    const analysis = await import('../analysis/analysis');
+    const scan = vi.spyOn(analysis, 'runAnalysis').mockResolvedValue({ errors: [], results: [], status: 'OK', problems: 0 });
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    try {
+      app = render(<WatchDashboard />, { stdin: stdin as never, stdout: stdout as never, debug: true });
+      await wait();
+      stdin.send('a');
+      await wait();
+      expect(scan).toHaveBeenCalledWith({ targetResource: 'Pod/api-pod', namespace: 'default', explain: true });
+      expect(stdout.output).toContain('No problems detected');
+    } finally { scan.mockRestore(); }
+  });
+
   it('confirms Pod deletion and lets b close the log snapshot', async () => {
     const stdout = new TestStdout();
     stdin = new TestStdin();

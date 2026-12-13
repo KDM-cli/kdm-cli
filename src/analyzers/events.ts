@@ -30,13 +30,15 @@ export const EventsAnalyzer: Analyzer = {
       if (!errors.length) return [];
       const involvedName = event.involvedObject?.name ?? event.metadata?.name ?? 'unknown-event';
       const involvedKind = event.involvedObject?.kind ?? 'Event';
-      return [{
+      const result = {
         kind: 'Event',
         name: involvedName,
         namespace: event.metadata?.namespace ?? 'default',
         parentObject: involvedKind,
         errors,
-      }];
+      };
+      context.eventSources?.set(result, event);
+      return [result];
     });
   },
 };

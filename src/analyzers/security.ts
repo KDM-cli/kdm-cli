@@ -1,3 +1,5 @@
+import { grouped } from '../kubernetes/related';
+import { attempt,dependencies } from './inspect';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listPods } from '../kubernetes/resources';
@@ -52,7 +54,7 @@ export const SecurityAnalyzer: Analyzer = {
   name: 'Security',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const pods = await listPods(context);
-    return pods.flatMap((pod) => {
+    const results:AnalyzerResult[]=pods.flatMap((pod) => {
       const podSecCtx = pod.spec?.securityContext;
       const allErrors: Failure[] = [];
       const allContainers = [
@@ -66,6 +68,7 @@ export const SecurityAnalyzer: Analyzer = {
           ...checkReadOnlyRootFS(container),
         );
       }
+      if (pod.spec?.serviceAccountName==='default') allErrors.push({severity:'info',code:'default-account',text:'Pod uses the default ServiceAccount'});
       if (!allErrors.length) return [];
       return [{
         kind: 'Pod',
@@ -74,5 +77,22 @@ export const SecurityAnalyzer: Analyzer = {
         errors: allErrors,
       }];
     });
+    if (context.reads && !context.selected && !context.labelSelector) {
+      const c=dependencies(context,context.namespace);
+      const bindings=await attempt(c,'RoleBindings',()=>grouped(c,'RoleBinding','rolebindings'));
+      for (const binding of bindings ?? []) await attempt(c,'Role reference',async()=>{
+        const {name,kind}=binding.roleRef;
+        if (!['Role','ClusterRole'].includes(kind)) throw new Error('Unknown role kind');
+        const ids:string[]=[];
+        const roles=await grouped({...c,namespace:binding.metadata.namespace,fieldSelector:'metadata.name='+name,
+          onEvidence:e=>ids.push(e.id)},kind,kind.toLowerCase()+'s');
+        if (!roles.some(r=>r.metadata.name===name)) {
+          const failure={code:'role-reference',text:'Missing '+kind+' '+name};
+          context.references?.set(failure,ids);
+          results.push({kind:'RoleBinding',name:binding.metadata.name,namespace:binding.metadata.namespace,errors:[failure]});
+        }
+      });
+    }
+    return results;
   },
 };

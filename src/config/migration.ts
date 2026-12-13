@@ -49,6 +49,7 @@ export const mergeLegacyConfig = (stored: StoredKDMConfig): KDMConfig => {
 
   return {
     ai: stored.ai,
+    exclusions: stored.exclusions,
     activeFilters: stored.activeFilters,
     kubernetes: stored.kubernetes,
     cache: stored.cache,

@@ -1,3 +1,5 @@
+import { inspect, warning } from './inspect';
+import { scaling } from './workload-checks';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listHPAs } from '../kubernetes/resources';
@@ -12,7 +14,7 @@ const checkHPAScaling = (hpa: k8s.V2HorizontalPodAutoscaler): Failure[] => {
   const current = hpa.status?.currentReplicas ?? 0;
   const max = hpa.spec?.maxReplicas ?? 0;
   if (current >= max && max > 0) {
-    failures.push({ text: `HPA is at maximum replicas (${current}/${max})` });
+    failures.push({ severity:'info',text: `HPA is at maximum replicas (${current}/${max})` });
   }
   return failures;
 };
@@ -25,7 +27,7 @@ const checkHPAScaling = (hpa: k8s.V2HorizontalPodAutoscaler): Failure[] => {
 const checkHPAConditions = (hpa: k8s.V2HorizontalPodAutoscaler): Failure[] => {
   const failures: Failure[] = [];
   for (const cond of hpa.status?.conditions ?? []) {
-    if (cond.type === 'ScalingLimited' && cond.status === 'True') {
+    if (cond.type === 'ScalingLimited' && cond.reason !== 'TooFewReplicas' && cond.status === 'True') {
       failures.push({ text: `HPA scaling limited${cond.message ? `: ${cond.message}` : ''}` });
     }
     if (cond.type === 'AbleToScale' && cond.status === 'False') {
@@ -42,15 +44,6 @@ export const HPAAnalyzer: Analyzer = {
   name: 'HorizontalPodAutoscaler',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const resources = await listHPAs(context);
-    return resources.flatMap((hpa) => {
-      const errors = [...checkHPAScaling(hpa), ...checkHPAConditions(hpa)];
-      if (!errors.length) return [];
-      return [{
-        kind: 'HorizontalPodAutoscaler',
-        name: hpa.metadata?.name ?? 'unknown-hpa',
-        namespace: hpa.metadata?.namespace ?? 'default',
-        errors,
-      }];
-    });
+    return inspect(context,'HorizontalPodAutoscaler',resources,(hpa)=>[...checkHPAScaling(hpa), ...checkHPAConditions(hpa)],scaling);
   },
 };

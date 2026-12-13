@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useCallback, useReducer } from 'react';
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, Text, useApp, useInput, useWindowSize, useBoxMetrics, useStdin, useStdout, type DOMElement } from 'ink';
 import TextInput from 'ink-text-input';
-import { runAnalysis, explainSingleResult, resolveBackend } from '../analysis/analysis';
-import { executeFix } from '../analysis/fix';
+import { runAnalysis, explainSingleResult, resolveBackend, reportIdentities } from '../analysis/analysis';
 import type { AnalysisOptions, AnalysisOutput, SuggestedFix } from '../analysis/types';
 import type { AnalyzerResult, Failure } from '../analyzers/types';
 import type { AgentProgressEvent, ConsensusDiagnosis, NDJSONEvent } from '../agent/types';
@@ -160,39 +159,17 @@ const DashboardHeader: React.FC<{
   status?: string;
   isLoading: boolean;
 }> = ({ namespace, backend, problemsCount, status, isLoading }) => {
-  const isOk = problemsCount === 0 && status !== 'ProblemDetected';
+  const isOk = problemsCount === 0 && status === 'OK';
   const statusColor = isOk ? 'green' : 'yellow';
-  const statusLabel = isOk ? 'OK' : 'PROBLEMS DETECTED';
+  const statusLabel = isLoading ? 'SCANNING' : isOk ? 'OK' : problemsCount ? 'PROBLEMS DETECTED' : 'INCOMPLETE';
 
   return (
-    <Box flexDirection="column" marginBottom={1}>
-      <Box justifyContent="space-between">
-        <Text bold color="cyan">
-          KDM Analyze Dashboard
-        </Text>
-        {isLoading && (
-          <Box>
-            <Text color="cyan">
-              <InkSpinner /> Analyzing...
-            </Text>
-          </Box>
-        )}
-      </Box>
-      <Box flexDirection="row" gap={2}>
-        <Text>
-          Namespace: <Text bold color="cyan">{namespace || 'all'}</Text>
-        </Text>
-        <Text>
-          Backend: <Text bold color="magenta">{backend}</Text>
-        </Text>
-        <Text>
-          Status:{' '}
-          <Text bold color={statusColor}>
-            {statusLabel} ({problemsCount})
-          </Text>
-        </Text>
-      </Box>
-      <Text dimColor>{'─'.repeat(70)}</Text>
+    <Box flexDirection="column" flexShrink={0}>
+      <Text bold color="cyan" wrap="truncate-end">KDM Analyze Dashboard</Text>
+      <Text wrap="truncate-end">
+        <Text color={statusColor}>{statusLabel} ({problemsCount})</Text>
+        {'  ·  '}{namespace || 'all namespaces'}{'  ·  '}{backend}
+      </Text>
     </Box>
   );
 };
@@ -202,36 +179,39 @@ const ProblemListPane: React.FC<{
   items: ProblemItem[];
   selectedIndex: number;
   namespace?: string;
-}> = ({ items, selectedIndex, namespace }) => {
+  incomplete?: boolean;
+  suppressed?: number;
+  limit: number;
+}> = ({ items, selectedIndex, namespace, incomplete, suppressed, limit }) => {
+  if (!items.length && incomplete) return <Text color="yellow">Scan incomplete. No workload findings available.</Text>;
+  if (!items.length && suppressed) return <Text color="yellow">All {suppressed} detected findings are suppressed.</Text>;
   if (items.length === 0) {
     return (
-      <Box flexDirection="column" width="48%" paddingRight={1}>
+      <Box flexDirection="column" paddingRight={1}>
         <Text bold color="green">
           [✓] No Problems Detected
         </Text>
         <Text dimColor>
-          All workloads in namespace [{namespace || 'all'}] are healthy.
+          Selected checks in namespace [{namespace || 'all'}] completed.
         </Text>
       </Box>
     );
   }
 
+  const start = Math.max(0, Math.min(selectedIndex - Math.floor(limit / 2), items.length - limit));
   return (
-    <Box flexDirection="column" width="48%" paddingRight={1}>
+    <Box flexDirection="column" paddingRight={1}>
       <Text bold underline>
         Detected Issues ({items.length})
       </Text>
-      {items.map((item, idx) => {
-        const isSelected = idx === selectedIndex;
+      {items.slice(start, start + limit).map((item, idx) => {
+        const isSelected = start + idx === selectedIndex;
         const prefix = isSelected ? '> ' : '  ';
-        const nsStr = item.namespace ? `[${item.namespace}] ` : '';
         return (
           <Box key={item.id}>
-            <Text color={isSelected ? 'cyan' : undefined} bold={isSelected}>
+            <Text wrap="truncate-end" color={isSelected ? 'cyan' : undefined} bold={isSelected}>
               {prefix}
-              {item.kind} {nsStr}
-              {item.name}: {item.failure.text.slice(0, 30)}
-              {item.failure.text.length > 30 ? '...' : ''}
+              {item.kind}/{item.name}  ·  {item.failure.text}
             </Text>
           </Box>
         );
@@ -391,7 +371,7 @@ export const DiagnosisDetailsView: React.FC<{
 
 /** Right pane rendering detailed information for the selected problem. */
 const ProblemDetailsPane: React.FC<{
-  item: ProblemItem | null;
+  item: ProblemItem;
   isExplaining: boolean;
   explainError: string | null;
   agentProgressMessage?: string | null;
@@ -409,26 +389,12 @@ const ProblemDetailsPane: React.FC<{
   isLiveNDJSON,
   backend,
 }) => {
-  if (!item) {
-    return (
-      <Box flexDirection="column" width="52%" paddingLeft={1}>
-        <Text bold underline>
-          Details & Fix
-        </Text>
-        <Text dimColor>No issue selected.</Text>
-      </Box>
-    );
-  }
-
-  const consensusToDisplay = councilState.consensus || (item.result as any).consensus;
+  const consensusToDisplay = item.result.consensus;
 
   return (
-    <Box flexDirection="column" width="52%" paddingLeft={1}>
-      <Text bold underline>
-        Details & Fix
-      </Text>
+    <Box flexDirection="column">
       <Text>
-        Resource: <Text bold color="yellow">{item.kind}/{item.name}</Text>
+        <Text bold color="cyan">{item.kind}/{item.name}</Text>
       </Text>
       {item.namespace && (
         <Text>
@@ -459,10 +425,10 @@ const ProblemDetailsPane: React.FC<{
           </Box>
         )}
         {!isExplaining && !explainError && consensusToDisplay && (
-          <ConsensusDiagnosisView consensus={consensusToDisplay} />
+          <ConsensusDiagnosisView consensus={consensusToDisplay} observation={item.failure.text} />
         )}
         {!isExplaining && !explainError && !consensusToDisplay && item.result.details && (
-          <ConsensusDiagnosisView details={item.result.details} />
+          <ConsensusDiagnosisView details={item.result.details} observation={item.failure.text} />
         )}
         {!isExplaining && !explainError && !item.result.details && !consensusToDisplay && (
           <Text dimColor>Press [e] to generate explanation with active backend.</Text>
@@ -475,12 +441,69 @@ const ProblemDetailsPane: React.FC<{
             Suggested Fix:
           </Text>
           <Text>{item.fix.title}</Text>
-          <Text dimColor>Press [f] to execute remediation.</Text>
         </Box>
       )}
     </Box>
   );
 };
+
+/** Scroll by rendered terminal rows so wrapped findings and explanations stay reachable. */
+function FindingViewport({ children, expanded }: { children: React.ReactNode; expanded: boolean }) {
+  const { stdin, isRawModeSupported } = useStdin();
+  const { stdout } = useStdout();
+  const viewport = React.useRef<DOMElement>(null);
+  const content = React.useRef<DOMElement>(null);
+  const { height } = useBoxMetrics(viewport);
+  const measured = useBoxMetrics(content);
+  const [offset, setOffset] = useState(0);
+  const max = Math.max(0, measured.height - height);
+  const visibleOffset = Math.min(offset, max);
+  const canScroll = height > 0 && max > 0;
+  const scroll = (delta: number) => {
+    setOffset(previous => Math.max(0, Math.min(max, Math.min(previous, max) + delta)));
+  };
+  const wheelScroll = React.useEffectEvent(scroll);
+  useEffect(() => {
+    if (!canScroll || (!('isTTY' in stdout) || !stdout.isTTY) || !isRawModeSupported || process.env.TERM === 'dumb') return;
+    // Ink filters mouse reports out of useInput. Observe the raw stream alongside its keyboard parser.
+    let pending = '';
+    const onData = (chunk: string | Buffer) => {
+      const input = pending + chunk.toString();
+      for (const match of input.matchAll(/\x1b\[<(64|65);\d+;\d+M/g)) {
+        wheelScroll(match[1] === '65' ? 3 : -3);
+      }
+      // A single SGR report may be split across reads, including after ESC alone.
+      pending = input.match(/\x1b(?:\[(?:<[\d;]{0,30})?)?$/)?.[0] ?? '';
+    };
+    const restoreMouse = () => { stdout.write('\x1b[?1006l\x1b[?1000l'); };
+    stdin.on('data', onData);
+    stdout.write('\x1b[?1000h\x1b[?1006h');
+    process.once('exit', restoreMouse);
+    return () => {
+      stdin.off('data', onData);
+      process.off('exit', restoreMouse);
+      restoreMouse();
+    };
+  }, [canScroll, stdin, stdout, isRawModeSupported]);
+  useInput((input, key) => {
+    if (key.pageDown || input === ']') scroll(Math.max(1, height - 1));
+    if (key.pageUp || input === '[') scroll(-Math.max(1, height - 1));
+    if (expanded && key.upArrow) scroll(-1);
+    if (expanded && key.downArrow) scroll(1);
+    if (key.home) setOffset(0);
+    if (key.end) setOffset(max);
+  });
+  return (
+    <>
+      <Box ref={viewport} flexBasis={0} flexGrow={1} minHeight={0} flexDirection="column" overflow="hidden" contentOffsetY={visibleOffset}>
+        <Box ref={content} flexDirection="column" flexShrink={0}>{children}</Box>
+      </Box>
+      {expanded && measured.hasMeasured && (
+        <Text dimColor>Lines {visibleOffset + 1}–{Math.min(measured.height, visibleOffset + height)} of {measured.height}</Text>
+      )}
+    </>
+  );
+}
 
 /** Modal prompt for editing target namespace. */
 const NamespaceModal: React.FC<{
@@ -533,37 +556,13 @@ const BackendModal: React.FC<{
   </Box>
 );
 
-/** Confirmation dialog before executing a suggested remediation. */
-const ConfirmDialog: React.FC<{
-  fix: SuggestedFix;
-}> = ({ fix }) => (
-  <Box
-    borderStyle="round"
-    borderColor="yellow"
-    flexDirection="column"
-    padding={1}
-    marginTop={1}
-  >
-    <Text bold color="yellow">
-      Confirm Remediation
-    </Text>
-    <Text>
-      Apply fix "{fix.title}" for {fix.kind ?? 'workload'}{' '}
-      {fix.resourceName ?? fix.id}?
-    </Text>
-    <Text>
-      Press <Text bold color="green">[y]</Text> to execute, or{' '}
-      <Text bold color="red">[n / Esc]</Text> to go Back.
-    </Text>
-  </Box>
-);
-
 /** Manages an on-demand AI explanation and the Council progress associated with it. */
 function useCouncilExplanation(
   selectedItem: ProblemItem | null,
   backend: string,
   options: AnalysisOptions,
-  refreshResult: () => void
+  refreshResult: () => void,
+  report: AnalysisOutput | null
 ) {
   const [isExplaining, setIsExplaining] = useState(false);
   const [isLiveNDJSON, setIsLiveNDJSON] = useState(false);
@@ -590,7 +589,11 @@ function useCouncilExplanation(
     try {
       await explainSingleResult({
         result: itemToExplain.result,
-        backend,
+        report: report ?? undefined, signal: options.signal, timeoutMs: options.councilTimeoutMs,
+        identities: report && report.findings ? reportIdentities(report) : undefined,
+        model: options.model,
+        useCouncil: options.multiAgent === true,
+        backend: backend === 'On demand' ? resolveBackend(options) : backend,
         language: options.language ?? 'english',
         shouldAnonymize: Boolean(options.anonymize),
         noCache: Boolean(options.noCache),
@@ -612,7 +615,7 @@ function useCouncilExplanation(
       setIsExplaining(false);
       setAgentProgressMessage(null);
     }
-  }, [selectedItem, isExplaining, backend, options, refreshResult]);
+  }, [selectedItem, isExplaining, backend, options, refreshResult, report]);
 
   return {
     isExplaining,
@@ -628,7 +631,7 @@ function useCouncilExplanation(
 
 /**
  * Main Interactive Analyze Dashboard Component.
- * Owns navigation, modals, explanation fetching, fix confirmation, and re-analysis triggers.
+ * Owns navigation, modals, explanation fetching, and re-analysis triggers.
  */
 export function AnalyzeDashboard({
   initialOptions,
@@ -636,6 +639,9 @@ export function AnalyzeDashboard({
   onExit,
   onBack,
 }: AnalyzeDashboardProps) {
+  const { columns, rows } = useWindowSize();
+  const [expanded, setExpanded] = useState(false);
+  const wide = columns >= 100 && !expanded;
   const { exit } = useApp();
   const [options, setOptions] = useState<AnalysisOptions>(() => ({
     ...initialOptions,
@@ -646,11 +652,10 @@ export function AnalyzeDashboard({
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   // Status & modal states
-  const [confirmingFix, setConfirmingFix] = useState<SuggestedFix | null>(null);
   const [modalMode, setModalMode] = useState<'none' | 'namespace' | 'backend'>('none');
   const [namespaceInput, setNamespaceInput] = useState(options.namespace || '');
   const [backendIndex, setBackendIndex] = useState(() => {
-    const current = resolveBackend(options);
+    const current = options.backend ?? '';
     const idx = AVAILABLE_BACKENDS.indexOf(current);
     return idx >= 0 ? idx : 0;
   });
@@ -662,7 +667,7 @@ export function AnalyzeDashboard({
 
   const items = buildProblemItems(result);
   const selectedItem = items[selectedIndex] ?? null;
-  const currentBackend = resolveBackend(options);
+  const currentBackend = result?.provider ?? options.backend ?? 'On demand';
   const refreshExplainedResult = useCallback(() => {
     setResult((previousResult) => (previousResult ? { ...previousResult } : null));
   }, []);
@@ -675,7 +680,7 @@ export function AnalyzeDashboard({
     explainError,
     clearExplainError,
     handleExplainCurrent,
-  } = useCouncilExplanation(selectedItem, currentBackend, options, refreshExplainedResult);
+  } = useCouncilExplanation(selectedItem, currentBackend, options, refreshExplainedResult, result);
 
   const triggerReanalysis = useCallback(async (opts: AnalysisOptions, preserveAction = false) => {
     setIsLoading(true);
@@ -686,6 +691,7 @@ export function AnalyzeDashboard({
     try {
       const freshResult = await runAnalysis(opts);
       setResult(freshResult);
+      setExpanded(false);
       setSelectedIndex(0);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -695,24 +701,12 @@ export function AnalyzeDashboard({
     }
   }, [clearExplainError]);
 
+  const firstOptions = React.useRef(options);
   useEffect(() => {
     if (!initialResult) {
-      void triggerReanalysis(options);
+      void triggerReanalysis(firstOptions.current);
     }
-  }, [initialResult, options, triggerReanalysis]);
-
-  const handleFixExecution = async (fix: SuggestedFix) => {
-    setConfirmingFix(null);
-    setActionMessage({ text: `Applying fix for ${fix.resourceName ?? fix.id}...`, type: 'info' });
-    const outcome = await executeFix(fix);
-    setActionMessage({
-      text: outcome.message,
-      type: outcome.success ? 'success' : 'error',
-    });
-    if (outcome.success) {
-      void triggerReanalysis(options, true);
-    }
-  };
+  }, [initialResult, triggerReanalysis]);
 
   const autoExplainedRef = React.useRef(false);
   const firstProblemItem = items[0];
@@ -761,15 +755,14 @@ export function AnalyzeDashboard({
       return;
     }
 
-    if (confirmingFix) {
-      if (input.toLowerCase() === 'y') {
-        void handleFixExecution(confirmingFix);
-      } else if (input.toLowerCase() === 'n' || key.escape) {
-        setConfirmingFix(null);
-      }
+    if (selectedItem && input === 'v') {
+      setExpanded(current => !current);
       return;
     }
-
+    if (expanded && key.escape) {
+      setExpanded(false);
+      return;
+    }
     // Back or Exit dashboard controls
     if (key.escape) {
       if (onBack) {
@@ -787,12 +780,11 @@ export function AnalyzeDashboard({
       return;
     }
 
+    if (expanded && (key.upArrow || key.downArrow)) return;
     if (key.upArrow) {
       setSelectedIndex((i) => Math.max(0, i - 1));
     } else if (key.downArrow) {
       setSelectedIndex((i) => Math.min(Math.max(items.length - 1, 0), i + 1));
-    } else if (input === 'f' && selectedItem?.fix) {
-      setConfirmingFix(selectedItem.fix);
     } else if (input === 'e') {
       void handleExplainCurrent();
     } else if (input === 'n') {
@@ -815,34 +807,49 @@ export function AnalyzeDashboard({
   };
 
   return (
-    <Box flexDirection="column" padding={1}>
-      <DashboardHeader
+    <Box flexDirection="column" height={Math.max(1, rows - 1)} overflow="hidden" paddingX={1}>
+      {!expanded && <DashboardHeader
         namespace={options.namespace}
         backend={currentBackend}
         problemsCount={items.length}
         status={result?.status}
         isLoading={isLoading}
-      />
+      />}
 
-      <Box flexDirection="row">
-        <ProblemListPane
-          items={items}
-          selectedIndex={selectedIndex}
-          namespace={options.namespace}
-        />
-        <ProblemDetailsPane
-          item={selectedItem}
-          isExplaining={isExplaining}
-          explainError={explainError}
-          agentProgressMessage={agentProgressMessage}
-          councilAgents={councilAgents}
-          councilState={councilState}
-          isLiveNDJSON={isLiveNDJSON}
-          backend={currentBackend}
-        />
-      </Box>
-
-      {confirmingFix && <ConfirmDialog fix={confirmingFix} />}
+      {modalMode === 'none' && (
+        <Box flexDirection="column" flexGrow={1} minHeight={0}>
+          {result?.coverage && result.coverage.status !== 'complete' && (
+            <Text color="yellow" wrap="truncate-end">Scan {result.coverage.status}. {result.errors.join(' ')}</Text>
+          )}
+          <Box flexGrow={1} minHeight={0} marginTop={1}>
+            {(wide || !items.length) && (
+              <Box width={items.length ? '34%' : '100%'} flexDirection="column" overflow="hidden">
+                <ProblemListPane items={items} selectedIndex={selectedIndex}
+                  limit={Math.max(1, rows - 10)} namespace={options.namespace}
+                  incomplete={!result || (result.coverage ? result.coverage.status !== 'complete' : result.status !== 'OK')}
+                  suppressed={result?.counts?.suppressed} />
+              </Box>
+            )}
+            {selectedItem && (
+              <Box flexDirection="column" flexGrow={1} flexBasis={0} minWidth={0}>
+                <Text bold color="yellow">Finding {selectedIndex + 1} of {items.length}</Text>
+                <FindingViewport key={selectedItem.id} expanded={expanded}>
+                  <ProblemDetailsPane
+                    item={selectedItem}
+                    isExplaining={isExplaining}
+                    explainError={explainError}
+                    agentProgressMessage={agentProgressMessage}
+                    councilAgents={councilAgents}
+                    councilState={councilState}
+                    isLiveNDJSON={isLiveNDJSON}
+                    backend={currentBackend}
+                  />
+                </FindingViewport>
+              </Box>
+            )}
+          </Box>
+        </Box>
+      )}
 
       {modalMode === 'namespace' && (
         <NamespaceModal
@@ -870,11 +877,9 @@ export function AnalyzeDashboard({
         </Box>
       )}
 
-      <Box marginTop={1}>
-        <Text dimColor>
-          [↑/↓] Navigate  [f] Fix  [e] Explain  [n] Namespace  [b] Backend  [r] Refresh  [Esc] Back  [q] Quit
-        </Text>
-      </Box>
+      {modalMode === 'none' && (
+        <Box flexShrink={0}><Text dimColor>{expanded ? 'Scroll: trackpad / ↑↓ / [ ]   v Back   q Quit' : '↑↓ Findings  v Full view  Scroll: trackpad / [ ]  e Explain  n Namespace  b Backend  r Refresh  Esc Back  q Quit'}</Text></Box>
+      )}
     </Box>
   );
 }

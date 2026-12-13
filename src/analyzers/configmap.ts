@@ -1,3 +1,5 @@
+import { inspect, warning } from './inspect';
+import { configUsage } from './workload-checks';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listConfigMaps } from '../kubernetes/resources';
@@ -11,7 +13,7 @@ const checkConfigMapData = (cm: k8s.V1ConfigMap): Failure[] => {
   const dataKeys = Object.keys(cm.data ?? {});
   const binaryKeys = Object.keys(cm.binaryData ?? {});
   if (dataKeys.length === 0 && binaryKeys.length === 0) {
-    return [{ text: 'ConfigMap has no data keys' }];
+    return [{ severity:'info', text: 'ConfigMap has no data keys' }];
   }
   return [];
 };
@@ -24,15 +26,6 @@ export const ConfigMapAnalyzer: Analyzer = {
   name: 'ConfigMap',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const resources = await listConfigMaps(context);
-    return resources.flatMap((cm) => {
-      const errors = checkConfigMapData(cm);
-      if (!errors.length) return [];
-      return [{
-        kind: 'ConfigMap',
-        name: cm.metadata?.name ?? 'unknown-configmap',
-        namespace: cm.metadata?.namespace ?? 'default',
-        errors,
-      }];
-    });
+    return inspect(context,'ConfigMap',resources,(cm)=>checkConfigMapData(cm),configUsage);
   },
 };

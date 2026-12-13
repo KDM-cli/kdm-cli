@@ -1,3 +1,5 @@
+import { inspect, warning } from './inspect';
+import { stateful } from './workload-checks';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listStatefulSets } from '../kubernetes/resources';
@@ -38,15 +40,6 @@ export const StatefulSetAnalyzer: Analyzer = {
   name: 'StatefulSet',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const resources = await listStatefulSets(context);
-    return resources.flatMap((ss) => {
-      const errors = [...checkStatefulSetReplicas(ss), ...checkStatefulSetConditions(ss)];
-      if (!errors.length) return [];
-      return [{
-        kind: 'StatefulSet',
-        name: ss.metadata?.name ?? 'unknown-statefulset',
-        namespace: ss.metadata?.namespace ?? 'default',
-        errors,
-      }];
-    });
+    return inspect(context,'StatefulSet',resources,(ss)=>[...checkStatefulSetReplicas(ss), ...checkStatefulSetConditions(ss)],stateful);
   },
 };

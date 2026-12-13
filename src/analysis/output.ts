@@ -11,6 +11,10 @@ function redactSensitive(value: string, sensitive?: { unmasked: string; masked: 
 }
 
 function formatSummary(output: AnalysisOutput): string {
+  if (output.coverage && output.coverage.status !== 'complete') {
+    return chalk.yellow(`Scan ${output.coverage.status}. Workload findings: ${output.problems}. Coverage is incomplete.`);
+  }
+  if (output.counts?.suppressed && !output.problems) return chalk.yellow('All detected findings are suppressed');
   if (output.status === 'OK') {
     return chalk.green('No problems detected');
   }
@@ -30,6 +34,7 @@ function formatWarnings(errors: string[]): string[] {
 function formatFailure(failure: Failure): string[] {
   const lines: string[] = [];
   lines.push(`  - ${chalk.red('Error:')} ${chalk.red(redactSensitive(failure.text, failure.sensitive))}`);
+  if (failure.fingerprint) lines.push('    Fingerprint: ' + failure.fingerprint);
   if (failure.kubernetesDoc) {
     lines.push(
       `    ${chalk.red('Kubernetes Doc:')} ${chalk.red(redactSensitive(failure.kubernetesDoc, failure.sensitive))}`
@@ -80,6 +85,10 @@ function formatStats(stats: NonNullable<AnalysisOutput['stats']>): string[] {
 export function formatTextOutput(output: AnalysisOutput): string {
   const lines: string[] = [formatSummary(output)];
 
+  if (output.counts) lines.push(`Findings: ${output.counts.visible} visible, ${output.counts.suppressed} suppressed`);
+  if (output.coverage) lines.push('Coverage: ' + output.coverage.status);
+  if (output.explanation) lines.push('Explanation: ' + output.explanation.status);
+  if (output.documentation) lines.push('Documentation: ' + output.documentation);
   if (output.provider) {
     lines.push(`AI Provider: ${chalk.yellow(output.provider)}`);
   }

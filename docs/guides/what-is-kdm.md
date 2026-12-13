@@ -25,7 +25,7 @@ KDM currently supports:
 - Launching an interactive 4-tab AI **Copilot Shell** (`kdm copilot`) with live cluster/codebase slash commands (`/pods`, `/containers`, `/analyze`, `/investigate`, `/diff`, `/health`, `/watch`).
 - Showing Docker containers, Kubernetes pods, unified runners, nodes, and Minikube profiles (`kdm show`).
 - Checking host CPU/RAM and workload health with watch mode (`kdm health`), live workload monitoring with Copilot/AI/restart actions (`kdm watch`), and searchable log streaming (`kdm logs`).
-- Cluster diagnostics across **22 built-in Kubernetes analyzers** plus `KEDA`, `Kyverno`, and `Prometheus` integrations (`kdm analyze`), with single-prompt AI explanations (`--explain`), redacted incident exports (`--export-audit`), and an autonomous **Multi-Agent SRE Council** (`--multi-agent`) backed by a 4-tier Graceful Degradation Ladder.
+- Cluster diagnostics across **24 built-in Kubernetes analyzers** plus `KEDA`, `Kyverno`, and `Prometheus` integrations (`kdm analyze`), with single-prompt AI explanations (`--explain`), redacted incident exports (`--export-audit`), and an autonomous **Multi-Agent SRE Council** (`--multi-agent`) backed by a 4-tier Graceful Degradation Ladder.
 - Managing **14 AI backend providers** (OpenAI, Anthropic, Google Gemini / `@google/genai`, Google Vertex AI, Ollama, Azure OpenAI, Amazon Bedrock, Cohere, Hugging Face, Groq, IBM watsonx, OCI GenAI, Custom REST, No-op) via `kdm auth`.
 - Local explanation caching (`kdm cache`) and custom external command/webhook analyzers (`kdm custom-analyzer`).
 - Declarative Kubernetes and Docker tools with human-in-the-loop `SafetyPrompt` confirmation (`[y/N]`) and parameterized `execFile` remediation auditing.
@@ -114,7 +114,7 @@ kdm analyze deployment/checkout-api --multi-agent --council-timeout 180000
 kdm analyze -n default --explain --anonymize --export-audit ./incident.md
 ```
 
-Runs 22 built-in Kubernetes analyzers (plus `KEDA`, `Kyverno`, `Prometheus`, and custom analyzers) and optionally escalates to single-provider AI explanations or the local Python + Ollama Multi-Agent Council with automatic deterministic fallback.
+Runs 24 built-in Kubernetes analyzers (plus `KEDA`, `Kyverno`, `Prometheus`, and custom analyzers) and optionally escalates to single-provider AI explanations or the local Python + Ollama Multi-Agent Council with automatic deterministic fallback.
 
 ### AI Providers (Auth)
 
@@ -190,7 +190,7 @@ Commander parses command & flags -> Probes Docker / Kubernetes / Minikube
         +--> Live TUI Dashboards / CopilotShell (Ink + React)
         |        - Slash commands, log streaming, declarative tools & SafetyPrompt [y/N]
         |
-        +--> Analysis Engine (22 K8s Analyzers + Integrations + Custom Analyzers)
+        +--> Analysis Engine (24 K8s Analyzers + Integrations + Custom Analyzers)
                  |
                  v
         4-Tier Degradation Ladder (`--multi-agent`) or Single AI Provider
@@ -307,7 +307,7 @@ This avoids storing plaintext SMTP credentials in local config.
 
 KDM requires:
 
-- Node.js 20 or newer (`>= 20`).
+- Node.js 22.18 or later in the 22.x line, or Node.js 24 and later.
 - npm or another compatible Node package manager.
 - Docker Desktop or Docker Engine for Docker features.
 - Kubernetes cluster access (`~/.kube/config`) for Kubernetes features.
@@ -431,8 +431,8 @@ Using `nvm`:
 
 ```bash
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
-nvm install 20
-nvm use 20
+nvm install 24
+nvm use 24
 ```
 
 ### 2. Install Docker
@@ -715,7 +715,7 @@ kdm logs <container-or-pod-name>
 
 ## Future Direction
 
-With 22 built-in Kubernetes analyzers, the interactive AI Copilot shell, `CodebaseInvestigatorAgent`, multi-backend AI explanations, declarative cluster tools with human-gated remediation, explanation caching, custom analyzers, and HTTP/MCP server modes, KDM covers end-to-end terminal troubleshooting for Kubernetes and Docker.
+With 24 built-in Kubernetes analyzers, the interactive AI Copilot shell, `CodebaseInvestigatorAgent`, multi-backend AI explanations, declarative cluster tools with human-gated remediation, explanation caching, custom analyzers, and HTTP/MCP server modes, KDM covers end-to-end terminal troubleshooting for Kubernetes and Docker.
 
 Planned areas of exploration include:
 - Deeper automated post-remediation rollout verification loops.

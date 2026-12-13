@@ -1,3 +1,5 @@
+import { analyzerProfiles } from '../analyzers/descriptors';
+import { adapterOptions } from '../analysis/adapter';
 import { runAnalysis } from '../analysis/analysis';
 import { registry } from '../analyzers';
 import { getInstalledVersion } from '../utils/version-check';
@@ -37,20 +39,17 @@ function createAnalyzeClusterTool(): MCPTool {
     inputSchema: {
       type: 'object',
       properties: {
+        profile: { type: 'string', enum: [...analyzerProfiles] },
         filters: { type: 'array', items: { type: 'string' }, description: 'Analyzer filters to run' },
         namespace: { type: 'string', description: 'Namespace to analyze' },
         explain: { type: 'boolean', description: 'Enable AI explanations' },
         backend: { type: 'string', description: 'AI backend provider' },
+        targetResource: { type: 'string' }, labelSelector: { type: 'string' }, model: { type: 'string' },
+        anonymize: { type: 'boolean' }, withDocs: { type: 'boolean' }, withStats: { type: 'boolean' },
       },
     },
     handler: async (args: any) => {
-      return runAnalysis({
-        filters: args.filters,
-        namespace: args.namespace,
-        explain: args.explain,
-        backend: args.backend,
-        output: 'json',
-      });
+      return runAnalysis(adapterOptions(args));
     },
   };
 }
@@ -85,8 +84,8 @@ function createGetClusterHealthTool(): MCPTool {
       },
     },
     handler: async (args: any) => {
-      const result = await runAnalysis({ namespace: args.namespace, output: 'json' });
-      return { status: result.status, problems: result.problems, errors: result.errors };
+      const result = await runAnalysis(adapterOptions({ namespace: args.namespace }));
+      return { status: result.status, problems: result.problems, errors: result.errors, coverage: result.coverage };
     },
   };
 }
@@ -108,11 +107,7 @@ function createGetResourceIssuesTool(): MCPTool {
       required: ['kind'],
     },
     handler: async (args: any) => {
-      const result = await runAnalysis({
-        filters: [args.kind],
-        namespace: args.namespace,
-        output: 'json',
-      });
+      const result = await runAnalysis(adapterOptions({ filters: [args.kind], namespace: args.namespace }));
       return result;
     },
   };

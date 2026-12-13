@@ -1,3 +1,5 @@
+import { inspect, warning } from './inspect';
+import { binding } from './workload-checks';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listPersistentVolumeClaims } from '../kubernetes/resources';
@@ -23,9 +25,9 @@ const pvcNamespace = (pvc: k8s.V1PersistentVolumeClaim) => pvc.metadata?.namespa
 const checkPendingPhase = (pvc: k8s.V1PersistentVolumeClaim): Failure[] => {
   if (pvc.status?.phase !== 'Pending') return [];
   if (!pvc.spec?.storageClassName) {
-    return [{ text: 'PersistentVolumeClaim is pending without a storage class' }];
+    return [{code:'pending',severity:'info',text:'PersistentVolumeClaim is pending without a storage class' }];
   }
-  return [{ text: 'PersistentVolumeClaim is Pending' }];
+  return [{code:'pending',severity:'info',text:'PersistentVolumeClaim is Pending' }];
 };
 
 /**
@@ -75,15 +77,6 @@ export const PersistentVolumeClaimAnalyzer: Analyzer = {
   name: 'PersistentVolumeClaim',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const pvcs = await listPersistentVolumeClaims(context);
-    return pvcs.flatMap((pvc) => {
-      const errors = getPvcFailures(pvc);
-      if (!errors.length) return [];
-      return [{
-        kind: 'PersistentVolumeClaim',
-        name: pvcName(pvc),
-        namespace: pvcNamespace(pvc),
-        errors,
-      }];
-    });
+    return inspect(context,'PersistentVolumeClaim',pvcs,(pvc)=>getPvcFailures(pvc),binding);
   },
 };

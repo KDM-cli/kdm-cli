@@ -233,7 +233,10 @@ describe('Analysis Engine', () => {
 
     expect(output.errors.length).toBe(1);
     expect(output.errors[0]).toContain('Analyzer Failing failed: Something went wrong');
-    expect(output.status).toBe('OK');
+    expect(output.status).toBe('ProblemDetected');
+    expect(output.coverage?.status).toBe('partial');
+    expect(output.problems).toBe(0);
+    expect(formatTextOutput(output)).not.toContain('No problems detected');
   });
 
   it('unregisters an analyzer correctly so it is no longer executed', async () => {

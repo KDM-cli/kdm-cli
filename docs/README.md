@@ -7,17 +7,12 @@
 - **[CLI Command Reference](guides/commands.md)** — Complete commands, flags, Copilot slash commands, interactive TUI shortcuts, HTTP/MCP APIs, and environment variables
 - **[Coding Style & CodeScene Compliance](guides/coding-style.md)** — Code health thresholds, complexity rules, and refactoring patterns
 
-## Planning & Specs
-
-- **[Multi-Agent Architecture Plan](plans/multi-agent-implementation-plan.md)** — Multi-agent architecture & implementation specification
-
 ## Documentation Layout
 
 | Path | Purpose |
 | :--- | :--- |
 | `docs/guides/` | Concept guides, architecture internals, CLI command reference, and coding standards |
 | `docs/releases/` | Per-version release notes (`v*.md`) generated and indexed automatically |
-| `docs/plans/` | Architectural roadmaps and design specifications |
 
 ---
 

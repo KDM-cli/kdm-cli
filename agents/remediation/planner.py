@@ -491,3 +491,43 @@ class RemediationPlanner:
             steps=steps,
             rollback_command=generate_rollback_command(ctx.info),
         )
+
+
+def deployment_evidence(resource: dict, namespace: str, name: str) -> dict:
+    """Retain only the identity and rollout counters used by this workflow."""
+    meta = resource.get("metadata", {})
+    if (resource.get("apiVersion"), resource.get("kind"), meta.get("namespace"), meta.get("name")) != (
+        "apps/v1", "Deployment", namespace, name
+    ):
+        raise ValueError("Deployment scope mismatch")
+    if not meta.get("uid") or not meta.get("resourceVersion") or not meta.get("generation") or meta.get("deletionTimestamp"):
+        raise ValueError("Missing identity or terminating Deployment")
+    spec, status = resource["spec"], resource.get("status", {})
+    return {
+        "namespace": namespace, "name": name, "uid": meta["uid"], "version": meta["resourceVersion"],
+        "generation": meta["generation"], "paused": spec.get("paused", False),
+        "desired": spec.get("replicas", 1), "updated": status.get("updatedReplicas", 0),
+        "available": status.get("availableReplicas", 0), "total": status.get("replicas", 0),
+        "observed": status.get("observedGeneration", 0),
+        "deadlineExceeded": any(c.get("type") == "Progressing" and c.get("status") == "False"
+                                and c.get("reason") == "ProgressDeadlineExceeded" for c in status.get("conditions", [])),
+    }
+
+
+def deployment_patch(action: str, before: dict, after_uid=None, after_generation=None) -> list:
+    """Compile the sole allowed field update and its atomic identity preconditions."""
+    if action == "resume-deployment":
+        if not before["paused"] or before["updated"] >= before["desired"] or before["observed"] != before["generation"]:
+            raise ValueError("Requires an observed, paused Deployment with pending replica updates")
+        paused = False
+    elif action == "restore-pause":
+        if before["paused"] or (before["uid"], before["generation"]) != (after_uid, after_generation):
+            raise ValueError("Rollback requires the resumed UID and unchanged spec generation")
+        paused = True
+    else:
+        raise ValueError("Unsupported remediation action")
+    return [
+        {"op": "test", "path": "/metadata/uid", "value": before["uid"]},
+        {"op": "test", "path": "/metadata/resourceVersion", "value": before["version"]},
+        {"op": "add", "path": "/spec/paused", "value": paused},
+    ]

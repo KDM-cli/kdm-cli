@@ -29,27 +29,18 @@ for _p in (_REPO_ROOT, _AGENTS_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import ollama  # noqa: E402
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import ollama
 
 try:
     from agents.core.evidence import EvidenceBundle
     from agents.rules.engine import RuleEngine
-    from agents.specialists import (
-        ClusterResourceAgent,
-        ConfigDependencyAgent,
-        RuntimeLogAgent,
-        SynthesizerAgent,
-    )
     from agents.synthesis.consensus import ConsensusDiagnosis
 except ImportError:
     from core.evidence import EvidenceBundle  # type: ignore[no-redef]
     from rules.engine import RuleEngine  # type: ignore[no-redef]
-    from specialists import (  # type: ignore[no-redef]
-        ClusterResourceAgent,
-        ConfigDependencyAgent,
-        RuntimeLogAgent,
-        SynthesizerAgent,
-    )
     from synthesis.consensus import ConsensusDiagnosis  # type: ignore[no-redef]
 
 logger = logging.getLogger(__name__)
@@ -228,9 +219,16 @@ class AgentCouncil:
         """
         self.base_url = base_url
         self.model = model
-        self.client = client if client is not None else ollama.Client(host=base_url)
+        self._client = client
         self.rule_engine = rule_engine if rule_engine is not None else RuleEngine()
         self.config = config if config is not None else load_agents_config(config_path)
+
+    @property
+    def client(self):
+        if self._client is None:
+            import ollama
+            self._client = ollama.Client(host=self.base_url, timeout=20)
+        return self._client
 
     def resolve_model(self, role: str = "default") -> str:
         """Resolve installed or compatible Ollama model for the specified role."""
@@ -246,6 +244,8 @@ class AgentCouncil:
         self,
         bundle: EvidenceBundle,
         emit_events: bool = False,
+        investigate=None,
+        applies=None,
     ) -> ConsensusDiagnosis:
         """Diagnose an EvidenceBundle through deterministic rules and multi-agent synthesis.
 
@@ -258,7 +258,7 @@ class AgentCouncil:
         :return: Standardized ConsensusDiagnosis instance.
         """
         primary_match = self.rule_engine.get_primary_match(bundle)
-        if self.rule_engine.should_bypass_llm(primary_match):
+        if self.rule_engine.should_bypass_llm(primary_match) and (applies is None or applies(primary_match)):
             target_name = ""
             if bundle.target:
                 target_name = bundle.target.workload_name or bundle.target.container_name
@@ -267,6 +267,8 @@ class AgentCouncil:
                 emit_event("complete", {"consensus": diagnosis.to_dict()})
             return diagnosis
 
+        if investigate is not None:
+            return investigate(bundle)
         failure_text = self._extract_failure_text(bundle)
         context = self._extract_context(bundle)
         return self.run(failure_text, context, emit_events=emit_events)
@@ -300,6 +302,8 @@ class AgentCouncil:
         :param emit_events: Whether to stream progress events to stdout.
         :return: ConsensusDiagnosis instance.
         """
+        from agents.specialists import ClusterResourceAgent, ConfigDependencyAgent, RuntimeLogAgent, SynthesizerAgent
+
         ctx = context or {}
         runtime_model = self.resolve_model("runtime")
         config_model = self.resolve_model("config")
@@ -475,6 +479,10 @@ def run_council(
 def main() -> None:
     """Reads input JSON from stdin and runs the council."""
     try:
+        if sys.argv[1:] == ["--structured"]:
+            from agents.structured import serve
+            serve(AgentCouncil)
+            return
         if len(sys.argv) > 1 and sys.argv[1].strip():
             raw_input = sys.argv[1].strip()
         elif not sys.stdin.isatty():

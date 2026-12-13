@@ -24,7 +24,6 @@ try:
         map_confidence_score,
     )
     from agents.synthesis.hypotheses import Hypothesis
-    from agents.synthesis.investigator import LeadInvestigatorAgent
 except ImportError:
     from synthesis.consensus import (  # type: ignore[no-redef]
         BestSolution,
@@ -35,7 +34,6 @@ except ImportError:
         map_confidence_score,
     )
     from synthesis.hypotheses import Hypothesis  # type: ignore[no-redef]
-    from synthesis.investigator import LeadInvestigatorAgent  # type: ignore[no-redef]
 
 __all__ = [
     "BestSolution",
@@ -47,3 +45,9 @@ __all__ = [
     "generate_consensus_diagnosis",
     "map_confidence_score",
 ]
+
+def __getattr__(name):
+    if name == "LeadInvestigatorAgent":
+        from .investigator import LeadInvestigatorAgent
+        return LeadInvestigatorAgent
+    raise AttributeError(name)

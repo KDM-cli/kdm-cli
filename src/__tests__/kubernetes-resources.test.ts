@@ -64,6 +64,8 @@ vi.mock('@kubernetes/client-node', () => {
       loadFromFile = vi.fn();
       loadFromDefault = vi.fn();
       setCurrentContext = vi.fn();
+      getCurrentContext = () => 'my-ctx';
+      getCurrentCluster = () => ({ name: 'fixture', server: 'https://fixture.invalid' });
       makeApiClient = vi.fn(() => mockApiClient);
     },
     CoreV1Api: class {},
@@ -279,10 +281,9 @@ describe('Kubernetes resource utilities', () => {
     expect(result).toBe('mock log');
   });
 
-  it('queries readPodLog with error fallback', async () => {
+  it('propagates log read errors', async () => {
     mockApiClient.readNamespacedPodLog.mockRejectedValueOnce(new Error('K8s error'));
-    const result = await res.readPodLog('my-pod', 'my-ns', 'my-container');
-    expect(result).toBe('');
+    await expect(res.readPodLog('my-pod', 'my-ns', 'my-container')).rejects.toThrow('K8s error');
   });
 
   it('queries Gateway API resources (GatewayClass, Gateway, HTTPRoute)', async () => {
@@ -314,10 +315,9 @@ describe('Kubernetes resource utilities', () => {
     await expect(res.listGatewayClasses()).rejects.toThrow('Internal server error');
   });
 
-  it('resolves empty array on 404 custom resource errors', async () => {
+  it('reports unsupported Gateway API on 404', async () => {
     mockApiClient.listClusterCustomObject.mockRejectedValueOnce({ statusCode: 404 });
-    const result = await res.listGatewayClasses();
-    expect(result).toEqual([]);
+    await expect(res.listGatewayClasses()).rejects.toThrow('Unsupported API');
   });
 
   it('converts labels to selector string correctly', () => {

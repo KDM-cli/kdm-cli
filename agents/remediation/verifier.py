@@ -418,3 +418,22 @@ def format_verification_result(result: Dict[str, Any]) -> str:
         lines.append(f"   - {result.get('message', 'Workload did not reach Ready within timeout.')}")
 
     return "\n".join(lines)
+
+
+def verify_deployment_change(before: dict, patched: dict, fresh: dict, paused: bool) -> str:
+    """Verify the acknowledged spec and controller status using a separate GET."""
+    if (patched["uid"] != before["uid"] or fresh["uid"] != before["uid"]
+            or patched["generation"] != before["generation"] + 1
+            or fresh["generation"] != patched["generation"]
+            or patched["desired"] != before["desired"] or fresh["desired"] != before["desired"]):
+        return "inconclusive"
+    if patched["paused"] != paused or fresh["paused"] != paused:
+        return "failed"
+    if fresh["observed"] != fresh["generation"]:
+        return "partial"
+    if paused:
+        return "successful"
+    if fresh["deadlineExceeded"]:
+        return "failed"
+    counts = (fresh["updated"], fresh["available"], fresh["total"])
+    return "successful" if all(count == fresh["desired"] for count in counts) else "partial"

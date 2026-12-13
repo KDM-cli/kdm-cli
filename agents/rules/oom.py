@@ -67,8 +67,8 @@ class OOMKilledRule(BaseRule):
 
         if confidence >= 1.0:
             root_cause = (
-                f"Container '{c_label}' terminated with exit code 137 (OOMKilled). "
-                "Memory limit was exceeded."
+                f"Container '{c_label}' termination reason was OOMKilled."
+                + (f" Observed exit code {exit_code}." if exit_code is not None else "")
             )
         else:
             root_cause = (

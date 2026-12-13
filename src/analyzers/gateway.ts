@@ -1,3 +1,5 @@
+import { inspect, warning } from './inspect';
+import { gatewayRefs } from './network-checks';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listGateways } from '../kubernetes/resources';
 
@@ -9,6 +11,7 @@ import { listGateways } from '../kubernetes/resources';
 const checkGatewayConditions = (gw: any): Failure[] => {
   const failures: Failure[] = [];
   for (const cond of gw.status?.conditions ?? []) {
+    if (gw.metadata?.generation && cond.observedGeneration !== gw.metadata.generation) continue;
     if (cond.type === 'Accepted' && cond.status !== 'True') {
       failures.push({
         text: `Gateway not accepted${cond.reason ? `: ${cond.reason}` : ''}${cond.message ? ` - ${cond.message}` : ''}`,
@@ -42,15 +45,6 @@ export const GatewayAnalyzer: Analyzer = {
   name: 'Gateway',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const resources = await listGateways(context);
-    return resources.flatMap((gw: any) => {
-      const errors = [...checkGatewayConditions(gw), ...checkGatewayListeners(gw)];
-      if (!errors.length) return [];
-      return [{
-        kind: 'Gateway',
-        name: gw.metadata?.name ?? 'unknown-gateway',
-        namespace: gw.metadata?.namespace ?? 'default',
-        errors,
-      }];
-    });
+    return inspect(context,'Gateway',resources,(gw: any)=>[...checkGatewayConditions(gw), ...checkGatewayListeners(gw)],gatewayRefs);
   },
 };

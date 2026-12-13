@@ -1,14 +1,49 @@
+# Dependencies & build output
 node_modules/
 dist/
-*.log
-.env
-.npmrc
-.DS_Store
-BLUEPRINT.md
-implemented.md
 coverage/
+*.tsbuildinfo
+*.tgz
+.npm/
+.npmrc
+.eslintcache
+.vitest/
+
+# Environment & logs
+.env
+.env.*
+!.env.example
+*.log
+tmp/
+*.tmp
+
+# OS & editor files
+.DS_Store
+Thumbs.db
 .vscode/
+.idea/
+*.swp
+*.swo
+
+# Python caches & virtual environments
 __pycache__/
 *.pyc
 *.pyo
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local notes, migration plans, reference source & demo recordings
+BLUEPRINT.md
+implemented.md
+docs/plan
+k8sgpt-main
+demo/
+*.mp4
+!docs/assets/demos/*.mp4
+
+demo/
+*.mp4
+!docs/assets/demos/*.mp4

@@ -119,10 +119,9 @@ describe('Phase 23 - Feature Flags, Rollout Modes & Legacy Fallback (Issue #294)
 
       expect(pythonBridge.runAgentCouncilProcess).toHaveBeenCalledWith(
         expect.objectContaining({
-          context: expect.objectContaining({
-            namespace: 'production',
-            name: 'payment',
-          }),
+          incident: expect.objectContaining({ header: expect.objectContaining({
+            target: expect.objectContaining({ namespace: 'production', workload_name: 'payment' }),
+          }) }),
         }),
       );
       expect(output.results[0]?.details).toContain('Root Cause (HIGH confidence):');
@@ -146,7 +145,9 @@ describe('Phase 23 - Feature Flags, Rollout Modes & Legacy Fallback (Issue #294)
       });
       const output = await runAnalysis({ filters: ['Pod'], multiAgent: true, anonymize: true, interactive: true });
       expect(pythonBridge.runAgentCouncilProcess).toHaveBeenCalledWith(expect.objectContaining({
-        context: { kind: 'Pod' }, failureText: 'MASKED_0 failed',
+        incident: expect.objectContaining({ header: expect.objectContaining({
+          findings: [expect.objectContaining({ text: 'MASKED_0 failed', evidenceIds: [expect.stringMatching(/^[a-f0-9]{64}$/)] })],
+        }) }),
       }));
       expect(output.results[0].consensus?.bestSolution.actionTitle).toBe('Inspect checkout-api');
       expect(output.results[0].details).toContain('checkout-api crashed');
@@ -169,51 +170,17 @@ describe('Phase 23 - Feature Flags, Rollout Modes & Legacy Fallback (Issue #294)
       expect(output.results[1].fallbackStep).toBeDefined();
     });
 
-    it('asserts absence of flag routes to legacy pipeline and emits deprecation notice', async () => {
-      const output = await runAnalysis({
-        multiAgent: false,
-        namespace: 'default',
-      });
-
+    it.each(['environment', 'config'])('uses %s council preference only when explanation is requested', async source => {
+      if (source === 'environment') process.env.KDM_MULTI_AGENT = 'true';
+      else setMultiAgentConfig(true);
+      const scan = await runAnalysis({ filters: ['Pod'] });
+      expect(scan.mode).toBe('scan');
+      expect(scan.problems).toBe(1);
+      expect(probesModule.checkCouncilDependencies).not.toHaveBeenCalled();
       expect(pythonBridge.runAgentCouncilProcess).not.toHaveBeenCalled();
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining(LEGACY_DEPRECATION_WARNING),
-      );
-      expect(output.status).toBe('ProblemDetected');
-    });
-
-    it('routes to multi-agent bridge when KDM_MULTI_AGENT environment variable is true', async () => {
-      process.env.KDM_MULTI_AGENT = 'true';
-
-      await runAnalysis({ namespace: 'default' });
-
-      expect(pythonBridge.runAgentCouncilProcess).toHaveBeenCalled();
-      expect(logger.warn).not.toHaveBeenCalledWith(
-        expect.stringContaining(LEGACY_DEPRECATION_WARNING),
-      );
-    });
-
-    it('routes to multi-agent bridge when config store multi_agent is true', async () => {
-      setMultiAgentConfig(true);
-      expect(getConfig().multi_agent).toBe(true);
-
-      await runAnalysis({ namespace: 'default' });
-
-      expect(pythonBridge.runAgentCouncilProcess).toHaveBeenCalled();
-      expect(logger.warn).not.toHaveBeenCalledWith(
-        expect.stringContaining(LEGACY_DEPRECATION_WARNING),
-      );
-    });
-
-    it('routes to legacy pipeline when config store multi_agent is false', async () => {
-      setMultiAgentConfig(false);
-
-      await runAnalysis({ namespace: 'default' });
-
-      expect(pythonBridge.runAgentCouncilProcess).not.toHaveBeenCalled();
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining(LEGACY_DEPRECATION_WARNING),
-      );
+      const explained = await runAnalysis({ filters: ['Pod'], explain: true });
+      expect(explained.mode).toBe('council');
+      expect(pythonBridge.runAgentCouncilProcess).toHaveBeenCalledTimes(1);
     });
 
     it('gracefully degrades to explain fallback when multi-agent council bridge throws', async () => {
@@ -228,7 +195,7 @@ describe('Phase 23 - Feature Flags, Rollout Modes & Legacy Fallback (Issue #294)
 
       expect(pythonBridge.runAgentCouncilProcess).toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Multi-agent council bridge failed: Ollama process crashed'),
+        expect.stringContaining('Multi-agent council bridge failed'),
       );
       expect(output).toBeDefined();
     });

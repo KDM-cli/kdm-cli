@@ -14,6 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import type { CouncilIncident } from './council-incident';
+import { councilStream } from './council-stream';
 import { parseNDJSONLine } from './event-schema';
 import type { ConsensusDiagnosis, AgentProgressEvent, NDJSONEvent } from './types';
 
@@ -26,6 +28,8 @@ const DEFAULT_BASE_URL = 'http://localhost:11434';
  * Options for executing the Python agent council subprocess bridge.
  */
 export interface CouncilBridgeOptions {
+  incident?: CouncilIncident;
+  signal?: AbortSignal;
   /** The error or failure message text from the workload. */
   failureText: string;
   /** Contextual workload information (namespace, workload kind, name). */
@@ -376,6 +380,7 @@ function buildCloseErrorMessage(
 export async function runAgentCouncilProcess(
   options: CouncilBridgeOptions
 ): Promise<ConsensusDiagnosis> {
+  options.signal?.throwIfAborted();
   const scriptPath = getCouncilScriptPath();
   const spawnImpl = options.spawnFn || spawn;
   const timeoutMs = resolveCouncilTimeoutMs(options.timeoutMs);
@@ -390,7 +395,7 @@ export async function runAgentCouncilProcess(
   return new Promise<ConsensusDiagnosis>((resolve, reject) => {
     let proc: ChildProcess;
     try {
-      proc = spawnImpl('python3', ['-u', scriptPath], {
+      proc = spawnImpl('python3', ['-u', scriptPath, ...(options.incident ? ['--structured'] : [])], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (spawnErr) {
@@ -425,17 +430,38 @@ export async function runAgentCouncilProcess(
       safeReject(err);
     });
 
-    writePayloadToStdin(proc, payload);
+    const abort = () => {
+      watcher.terminate();
+      safeReject(new Error('Council cancelled'));
+    };
+    options.signal?.addEventListener('abort', abort, { once: true });
+    if (options.signal?.aborted) abort();
+    let terminal: (() => ConsensusDiagnosis | undefined) | undefined;
+    if (options.incident) {
+      try {
+        terminal = councilStream(proc, options.incident, options.model, options.baseUrl || DEFAULT_BASE_URL, timeoutMs, err => {
+          watcher.terminate();
+          safeReject(err);
+        }, event => {
+          options.onEvent?.(event);
+          const progress = ndjsonToProgressEvent(event);
+          if (progress) options.onProgress?.(progress);
+        });
+      } catch (error) {
+        watcher.terminate();
+        safeReject(error as Error);
+      }
+    } else writePayloadToStdin(proc, payload);
 
     if (proc.stderr) {
       proc.stderr.on('data', (chunk: Buffer | string) => {
         const text = chunk.toString();
-        stderr += text;
+        stderr = Buffer.from(stderr + text).subarray(-16384).toString();
         options.onStderr?.(text);
       });
     }
 
-    if (proc.stdout) {
+    if (proc.stdout && !options.incident) {
       const rl = readline.createInterface({
         input: proc.stdout,
         crlfDelay: Infinity,
@@ -464,10 +490,12 @@ export async function runAgentCouncilProcess(
     }
 
     proc.on('close', (code, signal) => {
+      options.signal?.removeEventListener('abort', abort);
       setImmediate(() => {
         watcher.cleanup();
         if (isSettled) return;
 
+        if (terminal && code === 0) consensusResult = terminal() ?? null;
         if (consensusResult) {
           safeResolve(consensusResult);
           return;

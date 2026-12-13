@@ -1,6 +1,7 @@
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
-import { labelsToSelector, listPods, listServices, readEndpoints } from '../kubernetes/resources';
+import { dependencies, receivers, warning, attempt } from './inspect';
+import { labelsToSelector, listPods, listServices } from '../kubernetes/resources';
 
 /**
  * Resolves the name of the Service, defaulting to 'unknown-service' if missing.
@@ -13,14 +14,6 @@ const serviceName = (service: k8s.V1Service) => service.metadata?.name ?? 'unkno
  * @param service The Service object.
  */
 const serviceNamespace = (service: k8s.V1Service) => service.metadata?.namespace ?? 'default';
-
-/**
- * Helper to determine if an Endpoints resource contains any ready target addresses.
- * @param endpoints The Endpoints object or undefined.
- * @returns True if empty or no addresses are present, False otherwise.
- */
-const endpointsAreEmpty = (endpoints?: k8s.V1Endpoints) =>
-  !endpoints?.subsets?.some((subset) => (subset.addresses?.length ?? 0) > 0);
 
 /**
  * Checks if a Service's selector matched any pods during listing.
@@ -36,18 +29,6 @@ const checkSelectorMatch = (matchingPods: k8s.V1Pod[], selector: string): Failur
 };
 
 /**
- * Validates endpoints existence and readiness for the service.
- * @param endpoints Service endpoints.
- * @returns Array of failures found.
- */
-const checkEndpoints = (endpoints: k8s.V1Endpoints | undefined): Failure[] => {
-  if (endpointsAreEmpty(endpoints)) {
-    return [{ text: 'Service has no ready endpoints' }];
-  }
-  return [];
-};
-
-/**
  * Helper to determine if a string port is resolved in matching pods.
  * @param targetPort The port name.
  * @param pods The list of matching pods.
@@ -57,19 +38,6 @@ const isStringPortResolved = (targetPort: string, pods: k8s.V1Pod[]): boolean =>
   pods.some((pod) =>
     pod.spec?.containers?.some((container) =>
       container.ports?.some((cp) => cp.name === targetPort),
-    ),
-  );
-
-/**
- * Helper to determine if a numeric port is resolved in matching pods.
- * @param targetPort The port number.
- * @param pods The list of matching pods.
- * @returns True if resolved, false otherwise.
- */
-const isNumberPortResolved = (targetPort: number, pods: k8s.V1Pod[]): boolean =>
-  pods.some((pod) =>
-    pod.spec?.containers?.some((container) =>
-      container.ports?.some((cp) => cp.containerPort === targetPort),
     ),
   );
 
@@ -92,27 +60,6 @@ const checkStringPort = (
 };
 
 /**
- * Checks if a Service numeric targetPort is declared and resolved in matching pods.
- * @param targetPort The port number.
- * @param matchingPods Pods that match the service's selector.
- * @returns Array of failures found.
- */
-const checkNumericPort = (
-  targetPort: number,
-  matchingPods: k8s.V1Pod[],
-): Failure[] => {
-  const hasDeclaredPorts = matchingPods.some((pod) =>
-    pod.spec?.containers?.some((container) => (container.ports?.length ?? 0) > 0),
-  );
-  if (hasDeclaredPorts && !isNumberPortResolved(targetPort, matchingPods)) {
-    return [{
-      text: `Service target port ${targetPort} appears unresolved (no matching containerPort found in pods)`,
-    }];
-  }
-  return [];
-};
-
-/**
  * Validates a single Service port mapping.
  * @param port The Service port to validate.
  * @param matchingPods Pods that match the service's selector.
@@ -127,7 +74,7 @@ const checkSinglePort = (
   if (typeof targetPort === 'string') {
     return checkStringPort(targetPort, matchingPods);
   } else if (typeof targetPort === 'number') {
-    return checkNumericPort(targetPort, matchingPods);
+    return [];
   }
 
   return [];
@@ -171,7 +118,7 @@ const filterPodsBySelector = (pods: k8s.V1Pod[], selector: Record<string, string
 const getServiceFailures = async (
   service: k8s.V1Service,
   context: AnalyzerContext,
-  podsInNamespace: k8s.V1Pod[],
+  podsInNamespace: k8s.V1Pod[] | undefined,
 ): Promise<Failure[]> => {
   if (service.spec?.type === 'ExternalName') return [];
 
@@ -183,19 +130,29 @@ const getServiceFailures = async (
   const hasSelector = selector && Object.keys(selector).length > 0;
   let matchingPods: k8s.V1Pod[] = [];
 
-  if (hasSelector) {
+  if (hasSelector && podsInNamespace) {
     const selectorStr = labelsToSelector(selector!);
     matchingPods = filterPodsBySelector(podsInNamespace, selector!);
     failures.push(...checkSelectorMatch(matchingPods, selectorStr));
   }
 
-  const endpoints = await readEndpoints(name, namespace, context);
-  failures.push(...checkEndpoints(endpoints));
+  try {
+    const ids=new Set<string>();
+    const c=dependencies(context,namespace);
+    c.onEvidence=e=>ids.add(e.id);
+    const issues=await receivers(c,name,namespace);
+    for (const issue of issues) context.references?.set(issue,[...ids]);
+    failures.push(...issues);
+  } catch (error) {
+    if (!context.reportReadError) throw error;
+    context.reportReadError('Endpoints ' + namespace + '/' + name, error);
+  }
 
   if (hasSelector && matchingPods.length > 0) {
     failures.push(...checkTargetPorts(service, matchingPods));
   }
 
+  if (failures.length && context.reads) await attempt(context,'Service events',()=>warning('Service',service,dependencies(context,namespace),failures));
   return failures;
 };
 
@@ -225,6 +182,7 @@ const groupPodsByNamespace = (pods: k8s.V1Pod[]): Map<string, k8s.V1Pod[]> => {
  */
 const processSettledResults = (
   settled: PromiseSettledResult<AnalyzerResult | null>[],
+  context: AnalyzerContext,
 ): AnalyzerResult[] => {
   const results: AnalyzerResult[] = [];
   for (const result of settled) {
@@ -232,6 +190,8 @@ const processSettledResults = (
       if (result.value !== null) {
         results.push(result.value);
       }
+    } else if (context.reportReadError) {
+      context.reportReadError('Service dependencies', result.reason);
     } else {
       results.push({
         kind: 'Service',
@@ -250,18 +210,22 @@ export const ServiceAnalyzer: Analyzer = {
   name: 'Service',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const services = await listServices(context);
-    const allPods = await listPods({
-      kubeconfig: context.kubeconfig,
-      kubecontext: context.kubecontext,
-      namespace: context.namespace,
-    });
-
-    const podsByNamespace = groupPodsByNamespace(allPods);
+    if (!services.length) return [];
+    let podsByNamespace: Map<string, k8s.V1Pod[]> | undefined;
+    try {
+      const allPods = services.some(s=>s.spec?.type!=='ExternalName' && Object.keys(s.spec?.selector ?? {}).length) ? await listPods({
+        ...context, requireCompleteList: true, selected: undefined, fieldSelector: undefined, labelSelector: undefined,
+      }) : [];
+      podsByNamespace = groupPodsByNamespace(allPods);
+    } catch (error) {
+      if (!context.reportReadError) throw error;
+      context.reportReadError('Service Pod dependencies', error);
+    }
 
     const settled = await Promise.allSettled(
       services.map(async (service) => {
         const ns = serviceNamespace(service);
-        const podsInNamespace = podsByNamespace.get(ns) ?? [];
+        const podsInNamespace = podsByNamespace ? podsByNamespace.get(ns) ?? [] : undefined;
         const errors = await getServiceFailures(service, context, podsInNamespace);
         if (!errors.length) return null;
         return {
@@ -273,6 +237,6 @@ export const ServiceAnalyzer: Analyzer = {
       }),
     );
 
-    return processSettledResults(settled);
+    return processSettledResults(settled, context);
   },
 };

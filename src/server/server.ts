@@ -1,7 +1,8 @@
 import { runAnalysis } from '../analysis/analysis';
 import { registry } from '../analyzers';
 import { getConfig } from '../config/store';
-import type { AnalysisOptions } from '../analysis/types';
+import { adapterOptions } from '../analysis/adapter';
+import { ZodError } from 'zod';
 
 /** Options for starting the HTTP server. */
 export interface ServerOptions {
@@ -11,15 +12,6 @@ export interface ServerOptions {
   filter?: string[];
   // Optional callback invoked on each request for logging/metrics
   onRequest?: (info: { timestamp: string; method: string; path: string; status: number; responseTimeMs: number }) => void;
-}
-
-/** Simplified request body for the /analyze endpoint. */
-interface AnalyzeRequestBody {
-  filters?: string[];
-  namespace?: string;
-  explain?: boolean;
-  backend?: string;
-  output?: 'text' | 'json';
 }
 
 /**
@@ -90,18 +82,11 @@ export const handleHealth = (res: any): void => {
 export const handleAnalyze = async (req: any, res: any, options: ServerOptions): Promise<void> => {
   try {
     const raw = await readBody(req);
-    const body: AnalyzeRequestBody = raw ? JSON.parse(raw) : {};
-    const analysisOpts: AnalysisOptions = {
-      filters: body.filters ?? options.filter,
-      namespace: body.namespace,
-      explain: body.explain,
-      backend: body.backend ?? options.backend,
-      output: 'json',
-    };
+    const analysisOpts = adapterOptions(raw ? JSON.parse(raw) : {}, { filters: options.filter, backend: options.backend });
     const result = await runAnalysis(analysisOpts);
     sendJson(res, 200, result);
   } catch (error) {
-    sendJson(res, 500, { error: (error as Error).message });
+    sendJson(res, error instanceof ZodError ? 400 : 500, { error: (error as Error).message });
   }
 };
 

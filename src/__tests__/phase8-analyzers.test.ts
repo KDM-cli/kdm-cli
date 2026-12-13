@@ -319,7 +319,7 @@ describe('Phase 8 analyzers — healthy resource green paths', () => {
       name: 'ConfigMap with data',
       analyzer: ConfigMapAnalyzer,
       setup: () => vi.mocked(listConfigMaps).mockResolvedValueOnce([{
-        metadata: { name: 'app-config', namespace: 'default' },
+        metadata: { name: 'app-config', namespace: 'default', labels:{grafana_dashboard:'1'} },
         data: { 'config.yaml': 'key: value' },
       } as any]),
     },
@@ -327,7 +327,7 @@ describe('Phase 8 analyzers — healthy resource green paths', () => {
       name: 'ConfigMap with binary data',
       analyzer: ConfigMapAnalyzer,
       setup: () => vi.mocked(listConfigMaps).mockResolvedValueOnce([{
-        metadata: { name: 'certs', namespace: 'default' },
+        metadata: { name: 'certs', namespace: 'default', annotations:{'kdm.cli/skip-usage-check':'true'} },
         binaryData: { 'ca.crt': 'base64data' },
       } as any]),
     },
@@ -474,7 +474,7 @@ describe('Phase 8 analyzers — failure detection paths', () => {
         status: {
           readyReplicas: 1,
           conditions: [
-            { type: 'ReplicaFailure', status: 'False', message: 'quota exceeded' },
+            { type: 'ReplicaFailure', status: 'True', message: 'quota exceeded' },
           ],
         },
       }],
@@ -542,17 +542,17 @@ describe('Phase 8 analyzers — failure detection paths', () => {
       exactError: 'Job has 1 failed pod',
     },
     {
-      name: 'CronJob suspended',
+      name: 'CronJob invalid deadline even when suspended',
       analyzer: CronJobAnalyzer,
       listFn: listCronJobs,
       mockValue: [{
         metadata: { name: 'backup', namespace: 'ops' },
-        spec: { schedule: '0 2 * * *', suspend: true },
+        spec: { schedule: '0 2 * * *', suspend: true, startingDeadlineSeconds:-1 },
       }],
       expectedKind: 'CronJob',
       expectedName: 'backup',
       expectedNamespace: 'ops',
-      expectedErrors: ['suspended'],
+      expectedErrors: ['Negative starting deadline'],
     },
     {
       name: 'CronJob with no schedule',
@@ -662,7 +662,7 @@ describe('Phase 8 analyzers — failure detection paths', () => {
       listFn: listPDBs,
       mockValue: [{
         metadata: { name: 'api-pdb', namespace: 'default' },
-        status: { disruptionsAllowed: 0, expectedPods: 3, currentHealthy: 2 },
+        status: { disruptionsAllowed: 0, desiredHealthy:3, expectedPods: 3, currentHealthy: 2 },
       }],
       expectedKind: 'PodDisruptionBudget',
       expectedName: 'api-pdb',
@@ -670,20 +670,20 @@ describe('Phase 8 analyzers — failure detection paths', () => {
       expectedErrors: ['zero disruptions', '2/3 healthy pods'],
     },
     {
-      name: 'NetworkPolicy empty podSelector',
+      name: 'NetworkPolicy unrestricted ingress',
       analyzer: NetworkPolicyAnalyzer,
       listFn: listNetworkPolicies,
       mockValue: [{
         metadata: { name: 'deny-all', namespace: 'secure' },
-        spec: { podSelector: {}, policyTypes: ['Ingress'], ingress: [] },
+        spec: { podSelector: {}, policyTypes: ['Ingress'], ingress: [{}] },
       }],
       expectedKind: 'NetworkPolicy',
       expectedName: 'deny-all',
       expectedNamespace: 'secure',
-      expectedErrors: ['empty podSelector', 'blocks all ingress'],
+      expectedErrors: ['Ingress rule permits all peers'],
     },
     {
-      name: 'NetworkPolicy blocks egress',
+      name: 'NetworkPolicy unrestricted egress',
       analyzer: NetworkPolicyAnalyzer,
       listFn: listNetworkPolicies,
       mockValue: [{
@@ -691,13 +691,13 @@ describe('Phase 8 analyzers — failure detection paths', () => {
         spec: {
           podSelector: { matchLabels: { app: 'web' } },
           policyTypes: ['Egress'],
-          egress: [],
+          egress: [{}],
         },
       }],
       expectedKind: 'NetworkPolicy',
       expectedName: 'no-egress',
       expectedNamespace: 'default',
-      expectedErrors: ['blocks all egress'],
+      expectedErrors: ['Egress rule permits all peers'],
     },
     {
       name: 'Events warning type',

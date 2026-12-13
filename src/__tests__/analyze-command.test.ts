@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Command } from 'commander';
 import { registerAnalyzeCommand } from '../commands/analyze';
 import { runAnalysis } from '../analysis/analysis';
+import migrationFixture from './analysis/fixtures/migration-compatibility.json';
 
 vi.mock('../analysis/analysis', () => ({
   runAnalysis: vi.fn(async () => ({
@@ -31,7 +32,8 @@ vi.mock('../utils/logger', () => ({
   },
 }));
 
-vi.mock('../utils/audit-exporter', () => ({
+vi.mock('../utils/audit-exporter', async original => ({
+  ...await original<typeof import('../utils/audit-exporter')>(),
   exportIncidentAudit: vi.fn(async () => ({})),
 }));
 
@@ -89,6 +91,13 @@ describe('analyze command', () => {
       kubecontext: 'minikube',
     }));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('"status": "OK"'));
+  });
+
+  it('preserves the migration CLI target, selectors, filters and JSON boundary', async () => {
+    await program.parseAsync(['node', 'test', ...migrationFixture.cli.argv]);
+    expect(runAnalysis).toHaveBeenCalledWith(expect.objectContaining(migrationFixture.cli.expected));
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    expect(() => JSON.parse(logSpy.mock.calls[0][0])).not.toThrow();
   });
 
   it('reports invalid output formats', async () => {

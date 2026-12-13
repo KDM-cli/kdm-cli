@@ -141,6 +141,9 @@ function shouldRedactProperty(key: string, hasEnvSibling: boolean): boolean {
 function sanitizeString(val: string): string {
   return val
     .replace(PRIVATE_KEY_PATTERN, REDACTED_PLACEHOLDER)
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
+    .replace(/(["']?(?:authorization|password|passwd|secret|token|api[-_]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:(Bearer|Basic)\s+)?[^\s,;&]+)/gi, (_match, prefix, scheme) =>
+      prefix + (scheme ? scheme + ' ' : '') + REDACTED_PLACEHOLDER)
     .replace(AUTH_HEADER_PATTERN, `$1 ${REDACTED_PLACEHOLDER}`)
     .replace(KV_SECRET_PATTERN, `$1${REDACTED_PLACEHOLDER}`);
 }
