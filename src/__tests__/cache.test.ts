@@ -78,9 +78,9 @@ describe('File Cache Provider', () => {
     await expect(cache.exists(maliciousKey)).rejects.toThrow(/path traversal/);
   });
 
-  it('rejects symlinks pointing outside the cache directory', async () => {
-    const externalDir = path.join(os.tmpdir(), `kdm-external-${Date.now()}`);
-    fs.mkdirSync(externalDir, { recursive: true });
+  it('rejects symlinks pointing outside the cache directory', async ({ onTestFinished }) => {
+    const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdm-external-'));
+    onTestFinished(() => fs.rmSync(externalDir, { recursive: true, force: true }));
     const targetFile = path.join(externalDir, 'secret.txt');
     fs.writeFileSync(targetFile, 'secret data');
 
