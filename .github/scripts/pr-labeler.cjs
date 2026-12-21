@@ -7,7 +7,8 @@ function detectType(title) {
   if (!title || typeof title !== 'string') return null;
   const upper = title.toUpperCase();
 
-  const kdm = upper.match(/^\[KDM-[A-Z0-9-]+-(FIX|FEAT|REFACTOR)-\d+\]/);
+  const kdm = upper.match(/^\[KDM-[A-Z0-9-]+-(FIX|FEAT|REFACTOR)-\d+\]/)
+    || upper.match(/^\[KDM-\d+-(FIX|FEAT|REFACTOR)\]/);
   if (kdm) {
     const map = { FIX: 'bugFix', FEAT: 'feature', REFACTOR: 'refactor' };
     return map[kdm[1]] || null;
@@ -99,46 +100,55 @@ function buildPRIdentityTitle(title, module, typeKey, prNumber) {
     .replace(/^\[KDM-(?:[A-Z0-9-]+-(?:FIX|FEAT|REFACTOR)-\d+|\d+-(?:FIX|FEAT|REFACTOR))\]\s*/i, '')
     .trim();
 
-return `${prefix} ${cleanedTitle}`.trim();
+  return `${prefix} ${cleanedTitle}`.trim();
+}
+
+function matchesRun(pr, run) {
+  return pr.state === 'open' && pr.head.repo?.id === run.head_repository.id &&
+    pr.head.ref === run.head_branch && pr.head.sha === run.head_sha;
+}
+
+async function findRunPR(github, repo, run) {
+  if (run?.event !== 'pull_request' || !run.head_repository?.owner?.login ||
+      !run.head_repository.id || !run.head_branch || !run.head_sha) return;
+
+  // GitHub can omit pull_requests for fork runs. Resolve the branch through
+  // the base repository's API and never guess between multiple open PRs.
+  if (run.pull_requests?.length) {
+    return run.pull_requests.length === 1 ? run.pull_requests[0] : undefined;
+  }
+  const { data } = await github.rest.pulls.list({
+    ...repo,
+    state: 'open',
+    head: `${run.head_repository.owner.login}:${run.head_branch}`,
+    per_page: 100,
+  });
+  const matches = data.filter(pr => matchesRun(pr, run));
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 async function labelPR({ github, context }) {
-  let botContext;
-  try {
-    botContext = buildBotContext({ github, context });
-  } catch (err) {
-    return void console.log(`[pr-labeler] Failed to build bot context: ${err.message}`);
+  const run = context.payload.workflow_run;
+  if (context.eventName === 'workflow_run') {
+    const pr = await findRunPR(github, context.repo, run);
+    if (!pr) return console.log('[pr-labeler] No unique matching pull request. Skipping.');
+    context = { repo: context.repo, eventName: 'pull_request', payload: { pull_request: pr } };
   }
 
+  const botContext = buildBotContext({ github, context });
   const { owner, repo, number } = botContext;
-  const title = context.payload.pull_request?.title || '';
-  console.log(`[pr-labeler] Labeling PR #${number}: "${title}"`);
+  const { prLabels } = loadAutomationConfig();
+  if (!prLabels) return console.log('[pr-labeler] No label configuration. Skipping.');
 
-  let config;
-  try {
-    config = loadAutomationConfig();
-  } catch (err) {
-    return void console.log(`[pr-labeler] Failed to load automation config: ${err.message}`);
+  const params = { owner, repo, pull_number: number };
+  const { data: prData } = await github.rest.pulls.get(params);
+  if (run && !matchesRun(prData, run)) {
+    return console.log('[pr-labeler] PR closed or changed since the run was requested. Skipping.');
   }
-
-  const prLabels = config.prLabels;
-  if (!prLabels) return void console.log('[pr-labeler] No prLabels in kdm-automation.json. Skipping.');
-
-  let prData;
-  try {
-    prData = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data;
-  } catch (err) {
-    return void console.log(`[pr-labeler] Failed to fetch PR data: ${err.message}`);
-  }
-
-  const totalChanges = (prData.additions || 0) + (prData.deletions || 0);
-
-  let files;
-  try {
-    files = (await github.rest.pulls.listFiles({ owner, repo, pull_number: number, per_page: 100 })).data;
-  } catch (err) {
-    return void console.log(`[pr-labeler] Failed to list PR files: ${err.message}`);
-  }
+  const title = prData.title;
+  console.log(`[pr-labeler] Labeling PR #${number}`);
+  const totalChanges = prData.additions + prData.deletions;
+  const { data: files } = await github.rest.pulls.listFiles({ ...params, per_page: 100 });
 
   const labelsToAdd = [];
 
@@ -191,18 +201,17 @@ async function labelPR({ github, context }) {
 
     const titleResult = await updatePullRequest(botContext, newTitle);
 
-    if (!titleResult.success) {
-      console.log(`[pr-labeler] Failed to update PR title: ${titleResult.error}`);
-    }
+    if (!titleResult.success) throw new Error(titleResult.error);
   }
 
   if (labelsToAdd.length) {
     console.log(`[pr-labeler] Adding labels: ${labelsToAdd.join(', ')}`);
     const result = await addLabels(botContext, labelsToAdd);
-    if (!result.success) console.log(`[pr-labeler] Failed to add labels: ${result.error}`);
+    if (!result.success) throw new Error(result.error);
   } else {
     console.log('[pr-labeler] No labels to add.');
   }
 }
 
 module.exports = labelPR;
+module.exports.rules = { detectType, determineSize, matchGlobPattern, detectModules, calculateComplexity, determineComplexity };
