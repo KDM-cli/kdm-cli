@@ -55,8 +55,6 @@ export const getRunningPods = async (options?: { forceAlert?: boolean }): Promis
       };
     });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logger.error(`Failed to fetch Kubernetes pods: ${errorMessage}`);
     throw error;
   }
 };

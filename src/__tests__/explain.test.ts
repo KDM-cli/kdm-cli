@@ -1,6 +1,8 @@
+import { tokenMeter } from '../analysis/token-usage';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { registry, PodAnalyzer, DeploymentAnalyzer } from '../analyzers';
-import { runAnalysis } from '../analysis/analysis';
+import type { AnalyzerResult } from '../analyzers/types';
+import { explainSingleResult, runAnalysis } from '../analysis/analysis';
 import { clearConfig, setAIConfig, setCacheConfig } from '../config/store';
 import { buildPrompt, buildDefaultPrompt } from '../ai/prompts';
 import { anonymize, deanonymize } from '../utils/text';
@@ -91,6 +93,65 @@ describe('AI Explain Mode', () => {
     }],
   });
 
+  it.each(['ollama', 'openai'])('sends compact, scoped requests to %s and restores evidence references', async backend => {
+    setAIConfig({ providers: [{ name: backend, model: 'test', password: 'test' }] });
+    const id = 'a'.repeat(64);
+    const error = { text: 'OOMKilled', container: 'worker', evidenceIds: [id] };
+    const result: AnalyzerResult = { kind: 'Pod', name: 'api', namespace: 'demo', errors: [error, error] };
+    const answer = 'Evidence: OOMKilled [E1] [E9]';
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(
+      backend === 'ollama'
+        ? { response: answer, prompt_eval_count: 180, eval_count: 85 }
+        : { choices: [{ message: { content: answer } }], usage: { prompt_tokens: 180, completion_tokens: 85, total_tokens: 265 } }
+    ));
+    try {
+      const onProgress = vi.fn();
+      await explainSingleResult({ result, backend, onProgress, language: 'Hindi', shouldAnonymize: true, noCache: true });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(onProgress).toHaveBeenCalledWith(expect.stringContaining('input tokens (estimated)'));
+      expect(tokenMeter(result)).toBe('Tokens  180 in · 85 out · 265 total');
+      const body = JSON.parse(String(request.mock.calls[0][1]?.body));
+      const prompt = body.prompt ?? body.messages[0].content;
+      expect(prompt).toContain('Hindi');
+      expect(prompt).toContain('container=MASKED_');
+      expect(prompt).not.toContain(id);
+      expect(prompt).not.toContain('worker');
+      expect(prompt.match(/OOMKilled/g)).toHaveLength(1);
+      expect(body.options?.num_predict ?? body.max_tokens).toBe(1024);
+      expect(body.options?.temperature ?? body.temperature).toBe(0.2);
+      expect(result.details).toBe('Evidence: OOMKilled [' + id + '] [unverified citation]');
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('stops fresh calls on HTTP 429, still uses cache and retries on the next scan', async () => {
+    setCacheConfig({ type: 'file', enabled: true });
+    setAIConfig({ providers: [{ name: 'openai', password: 'test', model: 'test' }] });
+    const filters = ['Alpha', 'Beta', 'Gamma'];
+    for (const name of filters) registry.register(createMockAnalyzer(name, name, ['Unavailable']));
+    vi.mocked(mockCache.load).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(JSON.stringify({ version: 1, text: 'cached answer' }));
+    const request = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('private detail', { status: 429 }))
+      .mockResolvedValue(Response.json({ choices: [{ message: { content: 'recovered' } }] }));
+    try {
+      const options = { filters, explain: true, backend: 'openai' };
+      const output = await runAnalysis(options);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(output.problems).toBe(3);
+      expect(output.explanation?.status).toBe('partial');
+      expect(output.explanation?.limitations.join()).toContain('rate limit');
+      expect(output.results[1].details).toBe('cached answer');
+      expect(output.results[2].fallbackReason).toContain('rate limit');
+      expect(JSON.stringify(output)).not.toContain('private detail');
+      const retry = await runAnalysis({ ...options, filters: ['Alpha'], noCache: true });
+      expect(retry.results[0].details).toBe('recovered');
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   it('skips AI when no analyzer results exist', async () => {
     const output = await runAnalysis({
       filters: ['Pod'],
@@ -165,7 +226,15 @@ describe('AI Explain Mode', () => {
     const errorAnalyzer = createMockAnalyzer('NoExplain', 'pod-1', ['Error']);
     registry.register(errorAnalyzer);
 
-    const output = await runAnalysis({ filters: ['NoExplain'] });
+    const steps: string[] = [];
+    const output = await runAnalysis({ filters: ['NoExplain'], onProgress: message => steps.push(message) });
+    expect(steps).toEqual([
+      expect.stringContaining('Reading Kubernetes resources'),
+      expect.stringContaining('0/1 checks finished'),
+      expect.stringContaining('1/1 checks finished'),
+      expect.stringContaining('Reviewing findings'),
+    ]);
+    expect(tokenMeter(output.results[0])).toBeUndefined();
     expect(output.results[0].details).toBeUndefined();
   });
 
@@ -199,6 +268,7 @@ describe('AI Explain Mode', () => {
     });
 
     expect(output.results[0].details).toBe('cached explanation');
+    expect(tokenMeter(output.results[0])).toContain('0 new tokens');
   });
 });
 
@@ -208,6 +278,10 @@ describe('Prompt Building', () => {
     expect(prompt).toContain('OOMKilled');
     expect(prompt).toContain('english');
     expect(prompt).toContain('root cause');
+    expect(prompt).toMatch(/Finding:.*\nEvidence:.*\nLikely cause:.*\nUncertainty:.*\nNext steps:/);
+    expect(prompt).toContain('short paragraphs');
+    expect(prompt).toContain('verify recovery');
+    expect(prompt.length).toBeLessThan(950);
   });
 
   it.each([

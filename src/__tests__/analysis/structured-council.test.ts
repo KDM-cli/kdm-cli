@@ -30,7 +30,23 @@ it('reads the scoped observation over stdin and diagnoses an OOM with Python sit
 });
 
 it('reports an unavailable model for an ambiguous SIGKILL', async () => {
-  await expect(runAgentCouncilProcess({ ...options('Error'), spawnFn: noPackages })).rejects.toThrow();
+  await expect(runAgentCouncilProcess({ ...options('Error'), spawnFn: noPackages })).rejects.toThrow('Python runner needs the ollama package');
+});
+
+it.each([
+  ['offline', 'Cannot reach Ollama'],
+  ['no_reports', 'No specialist returned'],
+  ['no_conclusion', 'could not verify a cause'],
+  ['unknown', 'Council investigation unavailable'],
+])('displays a safe reason for %s without passing through Python errors', async (code, reason) => {
+  const script = `import json,sys
+h=json.loads(sys.stdin.readline())
+print(json.dumps(dict(type='error', sessionId=h['sessionId'], incidentId=h['incidentId'],
+    code=sys.argv[1], message='PRIVATE')), flush=True)`;
+  const spawnFn = (() => spawn('python3', ['-c', script, code])) as typeof spawn;
+  const message = await runAgentCouncilProcess({ ...options('Error'), spawnFn }).then(() => '', error => error.message);
+  expect(message).toContain(reason);
+  expect(message).not.toContain('PRIVATE');
 });
 
 it.each(['unknown-id', 'stale-session', 'malformed', 'oversized', 'early-eof'])('closes a child on %s', async fault => {
@@ -62,7 +78,23 @@ it('cancels an active subprocess through the request signal', async () => {
   await closed;
 });
 
-it('runs the specialists, brokered reads and validated lead hypothesis in a real child with a model double', async () => {
+it('does not ask the model for a diagnosis without any retained observations', async () => {
+  const request = options('Error');
+  request.incident.observations = [];
+  request.incident.header.evidenceIds = [];
+  request.incident.header.findings[0].evidenceIds = [];
+  await expect(runAgentCouncilProcess({ ...request, spawnFn: noPackages })).rejects.toThrow('No specialist returned');
+});
+
+it.each([
+  ['brokered', ''],
+  ['direct', ''],
+  ['fabricated', 'No specialist returned'],
+  ['mixed', 'No specialist returned'],
+  ['uncited', 'No specialist returned'],
+  ['invalid-lead', 'could not verify a cause'],
+  ['invalid-contradiction', 'could not verify a cause'],
+])('validates %s model citations through the Python council', async (mode, error) => {
   const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -72,23 +104,58 @@ it('runs the specialists, brokered reads and validated lead hypothesis in a real
 class Client:
     def __init__(self, **kwargs): pass
     def list(self): return {"models": []}
-    def chat(self, **kwargs):
+    def chat(self, think=None, **kwargs):
+        assert think is False
+        schema = kwargs["format"]
+        mode = "${mode}"
         prompt = kwargs["messages"][-1]["content"]
-        if "No previous tool executions" in prompt:
-            result = {"action":"call","tool":"read_evidence","args":{"ids":["obs-1"]}}
-        elif "TOOL EXECUTION HISTORY" in prompt:
+        if "TOOL EXECUTION HISTORY" in prompt:
             assert "obs-1" in prompt
-            result = {"action":"final_answer","report":{"summary":"Observed termination","evidence":["obs-1"],"confidence":"low"}}
+            assert schema["oneOf"][0]["properties"]["evidence"]["items"]["enum"] == ["obs-1"]
+            assert schema["oneOf"][1]["properties"]["args"]["properties"]["ids"]["items"]["enum"] == ["obs-1"]
+            ids = {"fabricated":["finding-1"],"mixed":["obs-1","invented"],"uncited":[]}.get(mode, ["obs-1"])
+            result = {"summary":"Observed termination","evidence":ids,"confidence":"low"}
+            if mode == "brokered":
+                if "No previous tool executions" in prompt:
+                    result = {"action":"call","tool":"read_evidence","args":{"ids":["obs-1"]}}
+                else:
+                    result = {"action":"final_answer","report":result}
         else:
-            result = {"hypotheses":[{"id":"hyp-01","description":"External termination","likelihood":0.6,"supporting_evidence":["obs-1"]}]}
+            fields = schema["properties"]["hypotheses"]["items"]["properties"]
+            assert fields["supporting_evidence"]["items"]["enum"] == ["obs-1"]
+            assert fields["contradicting_evidence"]["items"]["enum"] == ["obs-1"]
+            ids = ["obs-1","obs-2"] if mode == "invalid-lead" else ["obs-1"]
+            contra = ["obs-99"] if mode == "invalid-contradiction" else []
+            result = {"hypotheses":[{"description":"External termination","likelihood":0.6,
+                                     "supporting_evidence":ids,"contradicting_evidence":contra}]}
         return {"message":{"content":json.dumps(result)}}
 `);
     const spawnFn = ((cmd: string, args: string[], opts: object) =>
       spawn(cmd, ['-S', ...args], { ...opts, env: { ...process.env, PYTHONPATH: directory } })) as typeof spawn;
-    const result = await runAgentCouncilProcess({ ...options('Error'), spawnFn });
+    const events: string[] = [];
+    const request = options('Error');
+    const id = 'a'.repeat(64);
+    request.incident.observations[0].id = id;
+    request.incident.header.evidenceIds = [id];
+    request.incident.header.findings[0].evidenceIds = [id];
+    const running = runAgentCouncilProcess({ ...request, spawnFn,
+      onEvent: event => { if ('role' in event) events.push(event.role + '/' + event.event); },
+    });
+    if (error) {
+      await expect(running).rejects.toThrow(error);
+      return;
+    }
+    const result = await running;
+    for (const role of ['runtime', 'config', 'resource']) {
+      expect(events.filter(e => e.startsWith(role + '/'))).toEqual([
+        role + '/agent_start', ...(mode === 'brokered' ? [role + '/agent_progress'] : []), role + '/agent_complete',
+      ]);
+    }
+    expect(events.slice(-2)).toEqual(['synthesizer/agent_start', 'synthesizer/agent_complete']);
     expect(result.rootCause).toBe('Hypothesis: External termination');
     expect(result.findings.map(f => f.role)).toEqual(['runtime', 'config', 'resource']);
-    expect(result.evidenceCitations).toEqual(['obs-1']);
+    expect(result.evidenceCitations).toEqual([id]);
+    expect(result.findings.every(f => f.evidence?.[0] === id)).toBe(true);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

@@ -43,7 +43,8 @@ export const registerCopilotCommand = (program: Command) => {
           targetResource={resource}
           initialTab={options.tab}
           onExit={() => appInstance.unmount()}
-        />
+        />,
+        { alternateScreen: true }
       );
 
       await appInstance.waitUntilExit();

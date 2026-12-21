@@ -1,3 +1,4 @@
+import { recordUsage } from '../analysis/token-usage';
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render } from 'ink';
@@ -169,14 +170,14 @@ describe('AnalyzeDashboard', () => {
       { stdout: mockStdout as any, stdin: mockStdin as any, debug: true }
     );
 
-    await waitForFrame(mockStdout, 'No Problems Detected');
+    await waitForFrame(mockStdout, 'No problems detected');
     const output = mockStdout.frames.join('\n');
     expect(output).toContain('test-ns');
-    expect(output).toContain('OK (0)');
+    expect(output).not.toContain('Error:');
     unmount();
   });
 
-  it('renders split pane with detected issues and initial selection', async () => {
+  it('shows numbered resources with an inline check for the selection', async () => {
     const { unmount } = render(
       <AnalyzeDashboard
         initialOptions={{ namespace: 'default', output: 'text' }}
@@ -185,12 +186,14 @@ describe('AnalyzeDashboard', () => {
       { stdout: mockStdout as any, stdin: mockStdin as any, debug: true }
     );
 
-    await waitForFrame(mockStdout, 'Detected Issues');
+    await waitForFrame(mockStdout, '1. Pod/web-pod');
     const output = mockStdout.frames.join('\n');
     expect(output).toContain('web-pod');
-    expect(output).toContain('api-dep');
+    expect(output).toContain('2. Deployment/api-dep');
     expect(output).toContain('Finding 1 of 2');
-    expect(output).toContain('Restart crashed pod');
+    expect(output).toContain('Inspect pod/web-pod');
+    expect(output).toContain('kubectl -n default describe pod/web-pod');
+    expect(output).not.toContain('Suggested Fix');
     unmount();
   });
 
@@ -227,14 +230,18 @@ describe('AnalyzeDashboard', () => {
     try {
       await waitForFrame(mockStdout, 'Finding 1 of 15');
       expect(mockStdout.frames.join('')).not.toContain('Evidence line 24.');
-      for (let page = 0; page < 5; page++) {
+      mockStdin.sendKey('enter');
+      await waitForFrame(mockStdout, 'Esc Back');
+      for (let page = 0; page < 12; page++) {
         mockStdin.write('\u001b[6~');
         await sleep(35);
       }
       await waitForFrame(mockStdout, 'Evidence line 24.');
+      mockStdin.sendChar('v');
+      await sleep(30);
       mockStdin.sendKey('down');
       await waitForFrame(mockStdout, 'Finding 2 of 15');
-      const frames = mockStdout.frames.filter(frame => frame.includes('KDM Analyze Dashboard'));
+      const frames = mockStdout.frames.filter(frame => frame.includes('KDM Analyze'));
       expect(frames.at(-1)).toContain('Deployment/payment-1');
       expect(frames.every(frame => frame.trimEnd().split('\n').length < mockStdout.rows)).toBe(true);
       expect(frames.every(frame => frame.includes('q Quit'))).toBe(true);
@@ -257,20 +264,21 @@ describe('AnalyzeDashboard', () => {
       { stdout: mockStdout as any, stdin: mockStdin as any, debug: true });
     const lastView = () => mockStdout.frames.filter(frame => frame.includes('Finding 1 of 2')).at(-1) ?? '';
     try {
-      await waitForFrame(mockStdout, '\x1b[?1006h');
+      await waitForFrame(mockStdout, 'Enter Details');
       mockStdin.sendChar('v');
-      await waitForFrame(mockStdout, 'v Back');
+      await waitForFrame(mockStdout, '\x1b[?1006h');
+      await waitForFrame(mockStdout, 'Esc Back');
       expect(lastView()).not.toContain('Explanation row 50.');
       mockStdin.write('\x1b[<65;');
-      mockStdin.write('12;8M' + '\x1b[<65;12;8M'.repeat(20));
+      mockStdin.write('12;8M' + '\x1b[<65;12;8M'.repeat(50));
       await waitFor(() => lastView().includes('Explanation row 50.'));
       expect(lastView()).not.toContain('Pod/web-pod');
-      mockStdin.write('\x1b[<64;12;8M'.repeat(25));
+      mockStdin.write('\x1b[<64;12;8M'.repeat(50));
       await waitFor(() => lastView().includes('Pod/web-pod'));
       mockStdin.sendKey('down');
       await waitFor(() => !lastView().includes('Pod/web-pod'));
       mockStdin.sendKey('escape');
-      await waitFor(() => lastView().includes('v Full view'));
+      await waitFor(() => lastView().includes('Enter Details'));
       mockStdin.sendKey('down');
       await waitForFrame(mockStdout, 'Finding 2 of 2');
     } finally {
@@ -305,7 +313,7 @@ describe('AnalyzeDashboard', () => {
       { stdout: mockStdout as any, stdin: mockStdin as any, debug: true }
     );
     await waitForFrame(mockStdout, 'Forbidden');
-    expect(mockStdout.frames.join(' ')).not.toContain('No Problems Detected');
+    expect(mockStdout.frames.join(' ')).not.toContain('No problems detected');
     unmount();
   });
 
@@ -373,6 +381,35 @@ describe('AnalyzeDashboard', () => {
     unmount();
   });
 
+  it('opens the full explanation directly from the findings list', async () => {
+    vi.spyOn(analysisModule, 'explainSingleResult').mockImplementation(async ({ result, onProgress }) => {
+      onProgress?.('~120 input tokens (estimated)');
+      await sleep(60);
+      recordUsage(result, 'prompt', 'answer', { input: 128, output: 95 });
+      result.details = [
+        'Finding: The container keeps restarting.',
+        'Evidence: The restart delay increased.',
+        'Likely cause: The process may be exiting during startup.',
+        'Uncertainty: The previous exit code is missing.',
+        'Next steps: Review the previous logs.',
+      ].join('\n');
+    });
+    const { unmount } = render(
+      <AnalyzeDashboard initialOptions={{}} initialResult={structuredClone(mockProblemResult)} />,
+      { stdout: mockStdout as any, stdin: mockStdin as any, debug: true }
+    );
+    try {
+      await waitForFrame(mockStdout, 'web-pod');
+      mockStdin.sendChar('e');
+      await waitForFrame(mockStdout, '~120 input tokens (estimated)');
+      await waitForFrame(mockStdout, 'The previous exit code is missing.');
+      expect(mockStdout.frames.at(-1)).toContain('223 total');
+      expect(mockStdout.frames.at(-1)).toContain('Esc Back');
+    } finally {
+      unmount();
+    }
+  });
+
   it('triggers on-demand explanation when e is pressed and handles failures gracefully', async () => {
     vi.spyOn(analysisModule, 'explainSingleResult').mockRejectedValue(new Error('AI Quota Exceeded'));
 
@@ -390,6 +427,7 @@ describe('AnalyzeDashboard', () => {
 
     // Dashboard continues functioning without crash
     const output = mockStdout.frames.join('\n');
+    expect(mockStdout.frames.at(-1)).toContain('kubectl -n default describe pod/web-pod');
     expect(output).toContain('AI Quota Exceeded');
     expect(output).toContain('web-pod');
     unmount();
@@ -468,6 +506,8 @@ describe('AnalyzeDashboard', () => {
     );
 
     await waitForFrame(mockStdout, 'web-pod');
+    mockStdin.sendChar('v');
+    await waitForFrame(mockStdout, 'Esc Back');
     mockStdin.sendChar('e');
     await waitForFrame(mockStdout, 'Multi-Agent Council Triaging (Ollama)');
     await waitForFrame(mockStdout, 'Checking ConfigMaps, Secrets & probe thresholds...');
@@ -508,6 +548,8 @@ describe('AnalyzeDashboard', () => {
     );
 
     await waitForFrame(mockStdout, 'web-pod');
+    mockStdin.sendChar('v');
+    await waitForFrame(mockStdout, 'Esc Back');
     mockStdin.sendChar('e');
     await waitForFrame(mockStdout, '[Failed]');
 

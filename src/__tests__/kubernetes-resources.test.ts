@@ -16,6 +16,7 @@ import {
 import * as res from '../kubernetes/resources';
 
 const mockApiClient = {
+  getCode: vi.fn().mockRejectedValue(new Error('API offline')),
   listNamespacedPod: vi.fn(async () => ({ items: [] })),
   listPodForAllNamespaces: vi.fn(async () => ({ items: [] })),
   listNamespacedService: vi.fn(async () => ({ items: [] })),
@@ -68,6 +69,7 @@ vi.mock('@kubernetes/client-node', () => {
       getCurrentCluster = () => ({ name: 'fixture', server: 'https://fixture.invalid' });
       makeApiClient = vi.fn(() => mockApiClient);
     },
+    VersionApi: class {},
     CoreV1Api: class {},
     AppsV1Api: class {},
     BatchV1Api: class {},
@@ -112,7 +114,17 @@ describe('Kubernetes client', () => {
     mockApiClient.listPodForAllNamespaces.mockRejectedValueOnce(new Error('K8s unreachable'));
     const connection = await checkK8sConnection();
     expect(connection.connected).toBe(false);
-    expect(connection.podCount).toBe(0);
+    expect(connection.podCount).toBeNull();
+  });
+
+  it('keeps the count unknown when only the version API is accessible', async () => {
+    mockApiClient.listPodForAllNamespaces.mockRejectedValueOnce(new Error('forbidden'));
+    mockApiClient.getCode.mockResolvedValueOnce({ gitVersion: 'v1.35.1' });
+    expect(await checkK8sConnection()).toEqual({ connected: true, podCount: null });
+  });
+
+  it('preserves a measured zero on a successful empty list', async () => {
+    expect(await checkK8sConnection()).toEqual({ connected: true, podCount: 0 });
   });
 
   it('configures kubeconfig path and context overrides', () => {

@@ -1,3 +1,4 @@
+import { WorkloadIndex } from './workloads';
 import { createHash } from 'node:crypto';
 import type { KubernetesObject } from '@kubernetes/client-node';
 import { statusCode, UnsupportedApi } from '../kubernetes/discovery';
@@ -76,6 +77,7 @@ export function resourceFacts(object: KubernetesObject): DiagnosticEvidence['val
 
 // Keep raw bodies in the bounded read cache only. Export allowlisted facts and identity.
 export class EvidenceStore {
+  readonly workloads = new WorkloadIndex();
   private readonly items = new Map<string, DiagnosticEvidence>();
   private readonly objects = new WeakMap<object, DiagnosticEvidence>();
   private readonly lineage = new Map<string, DiagnosticEvidence[]>();
@@ -132,7 +134,10 @@ export class EvidenceStore {
       this.used += bytes;
       this.items.set(id, item);
     }
-    if (object) this.objects.set(object, item);
+    if (object) {
+      this.objects.set(object, item);
+      this.workloads.observe(item, meta);
+    }
     return item;
   }
 }

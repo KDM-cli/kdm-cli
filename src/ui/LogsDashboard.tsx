@@ -1,5 +1,8 @@
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { listStart } from './list-window';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useEffect, useMemo } from 'react';
-import { Box, Text, useInput, useApp } from 'ink';
+import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import TextInput from 'ink-text-input';
 import { getRunningPods, PodData } from '../kubernetes/pods';
 import { getRunningContainers, ContainerData } from '../docker/containers';
@@ -64,7 +67,9 @@ const findPodMatch = (pods: PodData[], name: string): SelectorResource | null =>
   };
 };
 
-export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBack, onExit }) => {
+const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, onExit }) => {
+  const { rows } = useWindowSize();
+  const pageSize = Math.max(1, rows - 10);
   const { exit } = useApp();
   // Stage 1: Resource Selector state
   const [resources, setResources] = useState<SelectorResource[]>([]);
@@ -74,6 +79,9 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
 
   // Stage 2: Log Viewer state
   const [selectedResource, setSelectedResource] = useState<SelectorResource | null>(null);
+  const [rowsFromEnd, setRowsFromEnd] = useState(0);
+  const [logError, setLogError] = useState(false);
+  const logRequest = React.useRef(0);
   const [logsLines, setLogsLines] = useState<string[]>([]);
   const [streaming, setStreaming] = useState(true);
   const [showTimestamps, setShowTimestamps] = useState(true);
@@ -86,6 +94,7 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
   const timestampRegex = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s*)/i;
 
   // Fetch pods and containers for selector
+  const [readError, setReadError] = useState('');
   const fetchResources = async () => {
     try {
       const [podsResult, containersResult] = await Promise.allSettled([
@@ -98,7 +107,7 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
       if (podsResult.status === 'fulfilled') {
         podsResult.value.forEach(p => {
           list.push({
-            id: `pod:${p.name}`,
+            id: `pod:${p.namespace}/${p.name}`,
             name: p.name,
             type: 'pod',
             details: `(k8s pod) namespace: ${p.namespace}`,
@@ -119,9 +128,11 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
         });
       }
 
+      const missing = [podsResult.status === 'rejected' && 'Kubernetes Pods', containersResult.status === 'rejected' && 'Docker containers'].filter(Boolean);
+      setReadError(missing.length ? 'Could not load ' + missing.join(' and ') + '. Ctrl+R to retry.' : '');
       setResources(list);
     } catch (err) {
-      // Graceful fallback
+      setReadError('Could not load resources. Ctrl+R to retry.');
     } finally {
       setLoadingResources(false);
     }
@@ -166,6 +177,7 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
 
   // Fetch/stream logs
   const fetchLogs = async (res: SelectorResource) => {
+    const id = ++logRequest.current;
     try {
       let output = '';
       if (res.type === 'pod') {
@@ -186,9 +198,11 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
       }
       
       const lines = output.split('\n').filter(l => l.trim().length > 0);
+      if (id !== logRequest.current) return;
+      setLogError(false);
       setLogsLines(lines);
     } catch (err) {
-      setLogsLines([`Failed to stream logs: ${(err as Error).message}`]);
+      if (id === logRequest.current) setLogError(true);
     }
   };
 
@@ -197,13 +211,13 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
 
     void fetchLogs(selectedResource);
 
-    if (!streaming) return;
+    if (!streaming) return () => { logRequest.current++; };
 
     const interval = setInterval(() => {
       void fetchLogs(selectedResource);
     }, 2000);
 
-    return () => clearInterval(interval);
+    return () => { clearInterval(interval); logRequest.current++; };
   }, [selectedResource, streaming]);
 
   // Filter resources for fuzzy search selector
@@ -234,6 +248,7 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
     return indices;
   }, [logsLines, logSearchQuery, showTimestamps]);
 
+  const start = listStart(selectedIndex, filteredResources.length, pageSize);
   // Keyboard navigation and key bindings
   useInput((input, key) => {
     const lowerInput = input.toLowerCase();
@@ -247,14 +262,19 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
       return;
     }
 
-    if (lowerInput === 'q' || (key.ctrl && input === 'c')) {
+    if ((selectedResource && lowerInput === 'q') || (key.ctrl && input === 'c')) {
       triggerExit(onExit, exit);
+      return;
+    }
+
+    if (key.ctrl && lowerInput === 'r') {
+      if (selectedResource) void fetchLogs(selectedResource); else void fetchResources();
       return;
     }
 
     // Selector Mode keys
     if (!selectedResource) {
-      if (key.escape || (!searchQuery && lowerInput === 'b')) {
+      if (key.escape) {
         triggerBack(onBack, exit);
         return;
       }
@@ -263,7 +283,7 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
         return;
       }
       if (key.downArrow) {
-        setSelectedIndex(prev => Math.min(filteredResources.length - 1, prev + 1));
+        setSelectedIndex(prev => Math.max(0, Math.min(filteredResources.length - 1, prev + 1)));
         return;
       }
       if (key.return) {
@@ -276,11 +296,17 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
       return;
     }
 
+    if (key.pageUp || key.pageDown) {
+      setRowsFromEnd(old => Math.max(0, Math.min(Math.max(0, logsLines.length - pageSize), old + (key.pageUp ? pageSize : -pageSize))));
+      return;
+    }
     // Log Viewer Mode keys
     if (key.escape || lowerInput === 'b') {
       // Go back to selector if it wasn't pre-specified
       if (!initialName) {
         setSelectedResource(null);
+        setRowsFromEnd(0);
+        setLogError(false);
         setLogsLines([]);
         setLogSearchQuery('');
         setSearchMode(false);
@@ -320,14 +346,17 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
     }
   });
 
+  const match = matchedLineIndices[currentMatchIndex];
+  const logStart = match !== undefined
+    ? listStart(match, logsLines.length, pageSize)
+    : Math.max(0, logsLines.length - pageSize - rowsFromEnd);
+
   // Render Selector Stage
   if (!selectedResource) {
     return (
-      <Box flexDirection="column" padding={1} borderStyle="round" borderColor="yellow">
-        <Box marginBottom={1}>
-          <Text bold color="yellow"> Select a resource to view logs: </Text>
-        </Box>
-        <Box marginBottom={1} borderStyle="single" borderColor="cyan" paddingX={1}>
+      <Box flexDirection="column" paddingX={1}>
+        <ScreenTitle title="Logs" context="Select a resource" />
+        <Box marginBottom={1} paddingX={1}>
           <Text bold color="cyan"> Search: </Text>
           <TextInput
             value={searchQuery}
@@ -335,37 +364,26 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
             placeholder="type to filter..."
           />
         </Box>
-        <Box flexDirection="column" minHeight={10}>
+        {readError && <Text color="yellow">{readError}</Text>}
+        <Box flexDirection="column">
           {loadingResources ? (
             <Text color="yellow">Loading active workloads...</Text>
           ) : filteredResources.length === 0 ? (
-            <Text color="gray">No matching resources found.</Text>
+            <Text color="gray">{readError ? 'No matching resources available.' : 'No matching resources found.'}</Text>
           ) : (
-            filteredResources.map((res, idx) => {
-              const isSelected = idx === selectedIndex;
+            filteredResources.slice(start, start + pageSize).map((res, idx) => {
+              const isSelected = start + idx === selectedIndex;
               return (
                 <Box key={res.id} flexDirection="row">
-                  <Box width={4}>
-                    <Text color={isSelected ? 'yellow' : 'white'}>
-                      {isSelected ? '> ' : '  '}
-                    </Text>
-                  </Box>
-                  <Box width={30}>
-                    <Text color={isSelected ? 'yellow' : 'white'}>
-                      {res.name}
-                    </Text>
-                  </Box>
-                  <Text color="gray">
-                    {res.details}
+                  <Text color={isSelected ? 'cyan' : undefined} bold={isSelected} wrap="truncate-end">
+                    {isSelected ? '> ' : '  '}{res.name}  <Text dimColor>{res.details}</Text>
                   </Text>
                 </Box>
               );
             })
           )}
         </Box>
-        <Box marginTop={1} borderStyle="single" borderColor="gray" paddingX={1}>
-          <Text dimColor>↑↓: Navigate | ENTER: Select | [Esc/B] Back | [Q] Quit</Text>
-        </Box>
+        <Shortcuts items={['↑↓ Select', 'Enter View logs', 'Esc Back', 'Ctrl+C Quit']} />
       </Box>
     );
   }
@@ -410,7 +428,7 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
   };
 
   return (
-    <Box flexDirection="column" padding={1} borderStyle="round" borderColor="cyan">
+    <Box flexDirection="column" paddingX={1}>
       <Box justifyContent="space-between" marginBottom={1}>
         <Text bold color="cyan">
           {selectedResource.name} — Logs [{streaming ? 'STREAMING' : 'PAUSED'}]
@@ -422,11 +440,12 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
         )}
       </Box>
 
-      <Box borderStyle="single" borderColor="gray" minHeight={15} padding={1} flexDirection="column">
+      {logError && <Text color="yellow">Failed to stream logs. Check workload access. Ctrl+R to retry.</Text>}
+      <Box flexDirection="column">
         {logsLines.length === 0 ? (
-          <Text color="gray">Waiting for logs...</Text>
+          <Text color="gray">{logError ? 'No log lines available.' : 'Waiting for logs...'}</Text>
         ) : (
-          logsLines.map((line, idx) => renderLogLine(line, idx))
+          logsLines.slice(logStart, logStart + pageSize).map((line, idx) => renderLogLine(line, logStart + idx))
         )}
       </Box>
 
@@ -441,11 +460,12 @@ export const LogsDashboard: React.FC<LogsDashboardProps> = ({ initialName, onBac
         </Box>
       )}
 
-      <Box marginTop={1} borderStyle="single" borderColor="gray" paddingX={1}>
-        <Text dimColor>
-          SPACE: {streaming ? 'Pause' : 'Resume'} | /: Search | T: Timestamps ({showTimestamps ? 'ON' : 'OFF'}) | {logSearchQuery ? 'n/N: Match | ' : ''}[Esc/B] Back | [Q] Quit
-        </Text>
-      </Box>
+      <Shortcuts items={searchMode ? ['Enter Apply', 'Esc Close'] : [
+        streaming ? 'Space Pause' : 'Space Resume', '/ Search', 'PgUp/PgDn Page',
+        showTimestamps ? 't Hide time' : 't Show time', ...(logSearchQuery ? ['n/N Match'] : []), 'Esc Back', 'q Quit',
+      ]} />
     </Box>
   );
 };
+
+export const LogsDashboard = withScreenRecovery('logs', LogsDashboardView);

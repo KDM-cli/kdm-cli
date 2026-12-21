@@ -1,3 +1,5 @@
+import { listReplicaSets } from '../kubernetes/resources';
+import { connectSymptoms } from './workloads';
 import { activeExclusions, classifyFinding } from './exclusions';
 import { attachReferences } from '../kubernetes/api-reference';
 import { RequestReads, readObject } from '../kubernetes/reads';
@@ -12,8 +14,12 @@ import { interruptible } from '../kubernetes/deadline';
 import { EvidenceStore, describeError, compare } from './evidence';
 import { normalize, type Batch } from './normalize';
 
-export async function scan(options: AnalysisOptions) {
+export async function scan(
+  options: AnalysisOptions,
+  verifySelection?: (selected: NonNullable<AnalyzerContext['selected']>) => boolean,
+) {
   const startedAt = new Date().toISOString();
+  options.onProgress?.('1/3  Reading Kubernetes resources · 0 AI tokens');
   const request = resolveRequest(options);
   const rules = activeExclusions(request.exclusions ?? []);
   const timeout = AbortSignal.timeout(options.scanTimeoutMs ?? 120000);
@@ -71,6 +77,11 @@ export async function scan(options: AnalysisOptions) {
   }
 
   let next = 0;
+  let finished = 0;
+  const showChecks = () => options.onProgress?.(
+    `2/3  Checking ${filters.length === 1 ? filters[0] : 'resources'} · ${finished}/${filters.length} checks finished`
+  );
+  if (filters.length) showChecks();
   async function worker() {
     while (!signal.aborted && next < filters.length) {
       const analyzerId = filters[next++];
@@ -80,6 +91,8 @@ export async function scan(options: AnalysisOptions) {
       };
       checks.push(check);
       if (!analyzer) {
+        finished++;
+        showChecks();
         check.outcome = 'unsupported';
         check.limitations.push('Unknown filter: ' + analyzerId);
         continue;
@@ -109,9 +122,22 @@ export async function scan(options: AnalysisOptions) {
         check.limitations.push('Analyzer ' + analyzerId + ' failed: ' + reason);
       }
       check.durationMs = Math.round(performance.now() - start);
+      finished++;
+      showChecks();
     }
   }
   await Promise.all(Array.from({ length: Math.min(request.maxConcurrency, filters.length) }, worker));
+  // Resolve missing controller edges only for scans with both Pod and Deployment failures.
+  const reported = (kind: string) => batches.some(b => b.analyzerId === kind && Array.isArray(b.raw) && b.raw.length);
+  if (!signal.aborted && !request.target && !filters.includes('ReplicaSet') && reported('Pod') &&
+      reported('Deployment') && evidence.workloads.needsReplicaSets) {
+    try {
+      await interruptible(signal, () => listReplicaSets(context));
+    } catch (error) {
+      reportReadError('Deployment owner lookup', error);
+    }
+  }
+  options.onProgress?.('3/3  Reviewing findings…');
   batches.sort((a, b) => compare(a.analyzerId, b.analyzerId));
   const normalized = normalize(batches, context, evidence);
   const findings = normalized.findings;
@@ -127,6 +153,7 @@ export async function scan(options: AnalysisOptions) {
     }
     return [{ ...row, details: visible.length === row.errors.length ? row.details : undefined, errors: visible }];
   });
+  connectSymptoms(results, byId, normalized.controllers);
   for (const batch of batches) {
     const check = checks.find(c => c.analyzerId === batch.analyzerId)!;
     if (batch.limitations.length) check.outcome = 'failed';
@@ -190,5 +217,9 @@ export async function scan(options: AnalysisOptions) {
     evidence: output.evidence, findings, coverage,
     counts: output.counts, explanation: output.explanation,
   });
-  return { output, request: bound, report, stopped: signal.aborted };
+  // Verify against the same UID-scoped objects the analyzers checked. Raw Pod
+  // specs stay inside this scan and never enter the report or council payload.
+  const selectionVerified = verifySelection && coverage.status === 'complete' &&
+    !signal.aborted && !!context.selected && verifySelection(context.selected);
+  return { output, request: bound, report, stopped: signal.aborted, selectionVerified };
 }

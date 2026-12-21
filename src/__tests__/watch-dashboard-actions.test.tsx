@@ -4,6 +4,8 @@ import { render } from 'ink';
 import { Readable, Writable } from 'node:stream';
 import { WatchDashboard } from '../ui/WatchDashboard';
 import { CopilotShell } from '../ui/CopilotShell';
+import { checkDockerConnection } from '../docker/client';
+import { checkK8sConnection } from '../kubernetes/client';
 
 const k8sApiMock = vi.hoisted(() => ({
   deleteNamespacedPod: vi.fn(async () => undefined),
@@ -16,7 +18,7 @@ const getCompletion = vi.hoisted(() => vi.fn(async () => 'Container exited with 
 vi.mock('../ai/factory', () => ({ createAIClient: vi.fn(async () => ({ getCompletion })) }));
 vi.mock('../docker/client', () => ({
   getDockerClient: () => ({ getContainer: () => ({ inspect: inspectDocker }) }),
-  checkDockerConnection: vi.fn(async () => true),
+  checkDockerConnection: vi.fn(async () => ({ connected: true, containerCount: 2 })),
 }));
 
 vi.mock('../kubernetes/pods', () => ({
@@ -30,7 +32,7 @@ vi.mock('../docker/containers', () => ({
 }));
 vi.mock('../kubernetes/client', () => ({
   getK8sApi: vi.fn(() => k8sApiMock),
-  checkK8sConnection: vi.fn(async () => false),
+  checkK8sConnection: vi.fn(async () => ({ connected: false, podCount: null })),
 }));
 
 class TestStdout extends Writable {
@@ -158,7 +160,7 @@ describe('WatchDashboard actions', () => {
     expect(stdout.output).toContain('sample log');
     stdin.send('b');
     await wait();
-    expect(stdout.output).toContain('KDM Split-Pane Monitoring Dashboard');
+    expect(stdout.output).toContain('KDM Watch');
 
   });
 
@@ -175,7 +177,7 @@ describe('WatchDashboard actions', () => {
     stdin.send('b');
     await wait();
     expect(stdout.output).toContain('KDM Copilot Shell');
-    expect(stdout.output).not.toContain('KDM Split-Pane Monitoring Dashboard');
+    expect(stdout.output).not.toContain('KDM Watch');
     // Clear the composer before invoking a diagnostic.
     stdin.send('\x7f');
     await wait();
@@ -192,7 +194,6 @@ describe('WatchDashboard actions', () => {
     ['/pods -n default', 'default/api-pod'],
     ['/pods -n missing', 'No matching pods.'],
     ['/containers', 'redis  Exited (42)'],
-    ['/health', 'Kubernetes connected: false'],
     ['/help', 'Inspect Kubernetes pods'],
   ])('renders the result of %s in the Copilot composer', async (command, result) => {
     const stdout = new TestStdout();
@@ -204,6 +205,24 @@ describe('WatchDashboard actions', () => {
     stdin.send('\r');
     await wait();
     expect(stdout.output).toContain(result);
+  });
+
+  it.each([
+    [true, 2, false, null, '2', 'unavailable'],
+    [false, 0, true, null, 'unavailable', 'unavailable'],
+    [true, 0, true, 0, '0', '0'],
+    [true, 1, true, 7, '1', '7'],
+  ] as const)('reports /health with Docker %s (%s) and Kubernetes %s (%s)', async (docker, containerCount, kube, podCount, containers, pods) => {
+    vi.mocked(checkDockerConnection).mockResolvedValueOnce({ connected: docker, containerCount });
+    vi.mocked(checkK8sConnection).mockResolvedValueOnce({ connected: kube, podCount });
+    const stdout = new TestStdout();
+    stdin = new TestStdin();
+    app = render(<CopilotShell initialPrompt="/health" />, { stdin: stdin as never, stdout: stdout as never, debug: true });
+    await vi.waitFor(() => {
+      expect(stdout.output).toContain(`Docker connected: ${docker} · Running containers: ${containers}`);
+      expect(stdout.output).toContain(`Kubernetes connected: ${kube} · Running pods: ${pods}`);
+    });
+    expect(stdout.output).not.toContain('[object Object]');
   });
 
   it('supports /exit shortcut and preserves unsent Composer draft across tab switches', async () => {

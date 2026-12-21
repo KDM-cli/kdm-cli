@@ -35,7 +35,7 @@ export function formatRawKubernetesSummary(result: AnalyzerResult, reason?: stri
   const lines: string[] = ['[RAW KUBERNETES SUMMARY]'];
 
   if (reason) {
-    lines.push(`ℹ Notice: ${reason}.`);
+    lines.push(`ℹ Notice: ${reason.replace(/\.$/, '')}.`);
   }
   lines.push('ℹ Zero AI available. Displaying raw Kubernetes diagnostic summary...');
   lines.push('');

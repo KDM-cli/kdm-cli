@@ -1,4 +1,5 @@
-import { AIClient } from './types';
+import type { TokenUsage } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -64,7 +65,7 @@ export class OpenAIAIClient implements AIClient {
    * @param prompt The string prompt.
    * @returns The generated response string.
    */
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const url = formatOpenAIUrl(this.config.baseUrl);
     const body = buildOpenAIBody({
       model: this.config.model,
@@ -85,10 +86,12 @@ export class OpenAIAIClient implements AIClient {
     });
 
     if (!res.ok) {
-      throw new Error(`OpenAI API call failed with status ${res.status}: ${res.statusText}`);
+      throw new ProviderHttpError('OpenAI', res);
     }
 
     const data: any = await res.json();
+    const usage = data.usage;
+    onUsage?.({ input: usage?.prompt_tokens, output: usage?.completion_tokens, total: usage?.total_tokens });
     return data.choices?.[0]?.message?.content || '';
   }
 }

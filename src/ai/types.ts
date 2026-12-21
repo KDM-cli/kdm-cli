@@ -19,7 +19,7 @@ export interface AIClient {
    * Generates a text completion based on the given prompt.
    * @param prompt The string prompt to send to the provider.
    */
-  getCompletion(prompt: string): Promise<string>;
+  getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string>;
 
   /**
    * Optional clean up operation when the client is closed.
@@ -31,6 +31,12 @@ export interface FunctionCallPart {
   name: string;
   args: Record<string, unknown>;
   id?: string;
+}
+
+export interface TokenUsage {
+  input?: number;
+  output?: number;
+  total?: number;
 }
 
 export interface StreamChunk {
@@ -112,4 +118,14 @@ export interface ModernAIClient extends AIClient {
     prompt: string,
     schemaOrOptions: unknown | StructuredOutputOptions<T>
   ): Promise<T>;
+}
+
+/** Preserve HTTP status without retaining response bodies or request headers. */
+export class ProviderHttpError extends Error {
+  readonly status: number;
+
+  constructor(provider: string, response: Pick<Response, 'status' | 'statusText'>) {
+    super(`${provider} API call failed with status ${response.status}: ${response.statusText}`);
+    this.status = response.status;
+  }
 }

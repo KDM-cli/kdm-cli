@@ -1,4 +1,5 @@
-import { AIClient } from './types';
+import type { TokenUsage } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -32,7 +33,7 @@ export class GoogleGeminiAIClient implements AIClient {
    * @param prompt The string prompt.
    * @returns AI-generated response text.
    */
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const url = `${this.baseUrl}/v1beta/models/${this.model}:generateContent`;
     const response = await fetch(url, {
       method: 'POST',
@@ -47,9 +48,11 @@ export class GoogleGeminiAIClient implements AIClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`Google Gemini API call failed with status ${response.status}: ${response.statusText}`);
+      throw new ProviderHttpError('Google Gemini', response);
     }
     const data = (await response.json()) as any;
+    const usage = data.usageMetadata;
+    onUsage?.({ input: usage?.promptTokenCount, output: usage?.candidatesTokenCount, total: usage?.totalTokenCount });
     return data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
   }
 

@@ -25,6 +25,7 @@ if _AGENTS_DIR not in sys.path:
 
 import ollama  # noqa: E402
 
+from core.chat import BoundedChat  # noqa: E402
 from core.evidence import (  # noqa: E402
     CollectionStatus,
     EvidenceBundle,
@@ -341,6 +342,18 @@ class TestPromptTokenBudget(unittest.TestCase):
 class TestCouncilExecutionSpeedBenchmark(unittest.TestCase):
     """End-to-End Latency Benchmark: Council analysis completes in < 30 seconds."""
 
+    def test_bounded_chat_preserves_older_sdk_and_caller_settings(self) -> None:
+        class OlderClient:
+            def chat(self, *, options, format):
+                return options, format
+
+        options = {"temperature": 0.1, "num_ctx": 4096, "num_predict": 512}
+        client = BoundedChat(OlderClient(), tokens=128)
+        actual, response_format = client.chat(options=options, format="json")
+        self.assertEqual(response_format, "json")
+        self.assertEqual(actual, {"temperature": 0, "num_ctx": 4096, "num_predict": 128})
+        self.assertEqual(options, DEFAULT_OLLAMA_OPTIONS)
+
     def test_council_execution_under_thirty_seconds(self) -> None:
         """Multi-agent council pipeline execution must complete in < 30 seconds."""
         mock_client = MagicMock()
@@ -372,6 +385,9 @@ class TestCouncilExecutionSpeedBenchmark(unittest.TestCase):
         )
         self.assertIsNotNone(diagnosis)
         self.assertIn("memory limit", diagnosis.root_cause.lower())
+        calls = mock_client.chat.call_args_list
+        self.assertEqual([c.kwargs["options"]["num_predict"] for c in calls], [128, 128, 128, 224])
+        self.assertTrue(all(c.kwargs["think"] is False for c in calls))
 
     def test_live_ollama_council_execution_under_thirty_seconds(self) -> None:
         """Opt-in live model benchmark: verify real multi-agent council latency < 30s.
@@ -390,6 +406,18 @@ class TestCouncilExecutionSpeedBenchmark(unittest.TestCase):
         except Exception as exc:
             self.skipTest(f"Live Ollama model '{model}' not reachable or available: {exc}")
 
+        # A fast heuristic fallback after a truncated response is not a live model pass.
+        responses = []
+        chat = client.chat
+
+        def measured_chat(**kwargs):
+            response = chat(**kwargs)
+            responses.append(response.message.content)
+            return response
+
+        patch_chat = patch.object(client, "chat", measured_chat)
+        patch_chat.start()
+        self.addCleanup(patch_chat.stop)
         council = AgentCouncil(client=client, model=model)
         start = time.perf_counter()
         diagnosis = council.run(
@@ -403,6 +431,12 @@ class TestCouncilExecutionSpeedBenchmark(unittest.TestCase):
             f"Live council execution took {duration:.2f}s, exceeding 30s requirement.",
         )
         self.assertIsNotNone(diagnosis)
+        self.assertEqual(len(responses), 4)
+        for content in responses[:3]:
+            self.assertTrue(json.loads(content)["summary"])
+        lead = json.loads(responses[3])
+        self.assertTrue(lead["rootCause"])
+        self.assertTrue(lead["bestSolution"]["steps"])
 
 
 if __name__ == "__main__":

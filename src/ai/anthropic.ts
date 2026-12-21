@@ -1,4 +1,5 @@
-import { AIClient } from './types';
+import type { TokenUsage } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -62,7 +63,7 @@ export class AnthropicAIClient implements AIClient {
    * @param prompt The string prompt.
    * @returns The generated response string.
    */
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const url = formatAnthropicUrl(this.config.baseUrl);
     const body = buildAnthropicBody({
       model: this.config.model,
@@ -83,10 +84,15 @@ export class AnthropicAIClient implements AIClient {
     });
 
     if (!res.ok) {
-      throw new Error(`Anthropic API call failed with status ${res.status}: ${res.statusText}`);
+      throw new ProviderHttpError('Anthropic', res);
     }
 
     const data: any = await res.json();
+    const usage = data.usage;
+    onUsage?.({
+      input: usage?.input_tokens == null ? undefined : usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
+      output: usage?.output_tokens,
+    });
     return data.content?.[0]?.text || '';
   }
 }

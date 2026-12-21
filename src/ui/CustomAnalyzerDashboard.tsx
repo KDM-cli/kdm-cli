@@ -1,5 +1,8 @@
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { listStart } from './list-window';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState } from 'react';
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, Text, useApp, useInput, useWindowSize } from 'ink';
 import TextInput from 'ink-text-input';
 import type { CustomAnalyzerConfig } from '../analyzers/custom';
 import { registry } from '../analyzers';
@@ -24,13 +27,15 @@ export const isValidUrl = (value: string): boolean => {
   }
 };
 
-export const CustomAnalyzerDashboard: React.FC<CustomAnalyzerDashboardProps> = ({
+const CustomAnalyzerDashboardView: React.FC<CustomAnalyzerDashboardProps> = ({
   analyzers,
   onAdd,
   onRemove,
   onBack,
   onExit,
 }) => {
+  const { rows } = useWindowSize();
+  const pageSize = Math.max(1, rows - 10);
   const { exit } = useApp();
 
   const handleExit = () => {
@@ -47,6 +52,7 @@ export const CustomAnalyzerDashboard: React.FC<CustomAnalyzerDashboardProps> = (
   const [error, setError] = useState('');
   const [pendingRemoval, setPendingRemoval] = useState<string | null>(null);
 
+  const start = listStart(selected, rules.length, pageSize);
   const cancelWizard = () => {
     setStep(null);
     setName('');
@@ -89,8 +95,11 @@ export const CustomAnalyzerDashboard: React.FC<CustomAnalyzerDashboardProps> = (
       return;
     }
     const config = type === 'command' ? { name, command: trimmed } : { name, url: trimmed };
+    try { onAdd(config); } catch {
+      setError('Could not save the rule. Check configuration permissions and retry.');
+      return;
+    }
     setRules((current) => [...current, config]);
-    onAdd(config);
     cancelWizard();
   };
 
@@ -98,7 +107,12 @@ export const CustomAnalyzerDashboard: React.FC<CustomAnalyzerDashboardProps> = (
     if (pendingRemoval) {
       if (input.toLowerCase() === 'y') {
         const removedName = pendingRemoval;
-        onRemove(removedName);
+        try { onRemove(removedName); } catch {
+          setError('Could not remove the rule. Check configuration permissions and retry.');
+          setPendingRemoval(null);
+          return;
+        }
+        setError('');
         setRules((current) => current.filter((rule) => rule.name !== removedName));
         setSelected((current) => Math.min(current, Math.max(0, rules.length - 2)));
         setPendingRemoval(null);
@@ -148,7 +162,7 @@ export const CustomAnalyzerDashboard: React.FC<CustomAnalyzerDashboardProps> = (
 
   if (step !== null) {
     return (
-      <Box borderStyle="round" flexDirection="column" padding={1} width={60}>
+      <Box borderStyle="round" flexDirection="column" paddingX={1}>
         <Text bold>Add Custom Analyzer</Text>
         <Text>Step {step}/3</Text>
         {step === 1 ? (
@@ -181,33 +195,30 @@ export const CustomAnalyzerDashboard: React.FC<CustomAnalyzerDashboardProps> = (
 
   return (
     <Box flexDirection="column" padding={1}>
-      <Box justifyContent="space-between">
-        <Text bold>Custom Analyzers</Text>
-        <Text>{rules.length} {rules.length === 1 ? 'rule' : 'rules'}</Text>
-      </Box>
-      <Text> </Text>
-      <Text>Name                 Type       Command / URL</Text>
-      <Text dimColor>{'─'.repeat(58)}</Text>
+      <ScreenTitle title="Custom Analyzers" context={`${rules.length} ${rules.length === 1 ? 'rule' : 'rules'}`} />
+      {rules.length > 0 && <Text dimColor>  Name                 Type       Command / URL</Text>}
       {rules.length === 0 ? (
         <Text dimColor>No custom analyzers configured.</Text>
       ) : (
-        rules.map((analyzer, index) => {
+        rules.slice(start, start + pageSize).map((analyzer, index) => {
           const analyzerType = analyzer.command ? 'Command' : 'Webhook';
           const detail = analyzer.command ?? analyzer.url ?? '';
           return (
-            <Text key={analyzer.name} color={index === selected ? 'cyan' : undefined}>
-              {index === selected ? '> ' : '  '}
+            <Text key={analyzer.name} wrap="truncate-end" color={start + index === selected ? 'cyan' : undefined}>
+              {start + index === selected ? '> ' : '  '}
               {analyzer.name.padEnd(20).slice(0, 20)} {analyzerType.padEnd(10)} {detail}
             </Text>
           );
         })
       )}
-      <Text dimColor>{'─'.repeat(58)}</Text>
+      {error && <Text color="yellow">{error}</Text>}
       {pendingRemoval ? (
         <Text color="yellow">Remove &quot;{pendingRemoval}&quot;? [y/N]</Text>
       ) : (
-        <Text>[A] Add Rule  [DELETE/D] Remove  [B/Esc] Back  [Q] Quit</Text>
+        <Shortcuts items={['a Add rule', ...(rules.length ? ['d Remove'] : []), 'Esc Back', 'q Quit']} />
       )}
     </Box>
   );
 };
+
+export const CustomAnalyzerDashboard = withScreenRecovery('custom analyzers', CustomAnalyzerDashboardView);

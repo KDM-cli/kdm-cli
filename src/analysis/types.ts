@@ -7,6 +7,8 @@ export type {
 } from './contracts';
 
 export interface AnalysisOptions {
+  onCouncilEvent?: (event: import('../agent/types').NDJSONEvent) => void;
+  onProgress?: (message: string) => void;
   followUp?: boolean;
   /** Internal authorization constraints for session rescans. */
   expectedClusterId?: string;

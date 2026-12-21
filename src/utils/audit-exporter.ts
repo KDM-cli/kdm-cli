@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getInstalledVersion } from './version-check';
 
 /**
  * Placeholder sentinel string replacing redacted sensitive values.
@@ -235,7 +236,7 @@ function resolveOptionalAuditFields(params: CreateAuditSessionParams): Partial<I
 export function createIncidentAuditSession(params: CreateAuditSessionParams): IncidentAuditSession {
   const baseSession: IncidentAuditSession = {
     sessionId: params.sessionId ?? `an-${Date.now()}`,
-    cliVersion: params.cliVersion ?? '4.0.0',
+    cliVersion: params.cliVersion ?? getInstalledVersion(),
     target: params.target,
     evidence: params.evidence ?? {},
     toolCalls: params.toolCalls ?? [],

@@ -51,6 +51,27 @@ const checkJobBackoffLimit = (job: k8s.V1Job): Failure[] => {
   return [];
 };
 
+function jobFailures(job: k8s.V1Job): Failure[] {
+  const conditions = job.status?.conditions ?? [];
+  const succeeded = conditions.some(condition =>
+    condition.status === 'True' && ['Complete', 'SuccessCriteriaMet'].includes(condition.type)
+  ) || (
+    (job.status?.succeeded ?? 0) >= (job.spec?.completions ?? 1) &&
+    !job.status?.active &&
+    !conditions.some(condition => condition.type === 'Failed' && condition.status === 'True')
+  );
+  if (succeeded) return [];
+
+  const failures = [...checkJobStatus(job), ...checkJobConditions(job), ...checkJobBackoffLimit(job)];
+  if (job.spec?.suspend) {
+    failures.push({
+      code: 'suspended', severity: 'info',
+      text: 'Job is suspended. Kubernetes will not start new Pods while spec.suspend is true.',
+    });
+  }
+  return failures;
+}
+
 /**
  * Analyzer implementation focused on Kubernetes Jobs.
  */
@@ -62,16 +83,12 @@ export const JobAnalyzer: Analyzer = {
       context,
       'Job',
       resources,
-      (job) =>
-        job.status?.conditions?.some(
-          (x) => ['Complete', 'SuccessCriteriaMet'].includes(x.type) && x.status === 'True',
-        ) ||
-        ((job.status?.succeeded ?? 0) >= (job.spec?.completions ?? 1) &&
-          !job.status?.active &&
-          !job.status?.conditions?.some((x) => x.type === 'Failed' && x.status === 'True'))
-          ? []
-          : [...checkJobStatus(job), ...checkJobConditions(job), ...checkJobBackoffLimit(job)],
-      (j, c, e) => (e.length && c.reads ? warning('Job', j, c, e) : Promise.resolve()),
+      jobFailures,
+      async (job, context, failures) => {
+        if (context.reads && failures.some(failure => failure.code !== 'suspended')) {
+          await warning('Job', job, context, failures);
+        }
+      },
     );
   },
 };

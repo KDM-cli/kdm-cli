@@ -22,7 +22,14 @@ function masked(text: string, pairs: NonNullable<Failure['sensitive']>) {
 
 function safeFailure(error: Failure): Failure {
   const mask = (text: string) => masked(text, error.sensitive ?? []);
-  return { text: mask(error.text), ...(error.kubernetesDoc && { kubernetesDoc: mask(error.kubernetesDoc) }) };
+  return {
+    text: mask(error.text),
+    ...(error.kubernetesDoc && { kubernetesDoc: mask(error.kubernetesDoc) }),
+    ...(error.code && { code: error.code }),
+    ...(error.severity && { severity: error.severity }),
+    ...(error.container && { container: mask(error.container) }),
+    ...(error.previous !== undefined && { previous: error.previous }),
+  };
 }
 
 export type Batch = {
@@ -64,7 +71,10 @@ function trace(batch: Batch, row: AnalyzerResult, original: AnalyzerResult, cont
   let subject = primary.subject;
   const relatedResources: DiagnosticFinding['relatedResources'] = [];
   const ids = new Set([primary.id]);
-  for (const parent of [...batch.parents, ...store.ownersOf(primary.id)]) {
+  const chain = store.workloads.chain(primary);
+  const root = chain.at(-1)?.subject;
+  const controller = root?.runtime === 'kubernetes' ? root.kind + '/' + root.name : undefined;
+  for (const parent of new Set([...batch.parents, ...store.ownersOf(primary.id), ...chain])) {
     relatedResources.push(parent.subject);
     ids.add(parent.id);
   }
@@ -89,11 +99,12 @@ function trace(batch: Batch, row: AnalyzerResult, original: AnalyzerResult, cont
   if (analyzerId === 'Storage' && row.namespace) {
     for (const item of lookup('StorageClass', '*')) ids.add(item.id);
   }
-  return { subject, relatedResources, evidenceIds: [...ids].sort() };
+  return { chain, controller, subject, relatedResources, evidenceIds: [...ids].sort() };
 }
 
 export function normalize(batches: Batch[], context: AnalyzerContext, store: EvidenceStore) {
   const findings = new Map<string, DiagnosticFinding>();
+  const controllers = new Map<string, DiagnosticEvidence[]>();
   const rows = new Map<string, AnalyzerResult>();
   for (const batch of batches) {
     const { analyzerId, raw, limitations } = batch;
@@ -116,7 +127,8 @@ export function normalize(batches: Batch[], context: AnalyzerContext, store: Evi
       for (const [index, error] of errors.entries()) {
         try {
           const container = context.containers?.get(original.errors[index]);
-          const refs = trace(batch, parsed.data, original, container, error.previous, context, store, lookup);
+          const { chain, controller, ...refs } = trace(batch, parsed.data, original, container, error.previous, context, store, lookup);
+          if (controller) row.parentObject = controller;
           if (error.container) refs.subject = {...refs.subject,container:error.container};
           refs.evidenceIds = [...new Set([...refs.evidenceIds,...(context.references?.get(original.errors[index]) ?? [])])].sort();
           const safe = safeFailure(error);
@@ -136,6 +148,7 @@ export function normalize(batches: Batch[], context: AnalyzerContext, store: Evi
             continue;
           }
           findings.set(id, finding);
+          if (chain.length) controllers.set(id, chain);
           const key = JSON.stringify([analyzerId, row.kind, row.namespace, row.name, row.parentObject, refs.subject.uid]);
           const entry = rows.get(key) ?? { ...row, errors: [] as Failure[] };
           entry.errors.push({ ...safe, findingId: id, evidenceIds: finding.evidenceIds });
@@ -153,5 +166,5 @@ export function normalize(batches: Batch[], context: AnalyzerContext, store: Evi
   const results = [...rows].sort(([a], [b]) => compare(a, b)).map(([, row]) => ({
     ...row, errors: row.errors.sort((a, b) => compare(a.text, b.text)),
   }));
-  return { results, findings: [...findings.values()].sort((a, b) => compare(a.id, b.id)) };
+  return { results, controllers, findings: [...findings.values()].sort((a, b) => compare(a.id, b.id)) };
 }

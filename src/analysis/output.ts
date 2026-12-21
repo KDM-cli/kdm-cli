@@ -1,6 +1,8 @@
+import { relatedSymptoms } from './workloads';
 import { AnalysisOutput } from './types';
 import { AnalyzerResult, Failure } from '../analyzers/types';
 import chalk from 'chalk';
+import { tokenMeter } from './token-usage';
 
 function redactSensitive(value: string, sensitive?: { unmasked: string; masked: string }[]): string {
   if (!sensitive?.length) return value;
@@ -18,8 +20,11 @@ function formatSummary(output: AnalysisOutput): string {
   if (output.status === 'OK') {
     return chalk.green('No problems detected');
   }
+  if (output.results.some(row => row.errors.some(error => error.severity === 'info'))) {
+    return chalk.yellow(`${output.problems} ${output.problems === 1 ? 'finding' : 'findings'}`);
+  }
   return chalk.yellow(
-    `Status: ProblemDetected (${output.problems} ${output.problems === 1 ? 'problem' : 'problems'})`
+    `${output.problems} ${output.problems === 1 ? 'problem' : 'problems'} detected`
   );
 }
 
@@ -33,7 +38,8 @@ function formatWarnings(errors: string[]): string[] {
 
 function formatFailure(failure: Failure): string[] {
   const lines: string[] = [];
-  lines.push(`  - ${chalk.red('Error:')} ${chalk.red(redactSensitive(failure.text, failure.sensitive))}`);
+  const text = redactSensitive(failure.text, failure.sensitive);
+  lines.push(failure.severity === 'info' ? '  - ' + chalk.cyan('Info: ' + text) : '  - ' + chalk.red('Error: ' + text));
   if (failure.fingerprint) lines.push('    Fingerprint: ' + failure.fingerprint);
   if (failure.kubernetesDoc) {
     lines.push(
@@ -43,31 +49,19 @@ function formatFailure(failure: Failure): string[] {
   return lines;
 }
 
-function formatResult(res: AnalyzerResult): string[] {
-  const parentPart = res.parentObject ? `(${res.parentObject})` : '';
+function formatResult(res: AnalyzerResult, index: number, symptom?: string): string[] {
+  const parentPart = res.parentObject ? ` (${res.parentObject})` : '';
   const nsPart = res.namespace ? ` [${res.namespace}]` : '';
   const lines: string[] = [
-    `- Name: ${chalk.yellow(res.name)}${nsPart} ${chalk.cyan(parentPart)}`.trim(),
+    '',
+    chalk.cyan(`${index + 1}. ${res.kind}/${res.name}`) + chalk.dim(nsPart + parentPart),
     ...res.errors.flatMap(formatFailure),
   ];
+  if (symptom) lines.push(chalk.dim('  Related: ' + symptom));
+  const meter = tokenMeter(res);
+  if (meter) lines.push(chalk.dim(meter));
   if (res.details) {
     lines.push(chalk.green(res.details));
-  }
-  return lines;
-}
-
-function formatResultGroups(results: AnalyzerResult[]): string[] {
-  const grouped = new Map<string, AnalyzerResult[]>();
-  for (const res of results) {
-    const list = grouped.get(res.kind) || [];
-    list.push(res);
-    grouped.set(res.kind, list);
-  }
-
-  const lines: string[] = [''];
-  for (const [kind, group] of grouped.entries()) {
-    lines.push(`${chalk.cyan(kind)}s:`);
-    lines.push(...group.flatMap(formatResult));
   }
   return lines;
 }
@@ -85,10 +79,11 @@ function formatStats(stats: NonNullable<AnalysisOutput['stats']>): string[] {
 export function formatTextOutput(output: AnalysisOutput): string {
   const lines: string[] = [formatSummary(output)];
 
-  if (output.counts) lines.push(`Findings: ${output.counts.visible} visible, ${output.counts.suppressed} suppressed`);
-  if (output.coverage) lines.push('Coverage: ' + output.coverage.status);
-  if (output.explanation) lines.push('Explanation: ' + output.explanation.status);
-  if (output.documentation) lines.push('Documentation: ' + output.documentation);
+  if (output.counts?.suppressed) lines.push(`Findings: ${output.counts.visible} visible, ${output.counts.suppressed} suppressed`);
+  if (output.explanation && !['not_requested', 'completed'].includes(output.explanation.status)) {
+    lines.push('Explanation: ' + output.explanation.status);
+  }
+  if (output.documentation && output.documentation !== 'available') lines.push('Documentation: ' + output.documentation);
   if (output.provider) {
     lines.push(`AI Provider: ${chalk.yellow(output.provider)}`);
   }
@@ -98,7 +93,8 @@ export function formatTextOutput(output: AnalysisOutput): string {
   }
 
   if (output.results?.length) {
-    lines.push(...formatResultGroups(output.results));
+    const findings = new Map(output.findings?.map(f => [f.id, f]));
+    lines.push(...output.results.flatMap((row, i) => formatResult(row, i, relatedSymptoms(row, findings)[0]?.text)));
   }
 
   if (output.stats?.length) {

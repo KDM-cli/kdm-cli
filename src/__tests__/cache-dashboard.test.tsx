@@ -88,15 +88,15 @@ describe('CacheDashboard', () => {
 
   it.each([
     {
-      name: 'renders [Esc/Q] Back in embedded mode',
+      name: 'renders Esc Back in embedded mode',
       navigationProp: 'onBack' as const,
-      expectedText: ['[Esc/Q]', 'Back'],
+      expectedText: ['Esc', 'Back'],
       unexpectedText: 'Quit',
     },
     {
-      name: 'renders Q Quit in standalone mode',
+      name: 'renders q Quit in standalone mode',
       navigationProp: 'onExit' as const,
-      expectedText: ['Q', 'Quit'],
+      expectedText: ['q', 'Quit'],
     },
   ])('$name and invokes its navigation callback', async ({ navigationProp, expectedText, unexpectedText }) => {
     const onNavigate = vi.fn();

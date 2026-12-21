@@ -51,9 +51,7 @@ export const getRunningContainers = async (options?: { forceAlert?: boolean }): 
       };
     });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logger.error(`Failed to fetch Docker containers: ${errorMessage}`);
-    // Throw error so UI can handle it instead of showing empty list
+    // Throw error so caller/UI can handle it without corrupting active Ink frames
     throw error;
   }
 };

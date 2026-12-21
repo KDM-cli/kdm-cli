@@ -43,6 +43,9 @@ describe('Tier 1: F-09 Unified Interactive Copilot Workspace', () => {
 
     const output80 = getCleanOutput();
     expect(output80).toContain('KDM Copilot Shell');
+    expect(output80).toContain('[Alt+1: Monitor]');
+    expect(output80).toContain('[Alt+4: Settings]');
+    expect(output80.split('\n').length).toBeLessThan(24);
     unmount();
 
     // Test render at 140 columns

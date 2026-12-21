@@ -46,43 +46,43 @@ export function getUpdateType(installed: string, latest: string): string {
   return 'patch';
 }
 
+export function isStableVersion(version: string): boolean {
+  return /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)
+    && version.split('.').every(part => Number.isSafeInteger(Number(part)));
+}
+
+export function updatesEnabled() {
+  return !process.env.KDM_NO_UPDATE && !process.env.NO_UPDATE_NOTIFIER
+    && /^(?:false|0)?$/i.test(process.env.CI ?? '');
+}
+
+export async function findUpdate(installed: string, signal?: AbortSignal): Promise<string | undefined> {
+  if (!isStableVersion(installed) || installed === '0.0.0') return;
+  const timeout = AbortSignal.timeout(3000);
+  try {
+    const response = await fetch('https://registry.npmjs.org/kdm-cli/latest', {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!response.ok) return;
+    const data = await response.json() as { version?: unknown; name?: unknown };
+    if (typeof data?.version !== 'string' || !isStableVersion(data.version)
+      || (data.name !== undefined && data.name !== 'kdm-cli')) {
+      if (!signal) logger.error('Invalid registry response: expected a stable kdm-cli version');
+      return;
+    }
+    if (compareSemver(installed, data.version) === 'lt') return data.version;
+  } catch {
+    // An offline registry must never block local diagnostics.
+  }
+}
+
 export async function checkForUpdates(): Promise<void> {
   const args = process.argv.slice(2);
   const jsonOutput = args.some((arg, index) =>
     arg === '--output=json' || (arg === '--output' && args[index + 1] === 'json') ||
     (arg === '-o' && args[index + 1] === 'json') || arg === '-ojson'
   );
-  if (process.stdout.isTTY === false || jsonOutput) return;
-
-  try {
-    const response = await fetch('https://registry.npmjs.org/kdm-cli/latest', {
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!response.ok) return;
-
-    const data = (await response.json()) as unknown;
-    
-    if (!data || typeof data !== 'object' || !('version' in data) || typeof data.version !== 'string') {
-      logger.error('Invalid registry response: version not found');
-      return;
-    }
-
-    const latestVersion = data.version;
-    const installedVersion = getInstalledVersion();
-
-    const cmp = compareSemver(installedVersion, latestVersion);
-    if (cmp === 'lt') {
-      const updateType = getUpdateType(installedVersion, latestVersion);
-      const typeLabel = updateType === 'major' ? 'Major' : updateType === 'minor' ? 'Minor' : 'New';
-
-      console.log();
-      console.log(chalk.bold(chalk.yellow(`  ${typeLabel} update available!`)));
-      console.log(chalk.white(`  Current Version : v${installedVersion}`));
-      console.log(chalk.white(`  Latest Version  : v${latestVersion}`));
-      console.log(chalk.cyan(`  Update using    : npm install -g kdm-cli@latest`));
-      console.log();
-    }
-  } catch {
-    // Silently fail — version check is non-critical
-  }
+  if (process.stdout.isTTY === false || jsonOutput || args.includes('--mcp')) return;
+  const latest = await findUpdate(getInstalledVersion());
+  if (latest) console.log(chalk.yellow(`KDM update available! v${latest} · Run npm install -g kdm-cli@latest to update.`));
 }

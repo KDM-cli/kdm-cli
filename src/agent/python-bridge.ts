@@ -15,6 +15,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { CouncilIncident } from './council-incident';
+import { CouncilError } from './council-errors';
 import { councilStream } from './council-stream';
 import { parseNDJSONLine } from './event-schema';
 import type { ConsensusDiagnosis, AgentProgressEvent, NDJSONEvent } from './types';
@@ -423,11 +424,9 @@ export async function runAgentCouncilProcess(
     };
 
     const watcher = new ProcessLifecycleWatcher(proc, timeoutMs, (reason) => {
-      const err =
-        reason === 'timeout'
-          ? new Error(`Python agent council timed out after ${timeoutMs}ms`)
-          : new Error('Python agent council terminated by SIGINT');
-      safeReject(err);
+      if (reason !== 'timeout') return safeReject(new Error('Python agent council terminated by SIGINT'));
+      safeReject(options.incident ? new CouncilError('timeout')
+        : new Error(`Python agent council timed out after ${timeoutMs}ms`));
     });
 
     const abort = () => {
@@ -507,7 +506,8 @@ export async function runAgentCouncilProcess(
 
     proc.on('error', (err) => {
       watcher.cleanup();
-      safeReject(new Error(`Failed to spawn Python agent runner: ${err.message}`));
+      safeReject(options.incident && 'code' in err && err.code === 'ENOENT' ? new CouncilError('python')
+        : new Error(`Failed to spawn Python agent runner: ${err.message}`));
     });
   });
 }

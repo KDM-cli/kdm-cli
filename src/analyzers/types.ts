@@ -19,6 +19,7 @@ export interface AnalyzerResult {
   name: string;
   namespace?: string;
   parentObject?: string;
+  relatedFindingIds?: string[];
   errors: Failure[];
   details?: string;
   consensus?: import('../agent/types').ConsensusDiagnosis;

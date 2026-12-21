@@ -1,3 +1,4 @@
+import type { TokenUsage } from './types';
 import { GoogleGenAI, type GoogleGenAIOptions } from '@google/genai';
 import { AIProviderConfig } from '../config/schema';
 import {
@@ -141,7 +142,7 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
     }
   }
 
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const client = this.requireClient();
     const response = await client.models.generateContent({
       model: this.model,
@@ -153,6 +154,8 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
         maxOutputTokens: this.maxOutputTokens,
       },
     });
+    const usage = response.usageMetadata;
+    onUsage?.({ input: usage?.promptTokenCount, output: usage?.candidatesTokenCount, total: usage?.totalTokenCount });
     return extractText(response);
   }
 

@@ -1,5 +1,7 @@
+import { Shortcuts } from './components/ScreenChrome';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useEffect, useCallback } from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useInput, useWindowSize } from 'ink';
 import { checkDockerConnection } from '../docker/client';
 import { checkK8sConnection } from '../kubernetes/client';
 import { checkMinikubeConnection } from '../minikube/client';
@@ -36,7 +38,7 @@ export interface DockerSummary {
  */
 export interface K8sSummary {
   connected: boolean;
-  podCount: number;
+  podCount: number | null;
 }
 
 /**
@@ -45,6 +47,7 @@ export interface K8sSummary {
 export interface MinikubeSummary {
   installed: boolean;
   running: boolean;
+  unknown?: boolean;
 }
 
 /**
@@ -78,7 +81,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'a',
     name: 'Analyze Cluster',
     cmd: 'kdm analyze',
-    description: 'Diagnose Kubernetes workloads for failures and review remediation suggestions',
+    description: 'Find workload failures and review fixes',
     args: ['analyze'],
   },
   {
@@ -86,7 +89,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 's',
     name: 'Show Resources',
     cmd: 'kdm show runners',
-    description: 'Interactive dashboard to inspect running pods, containers, and runners',
+    description: 'Browse pods, containers and nodes',
     args: ['show', 'runners'],
   },
   {
@@ -94,7 +97,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'c',
     name: 'AI Agent Council',
     cmd: 'kdm analyze --explain -b ollama',
-    description: 'Collaborative multi-agent council (Runtime, Config, Resource, SRE Synthesizer) triaging failures',
+    description: 'Investigate failures with Ollama',
     args: ['analyze', '--explain', '--backend', 'ollama'],
   },
   {
@@ -102,7 +105,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'g',
     name: 'Gemini Copilot Shell',
     cmd: 'kdm copilot',
-    description: 'Interactive SRE workspace with Gemini AI, slash commands & agent tree',
+    description: 'Ask Gemini about your workloads',
     args: ['copilot'],
   },
   {
@@ -110,7 +113,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'w',
     name: 'Live Watch',
     cmd: 'kdm watch',
-    description: 'Live real-time monitoring of cluster resources and containers',
+    description: 'Follow live workload changes',
     args: ['watch'],
   },
   {
@@ -118,7 +121,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'h',
     name: 'Health Status',
     cmd: 'kdm health all',
-    description: 'Evaluate health checks and readiness probes across all workloads',
+    description: 'Check workload status and resource usage',
     args: ['health', 'all'],
   },
   {
@@ -126,7 +129,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'l',
     name: 'View Logs',
     cmd: 'kdm logs',
-    description: 'Search, filter, and stream container and pod log output',
+    description: 'Search and stream workload logs',
     args: ['logs'],
   },
   {
@@ -134,7 +137,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'm',
     name: 'AI Cache Manager',
     cmd: 'kdm cache',
-    description: 'Inspect, preview, remove, or purge cached AI explanations and agent responses',
+    description: 'Review saved explanations',
     args: ['cache'],
   },
   {
@@ -142,7 +145,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'u',
     name: 'Custom Analyzers',
     cmd: 'kdm custom-analyzer',
-    description: 'Configure custom workload diagnostic rules and external webhook analyzers',
+    description: 'Manage command and webhook checks',
     args: ['custom-analyzer'],
   },
   {
@@ -150,7 +153,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'k',
     name: 'AI Provider Config',
     cmd: 'kdm auth',
-    description: 'Configure AI diagnosis backends, credentials, and models',
+    description: 'Choose a model and manage credentials',
     args: ['auth'],
   },
   {
@@ -158,7 +161,7 @@ const MENU_ACTIONS: MenuAction[] = [
     key: '?',
     name: 'CLI Help',
     cmd: 'kdm --help',
-    description: 'Display command-line flags, options, and full help documentation',
+    description: 'See commands and keyboard controls',
     args: ['--help'],
   },
   {
@@ -166,177 +169,14 @@ const MENU_ACTIONS: MenuAction[] = [
     key: 'q',
     name: 'Exit',
     cmd: 'exit',
-    description: 'Exit KDM interactive dashboard',
+    description: 'Exit KDM',
     args: [],
   },
 ];
 
-const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-
-/**
- * Lightweight inline spinner to display async operations.
- */
-const InkSpinner: React.FC = () => {
-  const [frame, setFrame] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setFrame((f) => (f + 1) % SPINNER_FRAMES.length), 80);
-    return () => clearInterval(timer);
-  }, []);
-  return <Text color="cyan">{SPINNER_FRAMES[frame]}</Text>;
-};
-
-/**
- * Renders the top ASCII logo banner and version label.
- */
-const HeaderBanner: React.FC<{ version: string }> = ({ version }) => (
-  <Box flexDirection="column" marginBottom={1}>
-    <Text color="cyan">  ██╗  ██╗██████╗ ███╗   ███╗</Text>
-    <Text color="cyan">  ██║ ██╔╝██╔══██╗████╗ ████║</Text>
-    <Text color="cyan">  █████╔╝ ██║  ██║██╔████╔██║</Text>
-    <Text color="cyan">  ██╔═██╗ ██║  ██║██║╚██╔╝██║</Text>
-    <Text color="cyan">  ██║  ██╗██████╔╝██║ ╚═╝ ██║</Text>
-    <Text color="cyan">  ╚═╝  ╚═╝╚═════╝ ╚═╝     ╚═╝</Text>
-    <Text dimColor>  ──────────────────────────────────────────────────</Text>
-    <Text bold color="blue">  Kubernetes & Docker Monitor v{version}</Text>
-  </Box>
-);
-
-/**
- * Connection badge helper with appropriate color coding.
- */
-const ConnectionBadge: React.FC<{ label: string; active: boolean; warn?: boolean }> = ({
-  label,
-  active,
-  warn,
-}) => {
-  if (active) {
-    return <Text bold color="green">{label}</Text>;
-  }
-  if (warn) {
-    return <Text bold color="yellow">{label}</Text>;
-  }
-  return <Text bold color="red">{label}</Text>;
-};
-
-/**
- * Renders an individual service status card.
- */
-interface StatusCardProps {
-  title: string;
-  label: string;
-  active: boolean;
-  warn?: boolean;
-  detail?: string;
-}
-
-const StatusCard: React.FC<StatusCardProps> = ({ title, label, active, warn, detail }) => (
-  <Box flexDirection="column" width="33%">
-    <Text bold>{title}:</Text>
-    <Box flexDirection="row" gap={1}>
-      <ConnectionBadge label={label} active={active} warn={warn} />
-      {detail && <Text dimColor>({detail})</Text>}
-    </Box>
-  </Box>
-);
-
-/**
- * Helper to build status card model for Docker.
- */
-function getDockerCard(docker: DockerSummary | null): StatusCardProps {
-  const isConnected = docker ? docker.connected : false;
-  const count = docker ? docker.containerCount : 0;
-  return {
-    title: 'Docker',
-    label: isConnected ? 'CONNECTED' : 'DISCONNECTED',
-    active: isConnected,
-    detail: `${count} containers`,
-  };
-}
-
-/**
- * Helper to build status card model for Kubernetes.
- */
-function getK8sCard(k8s: K8sSummary | null): StatusCardProps {
-  const isConnected = k8s ? k8s.connected : false;
-  const count = k8s ? k8s.podCount : 0;
-  return {
-    title: 'Kubernetes',
-    label: isConnected ? 'CONNECTED' : 'DISCONNECTED',
-    active: isConnected,
-    detail: `${count} pods`,
-  };
-}
-
-/**
- * Helper to build status card model for Minikube.
- */
-function getMinikubeCard(minikube: MinikubeSummary | null): StatusCardProps {
-  if (!minikube || !minikube.installed) {
-    return { title: 'Minikube', label: 'NOT INSTALLED', active: false };
-  }
-  if (minikube.running) {
-    return { title: 'Minikube', label: 'RUNNING', active: true };
-  }
-  return { title: 'Minikube', label: 'STOPPED', active: false, warn: true };
-}
-
-/**
- * Displays status cards for Docker, Kubernetes, and Minikube connections.
- */
-const ConnectionPanel: React.FC<{
-  loading: boolean;
-  docker: DockerSummary | null;
-  k8s: K8sSummary | null;
-  minikube: MinikubeSummary | null;
-}> = ({ loading, docker, k8s, minikube }) => (
-  <Box
-    flexDirection="column"
-    borderStyle="round"
-    borderColor="cyan"
-    paddingX={1}
-    marginBottom={1}
-  >
-    <Box justifyContent="space-between" marginBottom={1}>
-      <Text bold color="cyan">Cluster & Service Status</Text>
-      {loading && (
-        <Text color="yellow">
-          <InkSpinner /> Checking connections...
-        </Text>
-      )}
-    </Box>
-    <Box flexDirection="row" justifyContent="space-between">
-      <StatusCard {...getDockerCard(docker)} />
-      <StatusCard {...getK8sCard(k8s)} />
-      <StatusCard {...getMinikubeCard(minikube)} />
-    </Box>
-  </Box>
-);
-
-/**
- * Renders the command menu with navigation highlight.
- */
-const MenuList: React.FC<{
-  items: MenuAction[];
-  selectedIndex: number;
-}> = ({ items, selectedIndex }) => (
-  <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1} marginBottom={1}>
-    <Box marginBottom={1}>
-      <Text bold color="yellow">Select an Action to Launch:</Text>
-    </Box>
-    {items.map((item, idx) => {
-      const isSelected = idx === selectedIndex;
-      return (
-        <Box key={item.id} flexDirection="row" justifyContent="space-between">
-          <Text bold={isSelected} color={isSelected ? 'cyan' : undefined}>
-            {isSelected ? '> ' : '  '}
-            {item.name}
-          </Text>
-          <Text dimColor>[{item.cmd}]</Text>
-        </Box>
-      );
-    })}
-  </Box>
-);
+const primaryIds = new Set(['analyze', 'show', 'watch', 'health', 'logs']);
+const primaryActions = MENU_ACTIONS.filter(action => primaryIds.has(action.id));
+const moreActions = MENU_ACTIONS.filter(action => !primaryIds.has(action.id) && action.id !== 'exit');
 
 /**
  * Determines whether cluster connections should be fetched asynchronously.
@@ -354,17 +194,6 @@ export function shouldFetchStatus(
 }
 
 /**
- * Shows details and description for the currently selected command.
- */
-const SelectedPreview: React.FC<{ item: MenuAction }> = ({ item }) => (
-  <Box flexDirection="column" paddingX={1} marginBottom={1}>
-    <Text bold color="green">Action Details:</Text>
-    <Text>  Command: <Text bold color="cyan">{item.cmd}</Text></Text>
-    <Text dimColor>  {item.description}</Text>
-  </Box>
-);
-
-/**
  * Screen displaying KDM CLI help documentation with back action.
  */
 const HelpScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
@@ -375,24 +204,15 @@ const HelpScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   });
 
   return (
-    <Box flexDirection="column" padding={1} borderStyle="round" borderColor="cyan">
-      <Box marginBottom={1}>
-        <Text bold color="cyan">KDM - Kubernetes & Docker Monitoring CLI Help</Text>
+    <Box flexDirection="column" paddingX={1}>
+      <Text bold color="cyan">KDM Help</Text>
+      <Box flexDirection="column" marginTop={1}>
+        {primaryActions.map(action => (
+          <Text key={action.id}><Text bold>{action.cmd.padEnd(18)}</Text>{action.description}</Text>
+        ))}
+        <Text><Text bold>{'kdm --help'.padEnd(18)}</Text>All commands and options</Text>
       </Box>
-      <Text bold color="yellow">Available Commands:</Text>
-      <Text>  kdm analyze        - Analyze Kubernetes resources for common workload problems</Text>
-      <Text>  kdm analyze -e     - Multi-Agent Council collaborative failure triaging</Text>
-      <Text>  kdm show [target]  - Show running containers, pods, or runners</Text>
-      <Text>  kdm watch          - Live monitoring mode using Ink split-pane dashboard</Text>
-      <Text>  kdm health [target]- Show health status for pods, containers, or all</Text>
-      <Text>  kdm logs [name]    - Search and stream container and pod logs</Text>
-      <Text>  kdm cache          - Manage, preview, and purge cached AI explanations</Text>
-      <Text>  kdm custom-analyzer- Manage custom rules and external webhook analyzers</Text>
-      <Text>  kdm auth           - Manage AI provider authentication and credentials</Text>
-      <Text>  kdm config         - Manage KDM configuration</Text>
-      <Box marginTop={1} borderStyle="single" borderColor="gray" paddingX={1}>
-        <Text dimColor>[Esc/B] Back to Main Menu   [Q] Back</Text>
-      </Box>
+      <Shortcuts items={['Esc Back']} />
     </Box>
   );
 };
@@ -456,6 +276,7 @@ const renderSubScreen = (
 function handleMenuKeyInput(
   input: string,
   key: { upArrow?: boolean; downArrow?: boolean; return?: boolean; escape?: boolean },
+  items: MenuAction[],
   selectedIndex: number,
   setSelectedIndex: React.Dispatch<React.SetStateAction<number>>,
   onExecute: (action: MenuAction) => void,
@@ -467,11 +288,11 @@ function handleMenuKeyInput(
     return;
   }
   if (key.downArrow) {
-    setSelectedIndex((i) => Math.min(MENU_ACTIONS.length - 1, i + 1));
+    setSelectedIndex((i) => Math.min(items.length - 1, i + 1));
     return;
   }
   if (key.return) {
-    onExecute(MENU_ACTIONS[selectedIndex]);
+    onExecute(items[selectedIndex]);
     return;
   }
   if (input === 'r') {
@@ -491,7 +312,7 @@ function handleMenuKeyInput(
 /**
  * Interactive initial home dashboard for KDM CLI.
  */
-export const InitialDashboard: React.FC<InitialDashboardProps> = ({
+const InitialDashboardView: React.FC<InitialDashboardProps> = ({
   version,
   onSelect,
   onExit,
@@ -502,6 +323,9 @@ export const InitialDashboard: React.FC<InitialDashboardProps> = ({
 }) => {
   const [activeScreen, setActiveScreen] = useState<string>(initialScreen);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [more, setMore] = useState(false);
+  const { columns, rows } = useWindowSize();
+  const items = more ? moreActions : primaryActions;
   const [loading, setLoading] = useState(false);
   const [docker, setDocker] = useState<DockerSummary | null>(initialDocker ?? null);
   const [k8s, setK8s] = useState<K8sSummary | null>(initialK8s ?? null);
@@ -509,20 +333,13 @@ export const InitialDashboard: React.FC<InitialDashboardProps> = ({
 
   const fetchStatus = useCallback(async () => {
     setLoading(true);
-    try {
-      const [d, k, m] = await Promise.all([
-        checkDockerConnection(),
-        checkK8sConnection(),
-        checkMinikubeConnection(),
-      ]);
-      setDocker(d);
-      setK8s(k);
-      setMinikube(m);
-    } catch {
-      // Graceful fallback on connection errors
-    } finally {
-      setLoading(false);
-    }
+    const [d, k, m] = await Promise.allSettled([
+      checkDockerConnection(), checkK8sConnection(), checkMinikubeConnection(),
+    ]);
+    setDocker(d.status === 'fulfilled' ? d.value : null);
+    setK8s(k.status === 'fulfilled' ? k.value : null);
+    setMinikube(m.status === 'fulfilled' ? m.value : null);
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -542,9 +359,15 @@ export const InitialDashboard: React.FC<InitialDashboardProps> = ({
 
   useInput((input, key) => {
     if (activeScreen === 'home') {
+      if (input === 't' || (more && key.escape)) {
+        setMore(!more);
+        setSelectedIndex(0);
+        return;
+      }
       handleMenuKeyInput(
         input,
         key,
+        items,
         selectedIndex,
         setSelectedIndex,
         handleExecute,
@@ -562,19 +385,29 @@ export const InitialDashboard: React.FC<InitialDashboardProps> = ({
     );
   }
 
-  const selectedItem = MENU_ACTIONS[selectedIndex];
-
   return (
-    <Box flexDirection="column" padding={1}>
-      <HeaderBanner version={version} />
-      <ConnectionPanel loading={loading} docker={docker} k8s={k8s} minikube={minikube} />
-      <MenuList items={MENU_ACTIONS} selectedIndex={selectedIndex} />
-      <SelectedPreview item={selectedItem} />
-      <Box borderStyle="single" borderColor="gray" paddingX={1}>
-        <Text dimColor>
-          [↑/↓] Navigate   [Enter] Launch   [a] Analyze   [c] Council   [s] Show   [w] Watch   [r] Refresh   [Esc/q] Quit
-        </Text>
+    <Box flexDirection="column" paddingX={1}>
+      <Text bold color="cyan" wrap="truncate-end">KDM{columns >= 52 ? ' · Kubernetes & Docker Monitor' : ''} v{version}</Text>
+      <Text>
+        {loading ? <Text dimColor>Checking connections…</Text> : <>
+          {columns < 52 ? 'K8s' : 'Kubernetes'}: <Text color={k8s?.connected ? 'green' : 'yellow'}>{!k8s?.connected ? 'offline' : k8s.podCount == null ? 'count unavailable' : k8s.podCount + ' pods'}</Text>
+          {'  ·  '}Docker: <Text color={docker?.connected ? 'green' : 'yellow'}>{docker?.connected ? docker.containerCount + ' containers' : 'offline'}</Text>
+          {more && <Text dimColor>  ·  Minikube: {minikube?.unknown ? 'unknown' : minikube?.running ? 'running' : minikube?.installed ? 'stopped' : 'unavailable'}</Text>}
+        </>}
+      </Text>
+      <Box flexDirection="column" marginTop={rows >= 16 ? 1 : 0}>
+        <Text bold>{more ? 'More tools' : 'Main actions'}</Text>
+        {items.map((item, i) => (
+          <Text key={item.id} wrap="truncate-end" bold={i === selectedIndex} color={i === selectedIndex ? 'cyan' : undefined}>
+            {i === selectedIndex ? '> ' : '  '}{item.name.padEnd(23)}<Text dimColor>[{item.key}]</Text>
+            {columns >= 74 && <Text dimColor>   {item.description}</Text>}
+          </Text>
+        ))}
       </Box>
+      {columns < 74 && rows >= 15 && <Text wrap="truncate-end" dimColor>{items[selectedIndex].description}</Text>}
+      <Shortcuts items={['↑↓ Select', 'Enter Open', more ? 't Main actions' : 't More tools', 'r Refresh', '? Help', 'q Quit']} />
     </Box>
   );
 };
+
+export const InitialDashboard = withScreenRecovery('the main menu', InitialDashboardView);

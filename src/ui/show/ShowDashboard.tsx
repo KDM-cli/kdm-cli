@@ -1,3 +1,4 @@
+import { withScreenRecovery } from '../components/ScreenBoundary';
 import React, { useState, useEffect, useMemo } from 'react';
 import { Box, Text, useInput, useApp } from 'ink';
 import { TabType, TabConfig, Column, ResourceRow, PodRow, ContainerRow, NodeRow, RunnerRow, MinikubeRow, DataError } from './types';
@@ -122,15 +123,7 @@ const minikubeToRows = (data: any[]): MinikubeRow[] =>
 const ErrorBanner: React.FC<{ errors: DataError[] }> = ({ errors }) => {
   if (errors.length === 0) return null;
   return (
-    <Box marginBottom={1} paddingX={1} flexDirection="column">
-      {errors.map((err, i) => (
-        <Box key={i} marginBottom={i < errors.length - 1 ? 1 : 0}>
-          <Text backgroundColor="red" color="white" bold>
-            {` ${err.source.toUpperCase()}: ${err.message} `}
-          </Text>
-        </Box>
-      ))}
-    </Box>
+    <Text color="yellow" wrap="truncate-end">{errors.map(error => error.message).join(' · ')}</Text>
   );
 };
 
@@ -139,11 +132,12 @@ export interface ShowDashboardProps {
   onExit?: () => void;
 }
 
-export const ShowDashboard: React.FC<ShowDashboardProps> = ({ onBack, onExit }) => {
+const ShowDashboardView: React.FC<ShowDashboardProps> = ({ onBack, onExit }) => {
   const { exit } = useApp();
   const [activeTab, setActiveTab] = useState<TabType>(TabType.Pods);
   const [selectedRow, setSelectedRow] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
+  const [refresh, setRefresh] = useState(0);
   const [showSearch, setShowSearch] = useState(false);
   const [showDetail, setShowDetail] = useState(false);
 
@@ -154,19 +148,6 @@ export const ShowDashboard: React.FC<ShowDashboardProps> = ({ onBack, onExit }) 
   const [k8sStats, setK8sStats] = useState<K8sClusterStats | null>(null);
   const [dockerStats, setDockerStats] = useState<DockerSystemStats | null>(null);
   const [errors, setErrors] = useState<DataError[]>([]);
-  const [columns, setColumns] = useState(process.stdout.columns || 80);
-
-  useEffect(() => {
-    const handleResize = () => setColumns(process.stdout.columns || 80);
-    if (process.stdout && typeof process.stdout.on === 'function') {
-      process.stdout.on('resize', handleResize);
-    }
-    return () => {
-      if (process.stdout && typeof process.stdout.off === 'function') {
-        process.stdout.off('resize', handleResize);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -222,7 +203,7 @@ export const ShowDashboard: React.FC<ShowDashboardProps> = ({ onBack, onExit }) 
 
     void fetchData();
     return () => { isMounted = false; };
-  }, []);
+  }, [refresh]);
 
   const tabs: TabConfig[] = useMemo(() => [
     { key: TabType.Pods, label: 'Pods', count: pods.length, disconnected: errors.some(e => e.source === 'k8s') },
@@ -321,6 +302,7 @@ export const ShowDashboard: React.FC<ShowDashboardProps> = ({ onBack, onExit }) 
       return;
     }
 
+    if (input === 'r') { setRefresh(n => n + 1); return; }
     if (input === '/') {
       setShowSearch(prev => !prev);
       if (!showSearch) setSearchQuery('');
@@ -349,24 +331,26 @@ export const ShowDashboard: React.FC<ShowDashboardProps> = ({ onBack, onExit }) 
     }
   }, [filteredRows.length]);
 
+  if (showDetail && filteredRows[selectedRow]) {
+    return <DetailOverlay resource={filteredRows[selectedRow]} onClose={() => setShowDetail(false)} />;
+  }
   return (
-    <Box flexDirection="column" padding={1}>
+    <Box flexDirection="column" paddingX={1}>
       <TabBar activeTab={activeTab} tabs={tabs} onTabChange={(tab) => { setActiveTab(tab); setSelectedRow(0); }} />
       <ErrorBanner errors={errors} />
+      {errors.length > 0 && <Text dimColor>r Retry connections</Text>}
+      {!showSearch && searchQuery && <Text color="cyan" wrap="truncate-end">Search: {searchQuery} · {filteredRows.length} matches</Text>}
       {showSearch && <SearchInput value={searchQuery} onChange={setSearchQuery} />}
-      <ResourceTable
+      {tabs.find(tab => tab.key === activeTab)?.disconnected && !currentData.length ? <Text dimColor>Resource list unavailable.</Text> : <ResourceTable
         columns={currentColumns}
         rows={filteredRows}
         selectedIndex={selectedRow}
         onSelect={setSelectedRow}
-      />
-      <HelpBar />
-      {showDetail && filteredRows[selectedRow] && (
-        <DetailOverlay
-          resource={filteredRows[selectedRow]}
-          onClose={() => setShowDetail(false)}
-        />
-      )}
+      />}
+      <HelpBar searching={showSearch} filtered={Boolean(searchQuery)} />
+
     </Box>
   );
 };
+
+export const ShowDashboard = withScreenRecovery('resources', ShowDashboardView);

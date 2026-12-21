@@ -1,3 +1,4 @@
+import { requireDashboardTerminal } from './dashboard-terminal';
 import React from 'react';
 import { Command } from 'commander';
 import { render } from 'ink';
@@ -11,7 +12,7 @@ export const registerLogsCommand = (program: Command): void => {
       'Accepts an optional container ID prefix, container name, or pod name.',
     )
     .action(async (name) => {
-      // Clear terminal screen before showing the dashboard
+      if (!requireDashboardTerminal('logs')) return;
       process.stdout.write('\x1Bc');
       const app = render(<LogsDashboard initialName={name} />);
       await app?.waitUntilExit?.();

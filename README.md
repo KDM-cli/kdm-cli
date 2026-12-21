@@ -71,6 +71,8 @@ Unlike tools that focus on a single runtime ([k9s] for Kubernetes or [lazydocker
 npm install -g kdm-cli
 ```
 
+Set `KDM_NO_UPDATE=1` to disable version checks.
+
 ### Run Directly
 
 ```bash
@@ -220,7 +222,19 @@ Use `kdm analyze --profile core` to select 14 core Kubernetes checks for one run
 
 Plain scans run the selected analyzers without starting AI or Python. A named workload scan resolves the root first and follows supported owner relationships by UID. For example, a Deployment scan can report failures on its differently named Pods.
 
-Use `--explain` to request explanations. An explicit `--backend` selects that provider directly, including Ollama. The `--multi-agent` flag requests council explanations and takes precedence over the provider preference. Stored and environment council preferences only apply when explanation is requested. Dashboard suggestions are read-only.
+For namespace-wide workload diagnostics, run `kdm analyze -n demo --profile core`. KDM links Pods to observed controllers by namespace, kind, name and UID. If both Deployment and Pod checks find problems and the ownership link is missing, the default scan also reads ReplicaSets to connect them. The report shows one related symptom and includes up to three distinct visible examples in explanations. JSON `results[].relatedFindingIds` links these examples to individual findings without changing counts.
+
+Use `--explain` to request explanations. An explicit `--backend` selects that provider directly, including Ollama. The `--multi-agent` flag requests council explanations and takes precedence over the provider preference. Stored and environment council preferences only apply when explanation is requested. Council suggestions are advisory. KDM never runs model-generated commands. If a provider returns HTTP 429 during batch explanation, KDM checks the cache and falls back to local diagnostics for the rest of that scan. The next scan can contact the provider again.
+
+Run `kdm analyze --multi-agent` to watch the council in an interactive terminal. Press **c** on a finding to investigate just its resource with the local council. The live view shows specialist reports as they arrive, followed by the lead review. A conclusive local rule can finish the diagnosis before specialists start. Narrow terminals switch to a compact list. JSON output stays free of progress messages.
+
+### Review and apply a fix
+
+In the interactive analyzer, select a finding and press **a**. KDM checks the Pod and owner in the original context. For a supported issue, edit the proposed memory limit, enter a trusted image with a tag or digest, or supply the correct HTTP readiness path or port. The memory suggestion doubles the current limit. Check node capacity and application usage first. An image pull error may also mean the registry needs credentials.
+
+Press **Enter** for a Kubernetes server dry run. Review the context, namespace, target, container and exact field change. Press **y** to patch the live cluster or **n** or **Esc** to cancel. Template changes affect all replicas of a Deployment, StatefulSet or DaemonSet. Standalone Pods support image changes only. Other cases require manual review. Your Kubernetes identity needs read access to the resources and patch permission on the target.
+
+KDM rechecks the target and uses a conditional JSON Patch. It waits up to 90 seconds for rollout readiness, checks the workload and its Pods again, and refreshes the dashboard. A named Pod or ReplicaSet view follows its controller across replacement. **Resolved** requires a healthy rollout and complete checks. A timeout or failed check leaves the change in place and the outcome unverified. Press **r** to scan again.
 
 JSON reports include `findings`, `evidence` and the existing `results`. Match a finding's `evidenceIds` to evidence records to see the observed resource, source, time interval and collection outcome. Custom analyzer assertions are marked `analyzerReported`. A standalone scan without a resolved cluster uses `unverified` for its cluster identity.
 
@@ -328,9 +342,11 @@ kdm custom-analyzer remove keda                                              # R
 Run KDM in server mode. KDM can run as a standard REST API or as a **Model Context Protocol (MCP)** server, enabling seamless integration with AI agents (like Claude Desktop).
 
 ```bash
-kdm serve --port 8080       # Start KDM HTTP REST server on port 8080
+kdm serve --port 8080       # In a terminal, press s to start the HTTP server
 kdm serve --mcp             # Start KDM JSON-RPC MCP server over stdio
 ```
+
+Without an interactive terminal, HTTP mode starts the loopback listener directly and prints the assigned address. Use port 0 to request a free port.
 
 ![KDM HTTP & MCP Server Demo](docs/assets/demos/11-http-mcp-server.gif)
 
@@ -521,7 +537,11 @@ npm install
 npm run dev        # Watch mode for development
 npm test           # Run test suite
 npm run build      # Production build
+npm run --silent kdm -- --version
+npm run --silent kdm -- analyze --profile core --multi-agent
 ```
+
+The `kdm` npm script runs the checkout's compiled CLI, even if a different version is installed globally. Rebuild after editing source files. For scripts, use `show runners` or `analyze --output json`. The dashboards for `show` without a target, `health`, `logs` and `watch` require interactive input and output. A failed resource read returns exit code 1. A partial `show runners` report still includes data from the reachable source.
 
 ---
 

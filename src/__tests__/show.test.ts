@@ -1,11 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Command } from 'commander';
+import { getMinikubeStatus } from '../minikube/client';
+import { listNodes } from '../kubernetes/resources';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { Readable, Writable } from 'node:stream';
 import { render } from 'ink';
 import { getRunningContainers } from '../docker/containers';
 import { getRunningPods } from '../kubernetes/pods';
 import { logger } from '../utils/logger';
-import { showRunners, showPods } from '../commands/show';
+import { showRunners, showPods, registerShowCommand } from '../commands/show';
 import { createSpinner } from '../ui/spinner';
 import * as tableUtils from '../ui/table';
 import { ShowDashboard } from '../ui/show/ShowDashboard';
@@ -48,6 +51,27 @@ describe('show command runners', () => {
     vi.clearAllMocks();
   });
 
+  afterEach(() => { process.exitCode = undefined; });
+
+  it.each(['pods', 'containers', 'nodes', 'minikube', 'bad-target'])('fails show %s on unavailable or invalid targets', async target => {
+    vi.mocked(getRunningPods).mockRejectedValue(new Error('offline'));
+    vi.mocked(getRunningContainers).mockRejectedValue(new Error('offline'));
+    vi.mocked(listNodes).mockRejectedValue(new Error('offline'));
+    vi.mocked(getMinikubeStatus).mockRejectedValue(new Error('offline'));
+    const program = new Command();
+    registerShowCommand(program);
+    await program.parseAsync(['node', 'test', 'show', target]);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('distinguishes an empty result from an unavailable source', async () => {
+    vi.mocked(getRunningContainers).mockResolvedValue([]);
+    vi.mocked(getRunningPods).mockResolvedValue([]);
+    await showRunners();
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(logger.warn).toHaveBeenCalledWith('No running containers or pods found.');
+  });
+
   it('should handle Kubernetes connection failure gracefully in showRunners', async () => {
     // Setup: Docker succeeds, Kubernetes fails
     (getRunningContainers as any).mockResolvedValue([{ id: '123', name: 'web', image: 'nginx', state: 'running', status: 'Up' }]);
@@ -55,6 +79,7 @@ describe('show command runners', () => {
 
     await showRunners();
 
+    expect(process.exitCode).toBe(1);
     // Verify: Warning was logged for Kubernetes, but no crash
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Kubernetes is unreachable'));
     
@@ -74,13 +99,11 @@ describe('show command runners', () => {
 
     await showRunners();
 
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Docker is unreachable'));
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Kubernetes is unreachable'));
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('No running containers or pods found'));
-
-    // Verify spinner lifecycle
-    const spinnerInstance = vi.mocked(createSpinner).mock.results[0].value;
-    expect(spinnerInstance.warn).toHaveBeenCalledWith(expect.stringContaining('Some runners could not be fetched'));
+    expect(process.exitCode).toBe(1);
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('No running containers or pods found'));
+    const spinner = vi.mocked(createSpinner).mock.results[0].value;
+    expect(spinner.fail).toHaveBeenCalledWith(expect.stringContaining('Docker and Kubernetes are unreachable'));
+    expect(tableUtils.renderTable).not.toHaveBeenCalled();
   });
 
   it('should handle Kubernetes connection failure gracefully in showPods', async () => {

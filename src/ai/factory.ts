@@ -71,7 +71,12 @@ export function resolveAIProviderConfig(backendName: string) {
   return providerConfig;
 }
 
-export async function createAIClient(backendName: string, model?: string, headers?: Record<string, string>): Promise<AIClient> {
+export async function createAIClient(
+  backendName: string,
+  model?: string,
+  headers?: Record<string, string>,
+  defaults?: { maxTokens: number; temperature: number },
+): Promise<AIClient> {
   const ClientClass = CLIENT_MAPPING[backendName.toLowerCase()];
   if (!ClientClass) {
     throw new Error(`Unsupported AI provider: ${backendName}`);
@@ -79,6 +84,12 @@ export async function createAIClient(backendName: string, model?: string, header
 
   const client = new ClientClass();
   const activeConfig = resolveAIProviderConfig(backendName) || { name: backendName, model: '' };
-  await client.configure({ ...activeConfig, model: model || activeConfig.model, customHeaders: { ...activeConfig.customHeaders, ...headers } });
+  await client.configure({
+    ...activeConfig,
+    model: model || activeConfig.model,
+    customHeaders: { ...activeConfig.customHeaders, ...headers },
+    maxTokens: activeConfig.maxTokens ?? defaults?.maxTokens,
+    temperature: activeConfig.temperature ?? defaults?.temperature,
+  });
   return client;
 }

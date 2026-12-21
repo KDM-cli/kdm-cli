@@ -1,9 +1,9 @@
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, {useEffect, useState, useRef} from 'react';
 import {render, Box, Text, useApp, useInput} from 'ink';
 import TextInput from 'ink-text-input';
-import Spinner from 'ink-spinner';
 import chalk from 'chalk';
-import os from 'node:os';
 import {createServer, ServerOptions} from '../server/server';
 
 type LogEntry = {
@@ -15,14 +15,6 @@ type LogEntry = {
 };
 
 const formatMs = (ms: number) => `${ms}ms`;
-
-const Metrics: React.FC<{uptime: number; cpuPct: number; ramPct: number}> = ({uptime, cpuPct, ramPct}) => (
-  <Box flexDirection="column" paddingRight={2}>
-    <Text>CPU: {cpuPct.toFixed(1)}%</Text>
-    <Text>RAM: {ramPct.toFixed(1)}%</Text>
-    <Text>Uptime: {Math.floor(uptime)}s</Text>
-  </Box>
-);
 
 const RequestRow: React.FC<{entry: LogEntry}> = ({entry}) => (
   <Box>
@@ -38,11 +30,12 @@ const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) 
   const {exit} = useApp();
   const [running, setRunning] = useState(false);
   const [port, setPort] = useState<number>(initialOptions.port ?? 8080);
+  const [portDraft, setPortDraft] = useState(String(port));
   const [editingPort, setEditingPort] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [cpuPct, setCpuPct] = useState(0);
-  const [ramPct, setRamPct] = useState(0);
-  const [uptimeSec, setUptimeSec] = useState(0);
+  const [error, setError] = useState('');
+  const mounted = useRef(true);
+  const starting = useRef(false);
   const serverRef = useRef<{ close: () => void; port: number } | null>(null);
 
   const maxLogs = 200;
@@ -55,65 +48,58 @@ const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) 
     });
   };
 
-  const startServer = async () => {
+  const startServer = async (listenPort = port) => {
+    if (starting.current || serverRef.current) return;
+    starting.current = true;
+    setError('');
     try {
       const srv = await createServer({
-        port,
+        port: listenPort,
         backend: initialOptions.backend,
         filter: initialOptions.filter,
         onRequest: (info) => {
           pushLog(info as LogEntry);
         },
       });
+      if (!mounted.current) { srv.close(); return; }
       serverRef.current = srv;
+      setPort(srv.port);
       setRunning(true);
-    } catch (e) {
-      pushLog({
-        timestamp: new Date().toISOString(),
-        method: 'ERR',
-        path: '/',
-        status: 500,
-        responseTimeMs: 0,
-      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      setError(code === 'EADDRINUSE' ? 'Port already in use. Press p to choose another port, then s to start.'
+        : 'Could not start the server. Check the port and listen permissions, then press s.');
+    } finally {
+      starting.current = false;
     }
   };
 
   const stopServer = async () => {
     try {
       serverRef.current?.close();
-    } catch (e) {
-      // ignore
+    } catch {
+      setError('Could not stop the server. Press s to retry.');
+      return false;
     }
     serverRef.current = null;
     setRunning(false);
+    return true;
   };
 
-  const restartServer = async () => {
-    await stopServer();
-    await startServer();
+  const restartServer = async (listenPort = port) => {
+    if (await stopServer()) await startServer(listenPort);
   };
 
   useEffect(() => {
-    // metrics interval
-    const id = setInterval(() => {
-      const total = os.totalmem();
-      const free = os.freemem();
-      const used = total - free;
-      const ram = (used / total) * 100;
-      setRamPct(ram);
-
-      const loads = os.loadavg();
-      const cpus = os.cpus().length || 1;
-      const cpu = (loads[0] / cpus) * 100;
-      setCpuPct(cpu);
-
-      setUptimeSec(process.uptime());
-    }, 1000);
-    return () => clearInterval(id);
+    mounted.current = true;
+    return () => { mounted.current = false; serverRef.current?.close(); };
   }, []);
 
   useInput((input, key) => {
-    if (editingPort) return;
+    if (editingPort) {
+      if (key.escape) { setEditingPort(false); setError(''); }
+      return;
+    }
     if (input === 's') {
       if (running) stopServer(); else startServer();
     }
@@ -124,9 +110,10 @@ const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) 
       setLogs([]);
     }
     if (input === 'p') {
+      setPortDraft(String(port));
       setEditingPort(true);
     }
-    if (input === 'Q') {
+    if (input.toLowerCase() === 'q') {
       // ensure server closed
       stopServer();
       exit();
@@ -135,52 +122,46 @@ const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) 
 
   return (
     <Box flexDirection="column" padding={1}>
-      <Box>
-        <Box flexDirection="column" marginRight={4}>
-          <Text bold>kdm Serve Dashboard</Text>
-          <Text>Host: {chalk.green('localhost')}</Text>
-          <Text>Port: {chalk.yellow(String(port))} {running ? <Text color="green">(running)</Text> : <Text color="red">(stopped)</Text>}</Text>
-          <Text>Mode: HTTP</Text>
-        </Box>
-        <Metrics uptime={uptimeSec} cpuPct={cpuPct} ramPct={ramPct} />
-      </Box>
-
-      <Box marginTop={1}>
-        <Box flexDirection="column" width={60}>
-          <Text bold>Controls</Text>
-          <Text> s: start/stop • r: restart • p: change port • c: clear logs • Q: quit</Text>
-        </Box>
-      </Box>
-
+      <ScreenTitle title="Serve" context={`localhost:${port}`} />
+      <Text color={running ? 'green' : 'yellow'}>{running ? 'Running' : 'Stopped'}</Text>
+      {error && <Text color="yellow">{error}</Text>}
       {editingPort ? (
         <Box marginTop={1}>
           <Text>New port: </Text>
           <TextInput
-            value={String(port)}
-            onChange={(v) => setPort(Number(v) || 0)}
-            onSubmit={async (v) => { setEditingPort(false); if (running) { await restartServer(); } }}
+            value={portDraft}
+            onChange={setPortDraft}
+            onSubmit={async value => {
+              const next = Number(value);
+              if (!/^\d+$/.test(value) || next > 65535) { setError('Enter a port from 0 to 65535, or Esc to cancel.'); return; }
+              setEditingPort(false);
+              setError('');
+              if (running) await restartServer(next);
+              else setPort(next);
+            }}
           />
         </Box>
       ) : null}
 
       <Box marginTop={1} flexDirection="column">
-        <Text bold>Live Requests (latest)</Text>
+        <Text bold>Recent requests</Text>
         <Box flexDirection="column" marginTop={1}>
-          {logs.slice(-20).reverse().map((l, i) => (
+          {logs.slice(-8).reverse().map((l, i) => (
             <RequestRow key={`${l.timestamp}-${i}`} entry={l} />
           ))}
           {logs.length === 0 && <Text color="gray">No requests yet.</Text>}
         </Box>
       </Box>
-
-      <Box marginTop={1}>
-        <Text color="gray">Press Q to quit.</Text>
-      </Box>
+      <Shortcuts items={editingPort ? ['Enter Apply', 'Esc Cancel'] : [
+        running ? 's Stop' : 's Start', 'r Restart', 'p Port', 'c Clear logs', 'q Quit',
+      ]} />
     </Box>
   );
 };
 
+const ServeDashboard = withScreenRecovery('the server dashboard', Dashboard);
+
 export function runDashboard(initialOptions: ServerOptions) {
-  const {waitUntilExit} = render(<Dashboard initialOptions={initialOptions} />);
-  return waitUntilExit;
+  const {waitUntilExit} = render(<ServeDashboard initialOptions={initialOptions} />);
+  return waitUntilExit();
 }

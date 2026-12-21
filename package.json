@@ -27,6 +27,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "kdm": "node bin/kdm.js",
     "prebuild": "rm -rf dist",
     "build": "rm -rf dist && tsup src/index.ts --format esm && tsc --emitDeclarationOnly --declaration --outDir dist",
     "dev": "tsup src/index.ts --format esm --watch",

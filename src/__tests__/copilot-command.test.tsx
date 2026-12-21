@@ -52,7 +52,7 @@ describe('copilot command', () => {
   it('should clear screen and render CopilotShell on copilot', async () => {
     await program.parseAsync(['node', 'test', 'copilot', 'deployment/checkout-api', '--tab', '2']);
     expect(stdoutWriteSpy).toHaveBeenCalledWith('\x1Bc');
-    expect(render).toHaveBeenCalled();
+    expect(render).toHaveBeenCalledWith(expect.anything(), { alternateScreen: true });
   });
 
   it('rejects interactive startup in CI even when a terminal is attached', async () => {

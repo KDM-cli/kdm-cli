@@ -1,14 +1,18 @@
+import { ScrollViewport } from './components/ScrollViewport';
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { clean } from '../analysis/evidence';
+import { listStart } from './list-window';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import { runAnalysis } from '../analysis/analysis';
 import { formatTextOutput } from '../analysis/output';
 import React, { useState, useEffect } from 'react';
-import { Box, Text, useInput, useApp } from 'ink';
+import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import { getRunningPods, PodData, getK8sClusterStats, K8sClusterStats } from '../kubernetes/pods';
 import { getRunningContainers, ContainerData, getDockerSystemStats, DockerSystemStats, formatDockerBytes } from '../docker/containers';
 import { getK8sApi } from '../kubernetes/client';
 import { getDockerClient } from '../docker/client';
 import { createAIClient } from '../ai/factory';
 import { getAIConfig } from '../config/store';
-import chalk from 'chalk';
 import { triggerBack, triggerExit } from './navigation-utils';
 import { CopilotShell, type TroubleshootTarget } from './CopilotShell';
 
@@ -36,14 +40,16 @@ export interface WatchDashboardProps {
   onExit?: () => void;
 }
 
-export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }) => {
+const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) => {
   const { exit } = useApp();
   const [pods, setPods] = useState<PodData[]>([]);
   const [containers, setContainers] = useState<ContainerData[]>([]);
   const [k8sStats, setK8sStats] = useState<K8sClusterStats | null>(null);
   const [dockerStats, setDockerStats] = useState<DockerSystemStats | null>(null);
-  const [error, setError] = useState<{ type: string; message: string } | null>(null);
-  const [columns, setColumns] = useState(process.stdout.columns || 80);
+  const [sourceErrors, setSourceErrors] = useState<{ source: string; message: string }[]>([]);
+  const [showDetails, setShowDetails] = useState(false);
+  const sequence = React.useRef(0);
+  const { columns, rows } = useWindowSize();
 
   // Pane Navigation
   const [activePane, setActivePane] = useState<'k8s' | 'docker'>('k8s');
@@ -60,24 +66,12 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
   const [troubleshootResource, setTroubleshootResource] = useState<TroubleshootTarget | null>(null);
   
   const [actionMessage, setActionMessage] = useState<string | null>(null);
-  const [confirmRestart, setConfirmRestart] = useState(false);
-
-  const handleResize = () => {
-    setColumns(process.stdout.columns || 80);
-  };
-
-  useEffect(() => {
-    if (process.stdout && typeof process.stdout.on === 'function') {
-      process.stdout.on('resize', handleResize);
-    }
-    return () => {
-      if (process.stdout && typeof process.stdout.off === 'function') {
-        process.stdout.off('resize', handleResize);
-      }
-    };
-  }, []);
+  const [confirmRestart, setConfirmRestart] = useState<PodData | ContainerData | null>(null);
+  const [logTarget, setLogTarget] = useState('');
+  const [analysisTarget, setAnalysisTarget] = useState('');
 
   const fetchData = async () => {
+    const id = ++sequence.current;
     const [podsResult, containersResult, k8sStatsResult, dockerStatsResult] = await Promise.allSettled([
       getRunningPods(),
       getRunningContainers(),
@@ -85,19 +79,14 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
       getDockerSystemStats()
     ]);
 
-    if (podsResult.status === 'fulfilled') {
-      setPods(podsResult.value);
-      setError(prev => prev?.type === 'k8s' ? null : prev);
-    } else {
-      setError({ type: 'k8s', message: (podsResult.reason as Error).message });
-    }
-
-    if (containersResult.status === 'fulfilled') {
-      setContainers(containersResult.value);
-      setError(prev => prev?.type === 'docker' ? null : prev);
-    } else {
-      setError({ type: 'docker', message: (containersResult.reason as Error).message });
-    }
+    if (id !== sequence.current) return;
+    setPods(podsResult.status === 'fulfilled' ? podsResult.value : []);
+    setContainers(containersResult.status === 'fulfilled' ? containersResult.value : []);
+    const message = (error: unknown) => clean(error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 160);
+    setSourceErrors([
+      ...(podsResult.status === 'rejected' ? [{ source: 'K8S', message: message(podsResult.reason) }] : []),
+      ...(containersResult.status === 'rejected' ? [{ source: 'DOCKER', message: message(containersResult.reason) }] : []),
+    ]);
 
     if (k8sStatsResult.status === 'fulfilled') {
       setK8sStats(k8sStatsResult.value);
@@ -136,6 +125,7 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
 
   // Helper: Fetch Logs for selected resource
   const fetchSelectedLogs = async (res: PodData | ContainerData) => {
+    setLogTarget(res.name);
     setLoadingLogs(true);
     setLogsText('');
     try {
@@ -167,6 +157,8 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
 
   // Helper: Run AI analysis
   const runAiAnalysis = async (res: PodData | ContainerData) => {
+    if (runningAi) return;
+    setAnalysisTarget(res.name);
     setRunningAi(true);
     setAiDiagnosis(null);
     try {
@@ -243,8 +235,8 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
     const lowerInput = input.toLowerCase();
 
     if (confirmRestart) {
-      if (lowerInput === 'y' && selectedResource) void restartResource(selectedResource);
-      if (lowerInput === 'y' || lowerInput === 'n' || key.escape) setConfirmRestart(false);
+      if (lowerInput === 'y') void restartResource(confirmRestart);
+      if (lowerInput === 'y' || lowerInput === 'n' || key.escape) setConfirmRestart(null);
       return;
     }
 
@@ -263,6 +255,10 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
       return;
     }
 
+    if (key.escape && showDetails) {
+      setShowDetails(false);
+      return;
+    }
     if (key.escape || lowerInput === 'b') {
       triggerBack(onBack, exit);
       return;
@@ -273,9 +269,11 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
       return;
     }
 
+    if (key.return && selectedResource) { setShowDetails(v => !v); return; }
+
     // Switch focus
     if (key.tab || key.rightArrow) {
-      setActivePane('docker');
+      setActivePane(pane => key.tab && pane === 'docker' ? 'k8s' : 'docker');
       return;
     }
     if (key.leftArrow) {
@@ -294,9 +292,9 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
     }
     if (key.downArrow) {
       if (activePane === 'k8s') {
-        setK8sSelectedIndex(prev => Math.min(pods.length - 1, prev + 1));
+        setK8sSelectedIndex(prev => Math.max(0, Math.min(pods.length - 1, prev + 1)));
       } else {
-        setDockerSelectedIndex(prev => Math.min(containers.length - 1, prev + 1));
+        setDockerSelectedIndex(prev => Math.max(0, Math.min(containers.length - 1, prev + 1)));
       }
       return;
     }
@@ -319,15 +317,17 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
         return;
       }
       if (lowerInput === 'r') {
-        setConfirmRestart(true);
+        setConfirmRestart(selectedResource);
         return;
       }
     }
   }, { isActive: !troubleshootResource });
 
   const isCompact = columns < 80;
-  const layoutDirection = isCompact ? 'column' : 'row';
+  const limit = Math.max(1, Math.min(8, rows - 10 - sourceErrors.length));
   const columnWidth = isCompact ? '100%' : '50%';
+  const podStart = listStart(k8sSelectedIndex, pods.length, limit);
+  const containerStart = listStart(dockerSelectedIndex, containers.length, limit);
   const availableWidth = isCompact ? (columns - 8) : (Math.floor(columns / 2) - 8);
   const maxNameLength = Math.max(10, availableWidth - 14);
 
@@ -341,90 +341,58 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
   }
 
   // Render Log Streaming Overlay
-  if (showLogs) {
+  if (showLogs || aiDiagnosis) {
     return (
-      <Box flexDirection="column" padding={1} borderStyle="round" borderColor="cyan">
-        <Box justifyContent="space-between" marginBottom={1}>
-          <Text bold color="cyan"> Logs: {selectedResource?.name} [SNAPSHOT] </Text>
-          <Text dimColor>Press [ESC/B] Back</Text>
-        </Box>
-        <Box borderStyle="single" borderColor="gray" minHeight={15} padding={1} flexDirection="column">
-          {loadingLogs ? (
-            <Text color="yellow">Loading logs...</Text>
-          ) : (
-            <Text>{logsText}</Text>
-          )}
-        </Box>
+      <Box flexDirection="column" paddingX={1} height={Math.max(1, rows - 1)}>
+        <ScreenTitle title={showLogs ? 'Logs [SNAPSHOT]' : 'AI Diagnosis'} context={showLogs ? logTarget : analysisTarget} />
+        <ScrollViewport expanded>
+          <Text>{showLogs ? (loadingLogs ? 'Loading logs…' : logsText) : aiDiagnosis}</Text>
+        </ScrollViewport>
+        <Shortcuts items={['↑↓ Scroll', 'PgUp/PgDn Page', 'Esc Back']} />
       </Box>
     );
   }
 
-  // Render AI Diagnosis Overlay
-  if (aiDiagnosis) {
+  if (confirmRestart) {
+    const action = 'namespace' in confirmRestart
+      ? `Delete Pod ${confirmRestart.namespace}/${confirmRestart.name}? A controller may recreate it.`
+      : `Restart container ${confirmRestart.name}?`;
     return (
-      <Box flexDirection="column" padding={1} borderStyle="round" borderColor="magenta">
-        <Box justifyContent="space-between" marginBottom={1}>
-          <Text bold color="magenta"> AI Diagnosis for {selectedResource?.name} </Text>
-          <Text dimColor>Press [ESC/B] Back</Text>
-        </Box>
-        <Box borderStyle="single" borderColor="gray" minHeight={12} padding={1}>
-          <Text color="white">{aiDiagnosis}</Text>
-        </Box>
+      <Box flexDirection="column" paddingX={1}>
+        <ScreenTitle title="Watch" context="Confirmation" />
+        <Text color="yellow">{action}</Text>
+        <Text>Press Y to confirm or N/Esc to cancel.</Text>
       </Box>
     );
   }
 
   return (
-    <Box flexDirection="column" padding={1} borderStyle="round" borderColor="cyan">
-      {confirmRestart && selectedResource && (
-        <Box borderStyle="round" borderColor="yellow" paddingX={1} marginBottom={1}>
-          <Text color="yellow">Delete/restart {selectedResource.name}? Press Y to confirm or N/Esc to cancel.</Text>
-        </Box>
-      )}
-      <Box marginBottom={1} flexDirection={columns < 50 ? 'column' : 'row'} justifyContent="space-between">
-        <Box>
-          <Text color="cyan" bold> KDM Split-Pane Monitoring Dashboard </Text>
-        </Box>
-        <Box>
-          <Text dimColor>(Press Ctrl+C to exit)</Text>
-        </Box>
-      </Box>
+    <Box flexDirection="column" paddingX={1}>
+      <ScreenTitle title="Watch" context={activePane === 'k8s' ? 'Kubernetes · live' : 'Docker · live'} />
+      {sourceErrors.map(({ source, message }) => <Text key={source} color="yellow">ERROR: {source} - {message} · Retrying in 3s.</Text>)}
 
-      {error && (
-        <Box marginBottom={1} paddingX={1}>
-          <Text color="white" bold backgroundColor="red"> ERROR: {error.type.toUpperCase()} - {error.message} </Text>
-        </Box>
-      )}
-      
       {/* Split Pane Row */}
-      <Box flexDirection={layoutDirection} height={12}>
-        {/* Kubernetes Pane */}
-        <Box
+      {!showDetails && <Box flexDirection="row">
+        {(!isCompact || activePane === 'k8s') && <Box
           flexDirection="column"
           width={columnWidth}
           paddingRight={isCompact ? 0 : 2}
-          marginBottom={isCompact ? 1 : 0}
-          borderStyle="round"
-          borderColor={activePane === 'k8s' ? 'cyan' : 'blue'}
         >
-          <Box paddingX={1} marginBottom={1}>
-            <Text color="blue" bold>Kubernetes Pods ({pods.length})</Text>
-          </Box>
-          <Box marginBottom={1} paddingX={1}>
-            <Text dimColor>
-              {k8sStats 
-                ? `${k8sStats.source === 'requests' ? 'k8s Requests' : 'k8s Stats'}: CPU: ${k8sStats.cpu} | Mem: ${k8sStats.memory}`
-                : 'k8s Stats: CPU: N/A | Mem: N/A'}
-            </Text>
-          </Box>
-          {pods.length === 0 && !error?.type?.includes('k8s') ? (
+          <Text color={activePane === 'k8s' ? 'cyan' : undefined} bold>Kubernetes Pods ({pods.length})</Text>
+          <Text dimColor wrap="truncate-end">
+            {k8sStats && k8sStats.source !== 'N/A'
+              ? `${k8sStats.source === 'requests' ? 'Requests' : 'Usage'}  CPU ${k8sStats.cpu} · Mem ${k8sStats.memory}`
+              : 'Kubernetes metrics unavailable'}
+          </Text>
+          {pods.length === 0 && !sourceErrors.some(e => e.source === 'K8S') ? (
             <Text color="gray">  No pods found.</Text>
           ) : (
-            pods.map((p, idx) => {
+            pods.slice(podStart, podStart + limit).map((p, i) => {
+              const idx = podStart + i;
               const isSelected = activePane === 'k8s' && idx === k8sSelectedIndex;
               return (
                 <Box key={`${p.namespace}/${p.name}`} flexDirection="row" justifyContent="space-between" marginBottom={0}>
-                  <Text color={isSelected ? 'yellow' : 'white'}>
+                  <Text bold={isSelected} color={isSelected ? 'cyan' : undefined}>
                     {isSelected ? '> ' : '  '}
                     {truncateName(p.name, maxNameLength)}
                   </Text>
@@ -433,33 +401,24 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
               );
             })
           )}
-        </Box>
+        </Box>}
 
-        {/* Docker Pane */}
-        <Box
-          flexDirection="column"
-          width={columnWidth}
-          borderStyle="round"
-          borderColor={activePane === 'docker' ? 'cyan' : 'blue'}
-        >
-          <Box paddingX={1} marginBottom={1}>
-            <Text color="blue" bold>Docker Containers ({containers.length})</Text>
-          </Box>
-          <Box marginBottom={1} paddingX={1}>
-            <Text dimColor>
-              {dockerStats 
-                ? `Docker Stats: CPU: ${dockerStats.cpu.toFixed(1)}% | Mem: ${formatDockerBytes(dockerStats.memoryUsage)} / ${formatDockerBytes(dockerStats.memoryLimit)}`
-                : 'Docker Stats: CPU: N/A | Mem: N/A'}
-            </Text>
-          </Box>
-          {containers.length === 0 && !error?.type?.includes('docker') ? (
+        {(!isCompact || activePane === 'docker') && <Box flexDirection="column" width={columnWidth}>
+          <Text color={activePane === 'docker' ? 'cyan' : undefined} bold>Docker Containers ({containers.length})</Text>
+          <Text dimColor wrap="truncate-end">
+            {dockerStats
+              ? `CPU ${dockerStats.cpu.toFixed(1)}% · Mem ${formatDockerBytes(dockerStats.memoryUsage)} / ${formatDockerBytes(dockerStats.memoryLimit)}`
+              : 'Docker metrics unavailable'}
+          </Text>
+          {containers.length === 0 && !sourceErrors.some(e => e.source === 'DOCKER') ? (
             <Text color="gray">  No containers found.</Text>
           ) : (
-            containers.map((c, idx) => {
+            containers.slice(containerStart, containerStart + limit).map((c, i) => {
+              const idx = containerStart + i;
               const isSelected = activePane === 'docker' && idx === dockerSelectedIndex;
               return (
                 <Box key={c.id} flexDirection="row" justifyContent="space-between" marginBottom={0}>
-                  <Text color={isSelected ? 'yellow' : 'white'}>
+                  <Text bold={isSelected} color={isSelected ? 'cyan' : undefined}>
                     {isSelected ? '> ' : '  '}
                     {truncateName(c.name, maxNameLength)}
                   </Text>
@@ -468,13 +427,10 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
               );
             })
           )}
-        </Box>
-      </Box>
+        </Box>}
+      </Box>}
 
-      {/* Details Panel */}
-      <Box flexDirection="column" marginTop={1} borderStyle="single" borderColor="gray" paddingX={1}>
-        <Text bold>Detail Panel (selected resource)</Text>
-        <Box height={1} />
+      {showDetails && <Box flexDirection="column">
         {selectedResource ? (
           <Box flexDirection="column">
             <Box flexDirection="row">
@@ -512,6 +468,8 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
         ) : (
           <Text color="gray">  No resource selected.</Text>
         )}
+      </Box>}
+      <Box flexDirection="column">
         {runningAi && (
           <Box marginTop={1}>
             <Text color="yellow">Running AI Analysis...</Text>
@@ -524,10 +482,14 @@ export const WatchDashboard: React.FC<WatchDashboardProps> = ({ onBack, onExit }
         )}
       </Box>
 
-      {/* Footer / Shortcuts */}
-      <Box marginTop={1}>
-        <Text bold>[L] Logs  [T] Troubleshoot  [A] AI Analysis  [R] Restart  [TAB] Switch Focus  [Esc/B] Back  [Q] Quit</Text>
-      </Box>
+      <Shortcuts items={[
+        '↑↓ Select', 'Tab Switch',
+        ...(selectedResource ? [showDetails ? 'Enter List' : 'Enter Details', 'l Logs'] : []),
+        ...(showDetails && selectedResource ? ['t Troubleshoot', 'a Analyze', activePane === 'k8s' ? 'r Delete pod' : 'r Restart'] : []),
+        'Esc Back', 'q Quit',
+      ]} />
     </Box>
   );
 };
+
+export const WatchDashboard = withScreenRecovery('live monitoring', WatchDashboardView);

@@ -1,4 +1,4 @@
-import { AIClient } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -42,7 +42,7 @@ export class IBMWatsonxAIClient implements AIClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`IBM watsonx API call failed with status ${response.status}: ${response.statusText}`);
+      throw new ProviderHttpError('IBM watsonx', response);
     }
     const data = await response.json() as any;
     return data.results?.[0]?.generated_text ?? '';

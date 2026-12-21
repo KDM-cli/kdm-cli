@@ -226,7 +226,8 @@ export async function createServer(options: ServerOptions): Promise<{ close: () 
     routeRequest(req, res, options);
   });
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
     // Explicitly bind to 127.0.0.1 to prevent network exposure
     server.listen(options.port, '127.0.0.1', () => {
       const address = server.address();

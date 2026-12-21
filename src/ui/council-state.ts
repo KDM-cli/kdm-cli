@@ -43,6 +43,7 @@ export interface CouncilDashboardState {
   activeTool: ActiveToolState | null;
   consensus: ConsensusDiagnosis | null;
   analysisId?: string;
+  evidenceCount?: number;
   ruleMatched?: { ruleId: string; title: string };
   error?: string | null;
   isLive: boolean;
@@ -194,6 +195,7 @@ function updateAgentStatus(
   if (!role) return state;
 
   const current = state.agents[role];
+  if (current.status === 'completed' || current.status === 'failed') return state;
   const shouldClearTool = update.clearTool && state.activeTool?.role === update.role;
 
   return {
@@ -216,7 +218,7 @@ function handleAnalysisStart(
   event: Extract<NDJSONEvent, { event: 'analysis_start' }>
 ): CouncilDashboardState {
   return {
-    ...state,
+    ...createInitialCouncilState(),
     analysisId: event.analysisId,
     isLive: true,
     error: null,
@@ -298,16 +300,18 @@ function handleDiagnosisReady(
   event: Extract<NDJSONEvent, { event: 'diagnosis_ready' }>
 ): CouncilDashboardState {
   const updatedAgents = { ...state.agents };
-  const allRoles: AgentRole[] = ['runtime', 'config', 'resource', 'synthesizer'];
-
-  for (const r of allRoles) {
-    const agent = updatedAgents[r];
-    if (agent.status !== 'failed' && agent.status !== 'completed') {
-      updatedAgents[r] = {
-        ...agent,
-        status: 'completed',
-      };
+  // A final diagnosis may come from a rule or only a subset of specialists.
+  // It does not imply the other agents submitted reports.
+  for (const finding of event.consensus.findings) {
+    const current = updatedAgents[finding.role];
+    if (!current || current.status === 'completed' || current.status === 'failed') continue;
+    if (finding.status === 'completed' || finding.status === 'failed') {
+      updatedAgents[finding.role] = { ...current, status: finding.status, message: finding.statusText };
     }
+  }
+  if (updatedAgents.synthesizer.status !== 'failed' &&
+      (state.agents.synthesizer.status === 'running' || event.consensus.findings.length > 0)) {
+    updatedAgents.synthesizer = { ...state.agents.synthesizer, status: 'completed' };
   }
 
   return {
@@ -342,6 +346,7 @@ type ReducerHandler = (state: CouncilDashboardState, event: any) => CouncilDashb
 
 const EVENT_HANDLERS: Record<string, ReducerHandler> = {
   analysis_start: handleAnalysisStart,
+  evidence_collected: (state, event) => ({ ...state, evidenceCount: event.count }),
   agent_start: handleAgentLifecycle,
   agent_progress: handleAgentLifecycle,
   agent_complete: handleAgentLifecycle,

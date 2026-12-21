@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { compareSemver, getUpdateType, checkForUpdates, getInstalledVersion } from '../utils/version-check';
+import { compareSemver, getUpdateType, findUpdate, checkForUpdates, getInstalledVersion } from '../utils/version-check';
 import { logger } from '../utils/logger';
 import { readFileSync } from 'node:fs';
 
@@ -105,6 +105,13 @@ describe('version-check utilities', () => {
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('update available!'));
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('v9.9.9'));
     });
+
+    it.each(['1.2.2', '1.2.1', '2.0.0-beta.1', '2.0.0 --prefix=/tmp', 'latest', '01.2.3'])(
+      'ignores an ineligible npm version %s', async version => {
+        fetchMock.mockResolvedValue({ ok: true, json: async () => ({ name: 'kdm-cli', version }) });
+        expect(await findUpdate('1.2.2', new AbortController().signal)).toBeUndefined();
+      },
+    );
 
     it('suppresses update notices when stdout is redirected', async () => {
       const originalIsTTY = process.stdout.isTTY;

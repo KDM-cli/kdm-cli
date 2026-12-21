@@ -76,7 +76,7 @@ export const getPolicyApi = (options: KubernetesClientOptions = {}) => api(k8s.P
 export const getStorageApi = (options: KubernetesClientOptions = {}) => api(k8s.StorageV1Api, options);
 export const getCustomObjectsApi = (options: KubernetesClientOptions = {}) => api(k8s.CustomObjectsApi, options);
 
-export const checkK8sConnection = async (): Promise<{ connected: boolean; podCount: number }> => {
+export const checkK8sConnection = async (): Promise<{ connected: boolean; podCount: number | null }> => {
   try {
     const api = getK8sApi();
     const res = await api.listPodForAllNamespaces();
@@ -91,9 +91,9 @@ export const checkK8sConnection = async (): Promise<{ connected: boolean; podCou
     try {
       const config = getKubeConfig();
       await config.makeApiClient(k8s.VersionApi).getCode();
-      return { connected: true, podCount: 0 };
+      return { connected: true, podCount: null };
     } catch {
-      return { connected: false, podCount: 0 };
+      return { connected: false, podCount: null };
     }
   }
 };

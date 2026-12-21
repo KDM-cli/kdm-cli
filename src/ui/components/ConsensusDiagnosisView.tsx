@@ -1,11 +1,14 @@
 import React from 'react';
 import { Box, Text } from 'ink';
+import type { DiagnosticStep } from '../../analysis/finding-commands';
 import type { ConsensusDiagnosis } from '../../agent/types';
 
 export interface ConsensusDiagnosisViewProps {
   consensus?: ConsensusDiagnosis | null;
   details?: string | null;
   observation?: string;
+  commands?: DiagnosticStep[];
+  compact?: boolean;
 }
 
 const sections = ['Finding', 'Evidence', 'Likely cause', 'Uncertainty', 'Next steps'] as const;
@@ -65,7 +68,7 @@ function councilSections(consensus: ConsensusDiagnosis, observation?: string): R
       ...consensus.findings.flatMap(f => [`${f.agentName || f.role}: ${f.summary || f.statusText}`, ...(f.evidence ?? [])]),
       ...(consensus.evidenceCitations ?? []),
     ],
-    'Likely cause': [`Hypothesis: ${consensus.rootCause}`, `Confidence: ${consensus.confidence}`],
+    'Likely cause': [consensus.rootCause, `Confidence: ${consensus.confidence}`],
     Uncertainty: [],
     'Next steps': [
       `Goal: ${solution.actionTitle}`,
@@ -131,9 +134,37 @@ function renderContent(section: Section, content: string) {
   });
 }
 
-export function ConsensusDiagnosisView({ consensus, details, observation }: ConsensusDiagnosisViewProps) {
+export function NextCheck({ step }: { step: DiagnosticStep }) {
+  return (
+    <Box flexDirection="column">
+      <Text><Text bold color="green">Next check  </Text>{step.action}</Text>
+      <Text>{step.command}</Text>
+    </Box>
+  );
+}
+
+export function ConsensusDiagnosisView({ consensus, details, observation, commands, compact }: ConsensusDiagnosisViewProps) {
   if (!consensus && !details) return null;
   const body = consensus ? councilSections(consensus, observation) : parseExplanation(details!);
+  if (compact) {
+    const cause = body['Likely cause'].find(line => line.trim() && !/^confidence:/i.test(line));
+    const summary = cause?.replace(/^Hypothesis:\s*/i, '') || body.Finding.find(line => line.trim() && line.trim() !== observation);
+    const next = body['Next steps'].find(line => line.trim());
+    return (
+      <Box flexDirection="column">
+        {summary && <Text><Text bold>{cause ? 'Likely cause' : 'Summary'}  </Text>{inlineText(summary)}</Text>}
+        {commands?.[0] ? <NextCheck step={commands[0]} /> : next && <Text><Text bold color="green">Next check  </Text>{inlineText(next)}</Text>}
+      </Box>
+    );
+  }
+  if (commands?.length) {
+    // Keep explanatory advice while presenting only locally scoped kubectl commands.
+    const advice = body['Next steps'].filter(line => !/\bkubectl\b|^\s*(?:[-*]\s+)?(?:\*\*)?Command:/i.test(line));
+    body['Next steps'] = commands.flatMap(({ action, command, verify }, i) => [
+      `${i + 1}. ${action}`, `Command: ${command}`, `Verify: ${verify}`,
+    ]);
+    if (advice.some(line => line.trim())) body['Next steps'].push('', '**AI guidance**', ...advice);
+  }
   return (
     <Box flexDirection="column">
       {sections.map(section => {
