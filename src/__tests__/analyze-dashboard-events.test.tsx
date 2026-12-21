@@ -164,6 +164,8 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
       await waitForFrame(mockStdout, 'a Apply fix');
       mockStdin.sendChar('a');
       await waitForFrame(mockStdout, 'New limit');
+      // Ink can print the prompt before TextInput subscribes to keyboard events.
+      await app.waitUntilRenderFlush();
       mockStdin.sendChar('\r');
       await waitForFrame(mockStdout, 'Server dry run passed');
       expect(mockStdout.frames.at(-1)).toContain('Deployment/checkout');
