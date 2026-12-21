@@ -147,6 +147,20 @@ class TestAgentOrchestratorInitialization(unittest.TestCase):
 class TestAgentOrchestratorConcurrency(unittest.TestCase):
     """Tests for parallel execution and concurrency throttling."""
 
+    def test_reports_arrive_before_slower_peers_but_results_keep_input_order(self):
+        release = threading.Event()
+        notifications = []
+
+        def notify(result):
+            notifications.append(result["role"])
+            release.set()
+
+        agents = [DummySpecialist("runtime", on_start=lambda: release.wait(2)),
+                  DummySpecialist("config")]
+        results = _run_async(AgentOrchestrator(agents).run_all(on_result=notify))
+        self.assertEqual(notifications, ["config", "runtime"])
+        self.assertEqual([r["role"] for r in results], ["runtime", "config"])
+
     def test_concurrent_execution_speedup(self) -> None:
         """Verify parallel execution runs faster than sequential cumulative delay."""
         delay = 0.12

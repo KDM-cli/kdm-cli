@@ -14,7 +14,7 @@ import asyncio
 import logging
 import os
 import sys
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 _AGENTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _AGENTS_DIR not in sys.path:
@@ -107,7 +107,8 @@ class AgentOrchestrator:
                 }
 
     async def run_all(
-        self, bundle: Optional[EvidenceBundle] = None
+        self, bundle: Optional[EvidenceBundle] = None, *,
+        on_result: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> List[Dict[str, Any]]:
         """Execute all registered specialist agents concurrently against the evidence bundle.
 
@@ -120,5 +121,11 @@ class AgentOrchestrator:
         """
         if not self.agents:
             return []
-        tasks = [self._execute_agent(agent, bundle) for agent in self.agents]
+        async def collect(agent):
+            result = await self._execute_agent(agent, bundle)
+            if on_result is not None:
+                on_result(result)
+            return result
+
+        tasks = [collect(agent) for agent in self.agents]
         return await asyncio.gather(*tasks)

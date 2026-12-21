@@ -334,15 +334,14 @@ def _build_configmap_remediation(target: str) -> BestSolution:
     )
 
 
-def _build_image_remediation(target: str) -> BestSolution:
+def _build_image_remediation(_target: str) -> BestSolution:
     """Build remediation solution for ImagePullBackOff / ErrImagePull errors."""
-    name = target or "container-image"
     return BestSolution(
         action_title="Correct Container Image Tag or Configure ImagePullSecrets",
         steps=[
-            "Inspect exact image pull error via 'kubectl describe pod'.",
-            f"Verify image '{name}' exists in target container registry.",
-            "Configure imagePullSecrets if accessing a private registry.",
+            "Inspect the failing container's Image field and pull events in the affected Pod.",
+            "Verify that the registry contains that repository and tag or digest.",
+            "For authentication errors, check the Pod's imagePullSecrets and registry permissions.",
         ],
         command_to_run="kubectl describe pod",
         risk_level="low",

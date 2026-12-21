@@ -302,6 +302,7 @@ class AgentCouncil:
         :param emit_events: Whether to stream progress events to stdout.
         :return: ConsensusDiagnosis instance.
         """
+        from agents.core.chat import BoundedChat
         from agents.specialists import ClusterResourceAgent, ConfigDependencyAgent, RuntimeLogAgent, SynthesizerAgent
 
         ctx = context or {}
@@ -310,10 +311,11 @@ class AgentCouncil:
         resource_model = self.resolve_model("resource")
         synthesizer_model = self.resolve_model("synthesizer")
 
-        runtime_agent = RuntimeLogAgent(self.client, runtime_model)
-        config_agent = ConfigDependencyAgent(self.client, config_model)
-        resource_agent = ClusterResourceAgent(self.client, resource_model)
-        synthesizer = SynthesizerAgent(self.client, synthesizer_model)
+        specialists = BoundedChat(self.client, tokens=128)
+        runtime_agent = RuntimeLogAgent(specialists, runtime_model)
+        config_agent = ConfigDependencyAgent(specialists, config_model)
+        resource_agent = ClusterResourceAgent(specialists, resource_model)
+        synthesizer = SynthesizerAgent(BoundedChat(self.client, tokens=224), synthesizer_model)
 
         findings: List[Dict[str, Any]] = []
 

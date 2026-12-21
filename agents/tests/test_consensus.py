@@ -288,6 +288,18 @@ class TestConsensusGenerator(unittest.TestCase):
         )
         self.assertEqual(diagnosis.evidence_citations, explicit)
 
+    def test_image_guidance_does_not_treat_a_workload_as_an_image(self) -> None:
+        for target in ("web-deployment", ""):
+            diagnosis = generate_consensus_diagnosis(
+                hypothesis="Container 'frontend' failed to pull image (ErrImagePull).",
+                target_name=target,
+            )
+            steps = " ".join(diagnosis.best_solution.steps)
+            self.assertIn("Image field", steps)
+            self.assertIn("tag or digest", steps)
+            self.assertNotIn("web-deployment", steps)
+            self.assertNotIn("frontend", steps)
+
     def test_table_driven_remediations(self) -> None:
         """Verify specific remediation blueprints across failure categories using data table."""
         patterns = [
