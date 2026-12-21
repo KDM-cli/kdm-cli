@@ -247,11 +247,13 @@ export const Composer: FC<ComposerProps> = ({
       flexDirection="column"
       borderStyle="round"
       borderColor={isFocused ? 'cyan' : 'gray'}
-      padding={1}
+      paddingX={1}
+      paddingY={0}
+      flexShrink={0}
       width={safeTerminalWidth}
     >
       {menuOpen ? (
-        <Box flexDirection="column" marginBottom={1} borderStyle="single" borderColor="blue" paddingX={1}>
+        <Box flexDirection="column" borderStyle="single" borderColor="blue" paddingX={1}>
           <Text dimColor>Available Commands:</Text>
           {filteredCommands.map((item, idx) => (
             <Box key={item.command} flexDirection="row" justifyContent="space-between">
@@ -273,12 +275,12 @@ export const Composer: FC<ComposerProps> = ({
       </Box>
 
       {errorMessage ? (
-        <Box marginTop={1}>
+        <Box>
           <Text color="red">{errorMessage}</Text>
         </Box>
       ) : null}
 
-      <Box marginTop={1}>
+      <Box>
         <Text dimColor>Enter: Send · Shift+Enter: Newline · Up/Down: History · /: Commands</Text>
       </Box>
     </Box>

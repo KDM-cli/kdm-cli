@@ -1,4 +1,5 @@
-import { AIClient } from './types';
+import type { TokenUsage } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -32,7 +33,7 @@ export class OllamaAIClient implements AIClient {
    * @param prompt The string prompt.
    * @returns The generated response string.
    */
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     let url = this.config.baseUrl!;
     if (!url.endsWith('/api/generate')) {
       url = url.replace(/\/$/, '') + '/api/generate';
@@ -60,10 +61,11 @@ export class OllamaAIClient implements AIClient {
     });
 
     if (!res.ok) {
-      throw new Error(`Ollama API call failed with status ${res.status}: ${res.statusText}`);
+      throw new ProviderHttpError('Ollama', res);
     }
 
     const data: any = await res.json();
+    onUsage?.({ input: data.prompt_eval_count, output: data.eval_count });
     return data.response;
   }
 }

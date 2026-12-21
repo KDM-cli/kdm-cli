@@ -4,6 +4,8 @@ import { render } from 'ink';
 import { Writable, Readable } from 'node:stream';
 import { Console } from 'node:console';
 import { AnalyzeDashboard } from '../ui/AnalyzeDashboard';
+import { trackCouncil } from '../analysis/council-progress';
+import { CouncilLiveView, CouncilSession } from '../ui/components/CouncilLiveView';
 import { AgentCard } from '../ui/components/AgentCard';
 import { ActiveToolPanel } from '../ui/components/ActiveToolPanel';
 import { ConsensusDiagnosisView } from '../ui/components/ConsensusDiagnosisView';
@@ -15,6 +17,8 @@ import {
   getAgentDisplayName,
   getAgentIcon,
 } from '../ui/council-state';
+import * as causeModule from '../analysis/pod-cause';
+import * as fixModule from '../remediation/workload-fix';
 import * as analysisModule from '../analysis/analysis';
 import type { AnalysisOutput } from '../analysis/types';
 import type { ConsensusDiagnosis } from '../agent/types';
@@ -130,6 +134,188 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
     mockStdout = new MockStdout();
     mockStdin = new MockStdin();
     vi.clearAllMocks();
+  });
+
+  it.each(['cancel', 'healthy', 'partial', 'regressed', 'replaced', 'unverified'])('reviews a real-cluster change and refreshes only after confirmation (%s)', async outcome => {
+    const scope = { runtime: 'kubernetes', context: 'local', clusterId: 'fixture', namespace: 'default' } as const;
+    const target = { kind: 'Deployment', name: 'checkout', namespace: 'default', uid: 'uid-1' };
+    const cause = vi.spyOn(causeModule, 'podCause').mockReturnValue({
+      summary: 'Memory pressure', container: 'app', fault: 'memory',
+    } as never);
+    const prepare = vi.spyOn(fixModule, 'prepareFix').mockResolvedValue({
+      target, session: { context: scope.context }, current: '64Mi', suggested: '128Mi', prompt: 'New limit',
+    } as never);
+    const preview = vi.spyOn(fixModule, 'previewFix').mockResolvedValue({
+      input: '128Mi', old: '64Mi', value: '128Mi', field: 'resources/limits/memory',
+    });
+    const apply = vi.spyOn(fixModule, 'applyAndVerify').mockResolvedValue(outcome !== 'unverified');
+    const named = outcome === 'replaced' ? { ...target, runtime: 'kubernetes' as const, clusterId: 'fixture',
+      apiGroup: 'apps', apiVersion: 'v1' } : undefined;
+    const refresh = vi.spyOn(analysisModule, 'runAnalysis').mockResolvedValue({
+      scope, status: 'OK', errors: [], results: [], problems: 0,
+      target: named && { ...named, uid: 'replacement' },
+      coverage: { status: outcome === 'partial' ? 'partial' : 'complete', checks: [], limitations: [] },
+      findings: outcome === 'regressed' ? [{ subject: { ...target, runtime: 'kubernetes' }, relatedResources: [], severity: 'error' }] : [],
+    } as AnalysisOutput);
+    const app = render(<AnalyzeDashboard initialOptions={{ namespace: 'default', targetResource: named && 'Deployment/checkout' }}
+      initialResult={{ ...mockProblemResult, scope, target: named }} />,
+      { stdout: mockStdout as any, stdin: mockStdin as any, debug: true });
+    try {
+      await waitForFrame(mockStdout, 'a Apply fix');
+      mockStdin.sendChar('a');
+      await waitForFrame(mockStdout, 'New limit');
+      mockStdin.sendChar('\r');
+      await waitForFrame(mockStdout, 'Server dry run passed');
+      expect(mockStdout.frames.at(-1)).toContain('Deployment/checkout');
+      expect(preview).toHaveBeenCalledWith(expect.anything(), '128Mi');
+      expect(apply).not.toHaveBeenCalled();
+      mockStdout.frames = [];
+      mockStdin.sendChar(outcome === 'cancel' ? 'n' : 'y');
+      if (outcome === 'cancel') {
+        await waitForFrame(mockStdout, 'a Apply fix');
+        expect(apply).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+      } else {
+        await waitForFrame(mockStdout, outcome === 'healthy' ? 'Resolved' :
+          outcome === 'regressed' ? 'still reports a workload issue' :
+          outcome === 'unverified' ? 'has not passed verification' : 'Resolution unverified');
+        expect(apply).toHaveBeenCalledTimes(1);
+        expect(refresh).toHaveBeenCalledWith(expect.objectContaining({
+          namespace: 'default', expectedClusterId: 'fixture', kubecontext: 'local', multiAgent: false, explain: false,
+        }));
+        if (named) expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ expectedTargetUid: target.uid }));
+        if (outcome !== 'healthy') expect(mockStdout.frames.join('')).not.toMatch(/Resolved|No problems detected/);
+      }
+    } finally {
+      app.unmount();
+      for (const mock of [cause, prepare, preview, apply, refresh]) mock.mockRestore();
+    }
+  });
+
+  it.each([40, 80, 96, 120])('shows concurrent reports at %i columns without exposing raw evidence', async columns => {
+    mockStdout.columns = columns;
+    const timestamp = new Date().toISOString();
+    const state = createInitialCouncilState();
+    state.agents.runtime.status = 'completed';
+    state.agents.runtime.message = 'Report with citations';
+    state.agents.config.status = 'running';
+    state.agents.config.message = 'Checking configuration';
+    state.agents.resource.status = 'failed';
+    state.agents.resource.message = 'No supported report';
+    const observed = councilEventReducer(state, { event: 'evidence_collected', count: 2, ids: ['private-1', 'private-2'], timestamp });
+    const app = render(<CouncilLiveView state={observed} target="Deployment/checkout" />,
+      { stdout: mockStdout as any, stdin: mockStdin as any, debug: true });
+    try {
+      await waitForFrame(mockStdout, 'Lead SRE');
+      const frame = mockStdout.frames.find(f => f.includes('Lead SRE'))!;
+      expect(frame).toContain('1/3 reports');
+      expect(frame).toContain('Working');
+      expect(frame).toContain('Failed');
+      expect(frame).toContain('1 failed');
+      expect(frame).toContain('Queued');
+      expect(frame).not.toContain('private-');
+      if (columns >= 96) expect(frame).toMatch(/Runtime Agent.*Config Agent.*Resource Agent/);
+      else expect(frame).toContain('AI Council');
+    } finally { app.unmount(); }
+  });
+
+  it('shows only completed reports moving to the lead when review actually starts', async () => {
+    const timestamp = new Date().toISOString();
+    let state = createInitialCouncilState();
+    state = councilEventReducer(state, { event: 'agent_complete', role: 'runtime', summary: 'Ready', timestamp });
+    state = councilEventReducer(state, { event: 'agent_failed', role: 'resource', error: 'Unavailable', timestamp });
+    state = councilEventReducer(state, { event: 'agent_start', role: 'config', message: 'Reading probes', timestamp });
+    const app = render(<CouncilLiveView state={state} />,
+      { stdout: mockStdout as any, stdin: mockStdin as any, debug: true });
+    try {
+      await waitForFrame(mockStdout, 'Waiting for Config');
+      expect(mockStdout.frames.join('')).toContain('Runtime ready');
+      expect(mockStdout.frames.join('')).not.toContain('→ Lead SRE');
+      state = councilEventReducer(state, { event: 'agent_complete', role: 'config', summary: 'Ready', timestamp });
+      state = councilEventReducer(state, { event: 'agent_start', role: 'synthesizer', message: 'Comparing reports', timestamp });
+      app.rerender(<CouncilLiveView state={state} />);
+      await waitForFrame(mockStdout, 'Runtime + Config → Lead SRE');
+      expect(mockStdout.frames.join('')).toContain('Comparing reports');
+      state = councilEventReducer(state, { event: 'diagnosis_ready', consensus: mockConsensus, timestamp });
+      app.rerender(<CouncilLiveView state={state} />);
+      await waitForFrame(mockStdout, 'Lead SRE → Diagnosis ready');
+      expect(state.agents.resource.status).toBe('failed');
+    } finally { app.unmount(); }
+  });
+
+  it('does not invent specialist reports when a rule resolves the issue', () => {
+    const state = councilEventReducer(createInitialCouncilState(), {
+      event: 'diagnosis_ready', consensus: { ...mockConsensus, findings: [] }, timestamp: new Date().toISOString(),
+    });
+    expect(Object.values(state.agents).every(agent => agent.status === 'pending')).toBe(true);
+  });
+
+  it('resets agent status, evidence count and active tool when the next resource starts', () => {
+    const state = createInitialCouncilState();
+    state.agents.runtime.status = 'failed';
+    state.evidenceCount = 9;
+    state.activeTool = { role: 'config', agentName: 'Config Agent', tool: 'read', args: {}, status: 'running' };
+    const timestamp = new Date().toISOString();
+    const late = councilEventReducer(state, { event: 'agent_progress', role: 'runtime', message: 'late', timestamp });
+    expect(late.agents.runtime.status).toBe('failed');
+    const fresh = councilEventReducer(late, { event: 'analysis_start', analysisId: 'next', timestamp });
+    expect(fresh.agents.runtime.status).toBe('pending');
+    expect(fresh.evidenceCount).toBeUndefined();
+    expect(fresh.activeTool).toBeNull();
+  });
+
+  it('shows Deployment availability and the council outcome instead of the raw fallback heading', async () => {
+    const result: AnalysisOutput = {
+      status: 'ProblemDetected', problems: 2, errors: [], mode: 'council',
+      results: [{
+        name: 'buggy-oom-api', kind: 'Deployment', namespace: 'kdm-buggy',
+        errors: [
+          { text: 'Deployment does not have minimum availability.' },
+          { text: 'Deployment has 0/1 available replica' },
+        ],
+        details: '[RAW KUBERNETES SUMMARY]\nZero AI available',
+        fallbackStep: 'raw_summary', fallbackReason: 'Cannot reach Ollama.',
+      }],
+    };
+    trackCouncil(result.results[0]);
+    const app = render(<AnalyzeDashboard initialResult={result} initialOptions={{ multiAgent: true }} />,
+      { stdout: mockStdout as any, stdin: mockStdin as any, debug: true });
+    try {
+      await waitForFrame(mockStdout, 'c Retry council');
+      const frame = mockStdout.frames.find(f => f.includes('c Retry council'))!;
+      expect(frame).toContain('Council stopped before specialist review');
+      expect(frame).toContain('Cannot reach Ollama');
+      expect(frame).toContain('0/1 available replica');
+      expect(frame).toContain('kubectl -n kdm-buggy describe deployment/buggy-oom-api');
+      expect(frame).not.toContain('[RAW KUBERNETES SUMMARY]');
+      mockStdin.sendChar('v');
+      await waitForFrame(mockStdout, 'rollout status deployment/buggy-oom-api');
+    } finally { app.unmount(); }
+  });
+
+  it('runs the local council on the selected resource with c', async () => {
+    const explain = vi.spyOn(analysisModule, 'explainSingleResult').mockResolvedValueOnce(undefined);
+    const report = { ...mockProblemResult, evidence: [{ id: 'obs' }] } as AnalysisOutput;
+    const app = render(<AnalyzeDashboard initialOptions={{ backend: 'openai' }} initialResult={report} />,
+      { stdout: mockStdout as any, stdin: mockStdin as any, interactive: true });
+    try {
+      await waitForFrame(mockStdout, 'c Council');
+      mockStdin.sendChar('c');
+      await vi.waitFor(() => expect(explain).toHaveBeenCalledWith(expect.objectContaining({
+        result: report.results[0], useCouncil: true, report,
+      })));
+    } finally { app.unmount(); explain.mockRestore(); }
+  });
+
+  it('cancels a standalone council investigation with Esc', async () => {
+    const cancel = vi.fn();
+    const app = render(<CouncilSession state={createInitialCouncilState()} target="Pod/api" cancel={cancel} />,
+      { stdout: mockStdout as any, stdin: mockStdin as any, interactive: true });
+    try {
+      await waitForFrame(mockStdout, 'Esc Cancel');
+      mockStdin.sendChar('\x1b');
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    } finally { app.unmount(); }
   });
 
   describe('Task 13.1: AgentCard Component', () => {
@@ -267,6 +453,19 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
   });
 
   describe('Task 13.3 & Consensus: ConsensusDiagnosisView Component', () => {
+    it('shows the compact cause once without repeating the model label', () => {
+      const app = render(
+        <ConsensusDiagnosisView compact consensus={{ ...mockConsensus, rootCause: 'Hypothesis: Memory pressure' }} />,
+        { stdout: mockStdout as any, interactive: true },
+      );
+      try {
+        const output = mockStdout.frames.join('\n');
+        expect(output).toContain('Likely cause');
+        expect(output).toContain('Memory pressure');
+        expect(output).not.toContain('Hypothesis:');
+      } finally { app.unmount(); }
+    });
+
     it('renders structured consensus with root cause, confidence badge, findings, and fix command', () => {
       const { unmount } = render(
         <ConsensusDiagnosisView consensus={mockConsensus} />,
@@ -468,6 +667,8 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
       );
 
       await waitForFrame(mockStdout, 'checkout-api');
+      mockStdin.sendChar('v');
+      await waitForFrame(mockStdout, 'Esc Back');
       mockStdin.sendChar('e');
 
       // Assert live multi-agent investigation panel renders
@@ -486,12 +687,11 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
       // Wait for consensus diagnosis completion view
       await waitForFrame(mockStdout, 'Likely cause');
       await waitForFrame(mockStdout, 'Confidence: high');
-      await waitForFrame(mockStdout, 'Increase container memory limit to 512Mi');
+      await waitForFrame(mockStdout, 'kubectl -n default describe pod/checkout-api');
 
       const finalOutput = mockStdout.frames.join('\n');
       expect(finalOutput).toContain('Detected Exit Code 137 (OOMKilled)');
-      expect(finalOutput).toContain('kubectl set resources deployment checkout-api');
-      expect(finalOutput).toContain('--limits=memory=512Mi');
+      expect(finalOutput).not.toContain('kubectl set resources deployment checkout-api');
       unmount();
     });
   });

@@ -1,4 +1,5 @@
-import { AIClient } from './types';
+import type { TokenUsage } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -26,7 +27,7 @@ export class GroqAIClient implements AIClient {
    * @param prompt The string prompt.
    * @returns AI-generated response text.
    */
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const url = 'https://api.groq.com/openai/v1/chat/completions';
     const response = await fetch(url, {
       method: 'POST',
@@ -38,9 +39,11 @@ export class GroqAIClient implements AIClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`Groq API call failed with status ${response.status}: ${response.statusText}`);
+      throw new ProviderHttpError('Groq', response);
     }
     const data = await response.json() as any;
+    const usage = data.usage;
+    onUsage?.({ input: usage?.prompt_tokens, output: usage?.completion_tokens, total: usage?.total_tokens });
     return data.choices?.[0]?.message?.content ?? '';
   }
 }

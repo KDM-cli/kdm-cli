@@ -1,10 +1,12 @@
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { listStart } from './list-window';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useEffect } from 'react';
-import { Box, Text, useInput, useApp } from 'ink';
+import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import { getRunningPods, PodData } from '../kubernetes/pods';
-import { getRunningContainers, ContainerData } from '../docker/containers';
+import { getRunningContainers, ContainerData, formatDockerBytes } from '../docker/containers';
 import { getK8sClusterStats } from '../kubernetes/pods';
 import { getDockerSystemStats } from '../docker/containers';
-import chalk from 'chalk';
 import { triggerBack, triggerExit } from './navigation-utils';
 
 export interface HealthDashboardProps {
@@ -24,114 +26,18 @@ interface SelectableItem {
   data: any;
 }
 
-const ProgressBar: React.FC<{ label: string; percent: number }> = ({ label, percent }) => {
-  const width = 10;
-  const filledCount = Math.min(width, Math.max(0, Math.round((percent / 100) * width)));
-  const emptyCount = width - filledCount;
-  
-  const bar = '█'.repeat(filledCount) + '░'.repeat(emptyCount);
-  
-  let barColor = 'green';
-  if (percent >= 90) barColor = 'red';
-  else if (percent >= 70) barColor = 'yellow';
-
+function WorkloadInlineInspection({ item }: { item: SelectableItem }) {
+  const isPod = item.type === 'pod';
+  const action = item.status === 'ImagePullBackOff'
+    ? 'Check the image name, tag and registry credentials.'
+    : isPod ? 'Check pod events and recent logs.' : 'Check the container logs and exit status.';
   return (
-    <Box flexDirection="row">
-      <Box width={9}>
-        <Text>{label}</Text>
-      </Box>
-      <Text color={barColor}>{bar}</Text>
-      <Text> {Math.round(percent)}%</Text>
+    <Box flexDirection="column" paddingLeft={4}>
+      <Text>{item.name} · {item.details}</Text>
+      <Text color="cyan">{action}</Text>
     </Box>
   );
-};
-
-interface InspectionDetails {
-  reason: string;
-  events: string;
-  action: string;
 }
-
-const parseK8sStats = (stats: any): { cpu: number; mem: number } => {
-  if (!stats) return { cpu: 45, mem: 40 };
-  const cpuVal = stats.cpu !== 'N/A' ? parseFloat(stats.cpu) : 0;
-  const cpu = isNaN(cpuVal) ? 45 : Math.min(100, Math.max(10, cpuVal * 10));
-  const mem = stats.memory !== 'N/A' ? 65 : 40;
-  return { cpu, mem };
-};
-
-const parseDockerStats = (stats: any): { cpu: number; mem: number } => {
-  if (!stats) return { cpu: 0, mem: 35 };
-  const cpu = Math.min(100, stats.cpu);
-  const memPercent = stats.memoryLimit > 0 ? (stats.memoryUsage / stats.memoryLimit) * 100 : 35;
-  const mem = Math.min(100, memPercent);
-  return { cpu, mem };
-};
-
-const getPodInspection = (name: string, status: string, data: any): InspectionDetails => {
-  if (status === 'CrashLoopBackOff' || data.restarts > 0) {
-    return {
-      reason: 'CrashLoopBackOff',
-      events: 'Back-off restarting failed container',
-      action: 'Inspect application logs inside the pod: kdm logs ' + name
-    };
-  }
-  if (status === 'ImagePullBackOff') {
-    return {
-      reason: 'ImagePullBackOff',
-      events: 'Failed to pull image, manifest unknown',
-      action: 'Verify the image name, tag, and registry pull secret credentials'
-    };
-  }
-  if (status === 'Failed') {
-    return {
-      reason: 'Failed',
-      events: 'Pod terminated with exit status error',
-      action: 'Describe the pod resources or review config constraints'
-    };
-  }
-  return {
-    reason: 'UnknownError',
-    events: 'No events available',
-    action: 'Check logs or restart the service'
-  };
-};
-
-const getContainerInspection = (name: string, state: string, data: any): InspectionDetails => {
-  if (state === 'restarting') {
-    return {
-      reason: 'Restarting',
-      events: 'Docker daemon auto-restart loop',
-      action: 'Inspect logs for container runtime crashes: kdm logs ' + name
-    };
-  }
-  if (state === 'exited') {
-    return {
-      reason: 'Exited',
-      events: data.status || 'Container exited',
-      action: 'Verify container entrypoint and environment variables'
-    };
-  }
-  return {
-    reason: 'UnknownError',
-    events: 'No events available',
-    action: 'Check logs or restart the service'
-  };
-};
-
-const WorkloadInlineInspection: React.FC<{ item: SelectableItem }> = ({ item }) => {
-  const details = item.type === 'pod'
-    ? getPodInspection(item.name, item.status, item.data)
-    : getContainerInspection(item.name, item.status, item.data);
-
-  return (
-    <Box flexDirection="column" paddingLeft={4} marginBottom={1}>
-      <Text color="red">  ├─ Reason:  {details.reason}</Text>
-      <Text color="yellow">  ├─ Events:  {details.events}</Text>
-      <Text color="cyan">  └─ Action:  {details.action}</Text>
-    </Box>
-  );
-};
 
 const WorkloadListItem: React.FC<{
   item: SelectableItem;
@@ -154,42 +60,22 @@ const WorkloadListItem: React.FC<{
     );
   }
 
-  const isFailing = item.type === 'pod'
-    ? (item.status !== 'Running' && item.status !== 'Pending' && item.status !== 'Succeeded')
-    : (item.status !== 'running');
-  
-  const icon = isFailing ? '✖' : '✔';
-  const iconColor = isFailing ? 'red' : 'green';
-  const showInspected = inspected && isFailing;
-
+  const pending = item.status === 'Pending' || item.status === 'restarting';
+  const healthy = ['Running', 'running', 'Succeeded'].includes(item.status);
+  const color = healthy ? 'green' : pending ? 'yellow' : 'red';
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row">
-        <Box width={4}>
-          <Text color={isSelected ? 'yellow' : 'white'}>
-            {isSelected ? '> ' : '  '}
+      <Box>
+        <Text color="cyan">{isSelected ? '> ' : '  '}</Text>
+        <Text color={color}>{healthy ? '✔' : pending ? '…' : '✖'} </Text>
+        <Box flexGrow={1} flexBasis={0}>
+          <Text bold={isSelected} color={isSelected ? 'cyan' : undefined} wrap="truncate-end">
+            {item.name} <Text dimColor>{item.type === 'pod' ? item.data.namespace : item.details}</Text>
           </Text>
         </Box>
-        <Box width={4}>
-          <Text color={iconColor}>
-            {icon}
-          </Text>
-        </Box>
-        <Box width={25}>
-          <Text color={isSelected ? 'yellow' : 'white'}>
-            {item.name}
-          </Text>
-        </Box>
-        <Box width={20}>
-          <Text color={isFailing ? 'red' : 'green'}>
-            {item.status}
-          </Text>
-        </Box>
-        <Text color="gray">
-          {item.details}
-        </Text>
+        <Text color={color}> {item.status}</Text>
       </Box>
-      {showInspected && <WorkloadInlineInspection item={item} />}
+      {inspected && isSelected && <WorkloadInlineInspection item={item} />}
     </Box>
   );
 };
@@ -268,10 +154,7 @@ const handleReturnKey = (
   setInspectedIds: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
 ) => {
   if (!activeItem || activeItem.type === 'header') return;
-  setInspectedIds(prev => ({
-    ...prev,
-    [activeItem.id]: !prev[activeItem.id],
-  }));
+  setInspectedIds(prev => prev[activeItem.id] ? {} : { [activeItem.id]: true });
 };
 
 const getNextTarget = (prev: string): string => {
@@ -280,25 +163,15 @@ const getNextTarget = (prev: string): string => {
   return 'all';
 };
 
-const calculateCompositePercent = (
-  showK8s: boolean,
-  showDocker: boolean,
-  k8sVal: number,
-  dockerVal: number
-): number => {
-  if (showK8s && showDocker) {
-    return (k8sVal + dockerVal) / 2;
-  }
-  return showK8s ? k8sVal : dockerVal;
-};
-
-export const HealthDashboard: React.FC<HealthDashboardProps> = ({
+const HealthDashboardView: React.FC<HealthDashboardProps> = ({
   initialTarget,
   initialWatch = false,
   initialInterval = 5,
   onBack,
   onExit,
 }) => {
+  const { rows } = useWindowSize();
+  const pageSize = Math.max(1, rows - 10);
   const { exit } = useApp();
   const [target, setTarget] = useState(initialTarget);
   const [watch, setWatch] = useState(initialWatch);
@@ -306,11 +179,9 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
   
   const [pods, setPods] = useState<PodData[]>([]);
   const [containers, setContainers] = useState<ContainerData[]>([]);
-  const [k8sCpu, setK8sCpu] = useState(0);
-  const [k8sMem, setK8sMem] = useState(0);
-  const [dockerCpu, setDockerCpu] = useState(0);
-  const [dockerMem, setDockerMem] = useState(0);
-  
+  const [k8sStats, setK8sStats] = useState<Awaited<ReturnType<typeof getK8sClusterStats>>>();
+  const [dockerStats, setDockerStats] = useState<Awaited<ReturnType<typeof getDockerSystemStats>>>();
+
   const [k8sExpanded, setK8sExpanded] = useState(true);
   const [dockerExpanded, setDockerExpanded] = useState(true);
   
@@ -318,7 +189,10 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
   const [inspectedIds, setInspectedIds] = useState<Record<string, boolean>>({});
   const [lastUpdated, setLastUpdated] = useState<string>('');
 
+  const [readError, setReadError] = useState('');
+  const request = React.useRef(0);
   const fetchData = async () => {
+    const id = ++request.current;
     const showK8s = target === 'all' || target === 'pods';
     const showDocker = target === 'all' || target === 'containers';
 
@@ -329,24 +203,17 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
       showDocker ? getDockerSystemStats() : Promise.resolve(null),
     ]);
 
-    if (podsRes.status === 'fulfilled') {
-      setPods(podsRes.value);
-    }
-    if (containersRes.status === 'fulfilled') {
-      setContainers(containersRes.value);
-    }
-
-    if (k8sStatsRes.status === 'fulfilled') {
-      const { cpu, mem } = parseK8sStats(k8sStatsRes.value);
-      setK8sCpu(cpu);
-      setK8sMem(mem);
-    }
-    if (dockerStatsRes.status === 'fulfilled') {
-      const { cpu, mem } = parseDockerStats(dockerStatsRes.value);
-      setDockerCpu(cpu);
-      setDockerMem(mem);
-    }
-
+    if (id !== request.current) return;
+    const missing = [
+      podsRes.status === 'rejected' && 'Pods', containersRes.status === 'rejected' && 'containers',
+      showK8s && (k8sStatsRes.status === 'rejected' || !k8sStatsRes.value || k8sStatsRes.value.source === 'N/A') && 'Kubernetes metrics',
+      showDocker && (dockerStatsRes.status === 'rejected' || !dockerStatsRes.value) && 'Docker metrics',
+    ].filter(Boolean);
+    setReadError(missing.length ? 'Unavailable: ' + missing.join(', ') + '. Press r to retry.' : '');
+    setPods(podsRes.status === 'fulfilled' ? podsRes.value : []);
+    setContainers(containersRes.status === 'fulfilled' ? containersRes.value : []);
+    setK8sStats(k8sStatsRes.status === 'fulfilled' && k8sStatsRes.value ? k8sStatsRes.value : undefined);
+    setDockerStats(dockerStatsRes.status === 'fulfilled' ? dockerStatsRes.value : null);
     setLastUpdated(new Date().toLocaleTimeString());
   };
 
@@ -362,21 +229,8 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
     return () => clearInterval(intervalId);
   }, [watch, interval, target]);
 
-  // Calculate percentages
-  const totalPods = pods.length;
-  const runningPods = pods.filter(p => p.status === 'Running').length;
-  const podsPercent = totalPods > 0 ? (runningPods / totalPods) * 100 : 100;
-
-  const totalContainers = containers.length;
-  const runningContainers = containers.filter(c => c.state === 'running').length;
-  const containersPercent = totalContainers > 0 ? (runningContainers / totalContainers) * 100 : 100;
-
   const showK8s = target === 'all' || target === 'pods';
   const showDocker = target === 'all' || target === 'containers';
-
-  const cpuPercent = calculateCompositePercent(showK8s, showDocker, k8sCpu, dockerCpu);
-  const memPercent = calculateCompositePercent(showK8s, showDocker, k8sMem, dockerMem);
-  const workloadPercent = calculateCompositePercent(showK8s, showDocker, podsPercent, containersPercent);
 
   const selectableItems = buildSelectableItems(
     showK8s,
@@ -386,6 +240,9 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
     pods,
     containers
   );
+
+  const start = listStart(selectedIndex, selectableItems.length, pageSize);
+  useEffect(() => { setSelectedIndex(i => Math.max(0, Math.min(i, selectableItems.length - 1))); }, [selectableItems.length]);
 
   // Handle keyboard inputs
   useInput((input, key) => {
@@ -406,12 +263,14 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
       return;
     }
 
+    if (key.tab || key.upArrow || key.downArrow) setInspectedIds({});
     if (key.tab) {
       setTarget(prev => getNextTarget(prev));
       setSelectedIndex(0);
       return;
     }
 
+    if (lowerInput === 'r') { void fetchData(); return; }
     if (lowerInput === 'w') {
       setWatch(prev => !prev);
       return;
@@ -431,7 +290,7 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
       return;
     }
     if (key.downArrow) {
-      setSelectedIndex(prev => Math.min(selectableItems.length - 1, prev + 1));
+      setSelectedIndex(prev => Math.max(0, Math.min(selectableItems.length - 1, prev + 1)));
       return;
     }
 
@@ -447,28 +306,25 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
   });
 
   return (
-    <Box flexDirection="column" padding={1} borderStyle="round" borderColor="green">
-      <Box justifyContent="space-between" marginBottom={1}>
-        <Text bold color="green"> KDM Interactive Health Dashboard </Text>
-        <Text dimColor>Last updated: {lastUpdated || 'Loading...'}</Text>
-      </Box>
-
-      {/* Progress Bars */}
-      <Box flexDirection="column" marginBottom={1} borderStyle="single" borderColor="gray" paddingX={1}>
-        <Text bold>Health Score</Text>
-        <Box height={1} />
-        <ProgressBar label="CPU" percent={cpuPercent} />
-        <ProgressBar label="Memory" percent={memPercent} />
-        <ProgressBar label={showK8s ? 'Pods' : 'Containers'} percent={workloadPercent} />
-      </Box>
+    <Box flexDirection="column" paddingX={1}>
+      <ScreenTitle title="Health" context={`${target} · ${watch ? 'live every ' + interval + 's' : 'manual'} · ${lastUpdated || 'Loading…'}`} />
+      {readError && <Text color="yellow">{readError}</Text>}
+      {showK8s && k8sStats && k8sStats.source !== 'N/A' && (
+        <Text>Kubernetes {k8sStats.source === 'requests' ? 'requests' : 'usage'}  CPU {k8sStats.cpu}  ·  Memory {k8sStats.memory}</Text>
+      )}
+      {showDocker && dockerStats && (
+        <Text>Docker usage  CPU {dockerStats.cpu.toFixed(1)}%  ·  Memory {formatDockerBytes(dockerStats.memoryUsage)}
+          {dockerStats.memoryLimit > 0 && ' / ' + formatDockerBytes(dockerStats.memoryLimit)}
+        </Text>
+      )}
 
       {/* Workload List */}
-      <Box flexDirection="column" minHeight={10}>
-        {selectableItems.map((item, idx) => (
+      <Box flexDirection="column" >
+        {selectableItems.slice(start, start + pageSize).map((item, idx) => (
           <WorkloadListItem
             key={item.id}
             item={item}
-            isSelected={idx === selectedIndex}
+            isSelected={start + idx === selectedIndex}
             inspected={inspectedIds[item.id] === true}
             k8sExpanded={k8sExpanded}
             dockerExpanded={dockerExpanded}
@@ -476,12 +332,12 @@ export const HealthDashboard: React.FC<HealthDashboardProps> = ({
         ))}
       </Box>
 
-      {/* Help Bar */}
-      <Box marginTop={1} borderStyle="single" borderColor="gray" paddingX={1}>
-        <Text dimColor>
-          TAB: Target ({target.toUpperCase()}) | SPACE: Expand/Collapse | W: Watch ({watch ? 'ON' : 'OFF'}) | +/-: Interval ({interval}s) | ENTER: Inspect | [Esc/B] Back | [Q] Quit
-        </Text>
-      </Box>
+      <Shortcuts items={[
+        '↑↓ Select', 'Tab Target', selectableItems[selectedIndex]?.type === 'header' ? 'Space Toggle' : 'Enter Inspect',
+        'r Refresh', watch ? 'w Pause' : 'w Watch', ...(watch ? ['+/- Interval'] : []), 'Esc Back', 'q Quit',
+      ]} />
     </Box>
   );
 };
+
+export const HealthDashboard = withScreenRecovery('health', HealthDashboardView);

@@ -11,6 +11,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runAnalysis, explainSingleResult, resolveBackend } from '../../analysis/analysis';
+import { CouncilError } from '../../agent/council-errors';
+import { councilSummary } from '../../analysis/council-progress';
 import { clearConfig, setAIConfig } from '../../config/store';
 import { isPythonAgentAvailable, runAgentCouncilProcess, runPythonAgentCouncil } from '../../agent/python-bridge';
 import * as probesModule from '../../analysis/probes';
@@ -275,11 +277,44 @@ describe('Baseline Pipeline Regression Tests', () => {
     vi.mocked(runAgentCouncilProcess).mockResolvedValueOnce({
       confidence: 'high', rootCause: 'test cause', bestSolution: { actionTitle: 'test fix', steps: [] }, findings: [],
     } as any);
-    await runAnalysis({ filters: ['Pod'], multiAgent: true });
-    expect(runAgentCouncilProcess).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: 'http://ollama.remote:11434' }));
+    const onCouncilEvent = vi.fn();
+    await runAnalysis({ filters: ['Pod'], multiAgent: true, onCouncilEvent });
+    expect(onCouncilEvent.mock.calls.map(([value]) => value.event)).toEqual(['analysis_start', 'evidence_collected']);
+    expect(runAgentCouncilProcess).toHaveBeenCalledWith(expect.objectContaining({
+      baseUrl: 'http://ollama.remote:11434', onEvent: expect.any(Function),
+    }));
   });
 
   // ─── Test 6: Feature Flag Toggle ─────────────────────────────────────────
+
+  it('retains the actual handoff after a failed review and clears it on retry', async () => {
+    registry.clear();
+    registry.register(createMockAnalyzer('Deployment', [{
+      kind: 'Deployment', name: 'api', namespace: 'test',
+      errors: [{ text: 'Deployment has 0/1 available replica' }, { text: 'Unavailable' }],
+    }]));
+    const timestamp = new Date().toISOString();
+    vi.mocked(runAgentCouncilProcess).mockImplementationOnce(async ({ onEvent }) => {
+      onEvent?.({ event: 'agent_complete', role: 'runtime', summary: 'Done', timestamp });
+      onEvent?.({ event: 'agent_failed', role: 'config', error: 'Missing evidence', timestamp });
+      onEvent?.({ event: 'agent_start', role: 'synthesizer', message: 'Checking reports', timestamp });
+      throw new CouncilError('no_conclusion');
+    });
+    const onCouncilEvent = vi.fn();
+    const output = await runAnalysis({ filters: ['Deployment'], multiAgent: true, onCouncilEvent });
+    const result = output.results[0];
+    expect(result.fallbackStep).toBe('raw_summary');
+    expect(result.fallbackReason).toContain('could not verify a cause');
+    expect(councilSummary(result)).toBe('Runtime → Lead SRE · review incomplete');
+    expect(onCouncilEvent.mock.calls.map(([event]) => event.event)).toEqual([
+      'analysis_start', 'evidence_collected', 'agent_complete', 'agent_failed', 'agent_start', 'error',
+    ]);
+    vi.mocked(runAgentCouncilProcess).mockRejectedValueOnce(new CouncilError('offline'));
+    await explainSingleResult({ result, report: output, useCouncil: true, backend: 'ollama',
+      shouldAnonymize: true, noCache: true, language: 'english' });
+    expect(councilSummary(result)).toBe('Council stopped before specialist review');
+    expect(result.fallbackReason).toContain('Cannot reach Ollama');
+  });
 
   it('respects KDM_MULTI_AGENT feature flag toggle', async () => {
     registry.clear();

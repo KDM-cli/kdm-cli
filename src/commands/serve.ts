@@ -1,5 +1,4 @@
 import { Command } from 'commander';
-import chalk from 'chalk';
 import { createServer } from '../server/server';
 import { runDashboard } from '../ui/dashboard';
 import { startMCPServer } from '../server/mcp';
@@ -17,19 +16,24 @@ const collectFilter = (value: string, previous: string[]) => [...previous, value
  * Handler for the serve command in HTTP mode.
  * @param options CLI parsed options.
  */
-async function handleHTTPServe(options: any): Promise<void> {
-  const port = Number.parseInt(options.port, 10);
-  logger.info(`Launching interactive dashboard for KDM on port ${port}...`);
-
+async function handleHTTPServe(options: { port: string; backend?: string; filter?: string[] }): Promise<void> {
+  const port = Number(options.port);
+  if (!/^\d+$/.test(options.port) || port > 65535) {
+    logger.error('Enter an HTTP port from 0 to 65535.');
+    process.exitCode = 1;
+    return;
+  }
+  const config = { port, backend: options.backend, filter: options.filter?.length ? options.filter : undefined };
+  const interactive = process.stdin.isTTY && process.stdout.isTTY;
   try {
-    // Launch the interactive Ink dashboard which will manage start/stop/restart
-    await runDashboard({
-      port,
-      backend: options.backend,
-      filter: options.filter?.length ? options.filter : undefined,
-    } as any);
+    if (interactive) {
+      await runDashboard(config);
+    } else {
+      const server = await createServer(config);
+      logger.info(`KDM HTTP listening on http://127.0.0.1:${server.port}`);
+    }
   } catch (error) {
-    logger.error(`Dashboard failed: ${(error as Error).message}`);
+    logger.error(`${interactive ? 'Dashboard' : 'HTTP server'} failed: ${(error as Error).message}`);
     process.exitCode = 1;
   }
 }

@@ -23,8 +23,8 @@ const readlineInput = (question: string): Promise<string> => {
       resolve('');
     });
     rl.question(question, (answer) => {
-      rl.close();
       resolve(answer.trim());
+      rl.close();
     });
   });
 };
@@ -245,6 +245,7 @@ const handleConfigSetup = async (): Promise<void> => {
     await handlers[choice]();
   } catch (error) {
     console.error(`✖ ${(error as Error).message}`);
+    process.exitCode = 1;
   }
 };
 

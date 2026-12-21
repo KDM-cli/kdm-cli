@@ -1,3 +1,4 @@
+import { withScreenRecovery } from './components/ScreenBoundary';
 import { DiagnosticSession } from '../analysis/diagnostic-session';
 import type { AnalysisOptions } from '../analysis/types';
 import { parseTarget } from '../analysis/request';
@@ -127,7 +128,10 @@ async function listContainers(): Promise<string> {
 
 async function checkHealth(): Promise<string> {
   const [docker, kube] = await Promise.all([checkDockerConnection(), checkK8sConnection()]);
-  return `Docker connected: ${docker}\nKubernetes connected: ${kube}`;
+  const containers = docker.connected ? docker.containerCount : 'unavailable';
+  const pods = kube.connected ? kube.podCount ?? 'unavailable' : 'unavailable';
+  return `Docker connected: ${docker.connected} · Running containers: ${containers}\n` +
+    `Kubernetes connected: ${kube.connected} · Running pods: ${pods}`;
 }
 
 async function investigate(context: PromptContext): Promise<PromptResponse> {
@@ -208,11 +212,12 @@ function useCopilotSession(props: CopilotShellProps) {
     if (!prompt || running.current) return;
     running.current = true;
     const [command, ...args] = prompt.split(/\s+/);
-    const backend = resolveBackend(props.analysisOptions ?? {});
-    const agentName = command.startsWith('/') ? command.slice(1) : backend;
+    let agentName = command.startsWith('/') ? command.slice(1) : 'Copilot';
     appendMessage({ role: 'user', content: prompt });
-    setProgress({ agentName, state: 'running' });
     try {
+      const backend = resolveBackend(props.analysisOptions ?? {});
+      if (!command.startsWith('/')) agentName = backend;
+      setProgress({ agentName, state: 'running' });
       const response = await answerPrompt({ command, context: { args, prompt, backend, retained, progress: name => setProgress({ agentName: name, state: 'running' }), signal: lifetime.current.signal, options: props.analysisOptions ?? {}, target: props.targetResource } });
       appendMessage({ role: 'assistant', content: response.text });
       if (command === '/investigate') setDiff(response.diff);
@@ -263,10 +268,10 @@ function Conversation({ session, onSubmit }: {
   const { messages, progress } = session;
   const thinking = progress?.state === 'running';
   return (
-    <Box flexDirection="column" flexGrow={1} padding={1}>
-      <Box flexDirection="column" flexGrow={1} overflowY="hidden" marginBottom={1}>
-        {messages.slice(-8).map((entry) => (
-          <Box key={entry.id} flexDirection="column" marginBottom={1}>
+    <Box flexDirection="column" flexGrow={1} flexShrink={1} paddingX={1} overflow="hidden">
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} justifyContent="flex-end" overflow="hidden">
+        {messages.slice(-6).map((entry) => (
+          <Box key={entry.id} flexDirection="column" marginBottom={1} flexShrink={0}>
             <Text bold color={messageStyles[entry.role].color}>{messageStyles[entry.role].label}</Text>
             <Text>{entry.content}</Text>
           </Box>
@@ -277,7 +282,7 @@ function Conversation({ session, onSubmit }: {
         initialValue={session.draft}
         onChange={session.setDraft}
         onSubmit={onSubmit}
-        placeholder="Ask Copilot, type /pods, /analyze, or /help..."
+        placeholder="Ask Copilot or type /help"
         disabled={thinking}
       />
     </Box>
@@ -308,7 +313,7 @@ function buildTabPanels(ctx: {
   ];
 }
 
-export const CopilotShell: React.FC<CopilotShellProps> = (props) => {
+const CopilotShellView: React.FC<CopilotShellProps> = (props) => {
   const [tab, setTab] = useState(props.initialTab ?? 1);
   const [watching, setWatching] = useState(false);
   const session = useCopilotSession(props);
@@ -345,3 +350,5 @@ export const CopilotShell: React.FC<CopilotShellProps> = (props) => {
   const panels = buildTabPanels({ session, onSubmit: submit, options: props.analysisOptions });
   return <AppContainer activeTab={tab} onTabChange={setTab} onExit={props.onExit}>{panels[tab - 1]}</AppContainer>;
 };
+
+export const CopilotShell = withScreenRecovery('Copilot', CopilotShellView);

@@ -144,8 +144,11 @@ export async function warning(
   );
   if (!event) return;
   const time = eventTime(event);
+  const probe = kind === 'Pod' && event.reason === 'Unhealthy' && /^Readiness probe failed/i.test(event.message ?? '')
+    ? /^spec\.containers\{([a-z0-9-]+)\}$/.exec(event.involvedObject?.fieldPath ?? '')?.[1] : undefined;
   const failure = {
-    code: 'warning-event',
+    code: probe ? 'readiness-probe' : 'warning-event',
+    ...(probe && { container: probe }),
     text:
       (event.reason ?? 'Warning') +
       (time ? ' at ' + new Date(time).toISOString() : '') +

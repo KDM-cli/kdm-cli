@@ -1,4 +1,4 @@
-import { AIClient } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -46,7 +46,7 @@ export class OCIGenAIClient implements AIClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`OCI GenAI API call failed with status ${response.status}: ${response.statusText}`);
+      throw new ProviderHttpError('OCI GenAI', response);
     }
     const data = await response.json() as any;
     return data.inferenceResponse?.generatedTexts?.[0]?.text ?? '';

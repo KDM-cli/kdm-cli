@@ -1,5 +1,7 @@
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useMemo } from 'react';
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, Text, useApp, useInput, useWindowSize } from 'ink';
 import { registry } from '../analyzers';
 import { getActiveFilters, rawConfigStore, setActiveFilters } from '../config/store';
 import { Checkbox } from './Checkbox';
@@ -33,7 +35,7 @@ const resolveInitialActiveFilters = (provided?: string[]): string[] => {
   return DEFAULT_FILTERS;
 };
 
-export const FiltersDashboard: React.FC<FiltersDashboardProps> = ({
+const FiltersDashboardView: React.FC<FiltersDashboardProps> = ({
   availableAnalyzers,
   initialActiveFilters,
   onSave = setActiveFilters,
@@ -47,6 +49,7 @@ export const FiltersDashboard: React.FC<FiltersDashboardProps> = ({
   const [activeFilters, setActiveFiltersState] = useState<string[]>(() =>
     resolveInitialActiveFilters(initialActiveFilters),
   );
+  const [saveError, setSaveError] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   useInput((input, key) => {
@@ -64,13 +67,14 @@ export const FiltersDashboard: React.FC<FiltersDashboardProps> = ({
       const current = analyzers[selectedIndex];
       if (!current) return;
 
-      setActiveFiltersState((prev) => {
-        const next = prev.includes(current)
-          ? prev.filter((f) => f !== current)
-          : [...prev, current];
-        onSave?.(next);
-        return next;
-      });
+      const next = activeFilters.includes(current) ? activeFilters.filter(f => f !== current) : [...activeFilters, current];
+      try {
+        onSave(next);
+        setActiveFiltersState(next);
+        setSaveError('');
+      } catch {
+        setSaveError('Could not save filters. Check configuration permissions and press Space to retry.');
+      }
       return;
     }
 
@@ -79,53 +83,33 @@ export const FiltersDashboard: React.FC<FiltersDashboardProps> = ({
     }
   });
 
-  const divider = '─'.repeat(54);
+  const { rows } = useWindowSize();
+  const count = Math.max(1, rows - 7);
+  const start = Math.max(0, selectedIndex - count + 1);
 
   return (
     <Box flexDirection="column" paddingX={1} paddingY={0}>
-      <Box flexDirection="row" justifyContent="space-between" width={54}>
-        <Text bold color="cyan">
-          Analyzer Filters
-        </Text>
-        <Text bold color="green">
-          {`Active: ${activeFilters.length} / ${analyzers.length}`}
-        </Text>
-      </Box>
-
-      <Text dimColor>{divider}</Text>
-
+      <ScreenTitle title="Analyzer Filters" context={`Active: ${activeFilters.length} / ${analyzers.length}`} />
       <Box flexDirection="column">
         {analyzers.length === 0 ? (
           <Text dimColor>(no analyzers available)</Text>
         ) : (
-          analyzers.map((name, index) => (
+          analyzers.slice(start, start + count).map((name, index) => (
             <Checkbox
               key={name}
               label={name}
               checked={activeFilters.includes(name)}
-              isSelected={index === selectedIndex}
+              isSelected={index + start === selectedIndex}
             />
           ))
         )}
       </Box>
 
-      <Text dimColor>{divider}</Text>
+      {saveError && <Text color="yellow">{saveError}</Text>}
 
-      <Box flexDirection="row">
-        <Text color="cyan" bold>
-          SPACE
-        </Text>
-        <Text dimColor>:Toggle </Text>
-        <Text color="cyan" bold>
-          ↑↓
-        </Text>
-        <Text dimColor>:Navigate </Text>
-        <Text color="cyan" bold>
-          Q
-        </Text>
-        <Text dimColor>:Quit </Text>
-        <Text dimColor>(changes auto-saved)</Text>
-      </Box>
+      <Shortcuts items={['↑↓ Select', 'Space Toggle and save', 'q Quit']} />
     </Box>
   );
 };
+
+export const FiltersDashboard = withScreenRecovery('analyzer filters', FiltersDashboardView);

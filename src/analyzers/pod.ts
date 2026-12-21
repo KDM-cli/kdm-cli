@@ -20,23 +20,19 @@ const WAITING_FAILURE_REASONS = new Set([
 ]);
 
 /**
- * Resolves the name of the Pod resource, defaulting to 'unknown-pod' if missing.
- * @param pod The Pod object.
- */
-const podName = (pod: k8s.V1Pod) => pod.metadata?.name ?? 'unknown-pod';
-
-/**
- * Resolves the namespace of the Pod resource, defaulting to 'default' if missing.
- * @param pod The Pod object.
- */
-const podNamespace = (pod: k8s.V1Pod) => pod.metadata?.namespace ?? 'default';
-
-/**
  * Validates the Pod's overall phase, flagging it as a failure if phase is Failed.
  * @param pod The Pod object to validate.
  * @returns Array of failures found.
  */
 const checkPodPhase = (pod: k8s.V1Pod): Failure[] => {
+  if (pod.status?.reason === 'Evicted') {
+    const message = pod.status.message?.trim();
+    return [{
+      code: 'evicted',
+      severity: 'error',
+      text: message ? 'Pod evicted: ' + message : 'Pod evicted. Kubernetes supplied no eviction message.',
+    }];
+  }
   if (pod.status?.phase === 'Failed') {
     return [{ text: `Pod phase is Failed${pod.status?.reason ? `: ${pod.status.reason}` : ''}` }];
   }
@@ -51,6 +47,11 @@ const checkPodPhase = (pod: k8s.V1Pod): Failure[] => {
 const checkPodScheduling = (pod: k8s.V1Pod): Failure[] => {
   if (pod.status?.phase !== 'Pending') return [];
   const scheduled = pod.status?.conditions?.find((condition) => condition.type === 'PodScheduled');
+  if (scheduled?.reason === 'SchedulingGated' && scheduled.status !== 'True') {
+    const gates = pod.spec?.schedulingGates?.map(gate => gate.name).join(', ');
+    const detail = scheduled.message?.trim() || (gates ? 'Waiting for gates: ' + gates : 'Waiting for scheduling gates to be cleared.');
+    return [{ code: 'scheduling-gated', severity: 'info', text: 'SchedulingGated: ' + detail }];
+  }
   if (scheduled?.status === 'False') {
     return [
       {
@@ -84,7 +85,8 @@ const checkSingleContainerState = (status: k8s.V1ContainerStatus): Failure[] => 
     if (!state || (state.exitCode === 0 && state.reason !== 'OOMKilled')) continue;
     failures.push({
       code: when + '-termination',
-      severity: when === 'current' ? 'error' : 'info',
+      severity: when === 'current' || (state.reason === 'OOMKilled' && !status.ready && waiting?.reason === 'CrashLoopBackOff')
+        ? 'error' : 'info',
       text:
         'Container ' +
         status.name +

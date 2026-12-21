@@ -1,4 +1,5 @@
-import { AIClient } from './types';
+import type { TokenUsage } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -25,7 +26,7 @@ export class CohereAIClient implements AIClient {
    * @param prompt The string prompt.
    * @returns AI-generated response text.
    */
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const url = 'https://api.cohere.ai/v1/chat';
     const response = await fetch(url, {
       method: 'POST',
@@ -33,9 +34,10 @@ export class CohereAIClient implements AIClient {
       body: JSON.stringify({ message: prompt, model: this.model, temperature: this.temperature }),
     });
     if (!response.ok) {
-      throw new Error(`Cohere API call failed with status ${response.status}: ${response.statusText}`);
+      throw new ProviderHttpError('Cohere', response);
     }
     const data = await response.json() as any;
+    onUsage?.({ input: data.meta?.tokens?.input_tokens, output: data.meta?.tokens?.output_tokens });
     return data.text ?? '';
   }
 }

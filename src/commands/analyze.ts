@@ -8,10 +8,13 @@ import { clean } from '../analysis/evidence';
 import { runAnalysis } from '../analysis/analysis';
 import { canonicalFilter } from '../analysis/request';
 import { formatJsonOutput, formatTextOutput } from '../analysis/output';
-import type { AnalysisOptions } from '../analysis/types';
+import type { AnalysisOptions, AnalysisOutput } from '../analysis/types';
 import { createSpinner } from '../ui/spinner';
 import { logger } from '../utils/logger';
 import { exportIncidentAudit, type IncidentAuditSession } from '../utils/audit-exporter';
+import { getInstalledVersion } from '../utils/version-check';
+import { CouncilSession } from '../ui/components/CouncilLiveView';
+import { createInitialCouncilState, councilEventReducer } from '../ui/council-state';
 import { AnalyzeDashboard } from '../ui/AnalyzeDashboard';
 import { render } from 'ink';
 import React from 'react';
@@ -115,7 +118,7 @@ const printAnalysisResult = (result: any, output: AnalysisOptions['output']): vo
 /**
  * Resolves target workload descriptor from primary analysis result or options.
  */
-function resolveIncidentTarget(primaryResult: any, runOpts: AnalysisOptions) {
+function resolveIncidentTarget(primaryResult: AnalysisOutput['results'][number] | undefined, runOpts: AnalysisOptions) {
   const kindFromResource = runOpts.targetResource?.includes('/')
     ? runOpts.targetResource.split('/')[0]
     : undefined;
@@ -133,8 +136,8 @@ function resolveConsensus(primaryResult: any, problems: number) {
   if (primaryResult?.consensus) return primaryResult.consensus;
   if (problems > 0) {
     return {
-      rootCause: primaryResult?.message || 'Workload problem detected',
-      confidence: 'high',
+      rootCause: primaryResult?.message || 'Workload problem detected. Root cause unverified.',
+      confidence: 'low',
     };
   }
   return {
@@ -152,10 +155,15 @@ function resolveConsensus(primaryResult: any, problems: number) {
 async function handleExportAudit(
   exportPath: string,
   runOpts: AnalysisOptions,
-  result: any,
+  result: AnalysisOutput & { toolCalls?: IncidentAuditSession['toolCalls'] },
 ): Promise<void> {
-  const primaryResult = result.results?.[0];
-  const target = resolveIncidentTarget(primaryResult, runOpts);
+  // Child findings can sort before the requested controller, or be its only findings.
+  const named = result.target?.runtime === 'kubernetes' ? result.target : undefined;
+  const primaryResult = named ? result.results.find(row => row.kind === named.kind &&
+    row.name === named.name && row.namespace === named.namespace) : result.results[0];
+  const target = named
+    ? { kind: named.kind, name: named.name, namespace: named.namespace, uid: named.uid, clusterId: named.clusterId }
+    : resolveIncidentTarget(primaryResult, runOpts);
   const consensus = result.coverage && result.coverage.status !== 'complete'
     ? { rootCause: 'Scan ' + result.coverage.status + '. ' + result.errors.join(' '), confidence: 'low' as const }
     : result.counts?.suppressed && !result.counts.visible
@@ -163,8 +171,8 @@ async function handleExportAudit(
       : resolveConsensus(primaryResult, result.problems || 0);
 
   const session: IncidentAuditSession = {
-    sessionId: `an-${Date.now()}`,
-    cliVersion: '4.0.0',
+    sessionId: result.analysisId ?? `an-${Date.now()}`,
+    cliVersion: getInstalledVersion(),
     target,
     evidence: { observations: result.evidence, findings: result.findings, counts: result.counts, coverage: result.coverage },
     toolCalls: result.toolCalls || [],
@@ -269,10 +277,43 @@ async function handleAnalyze(resourceOrOptions: any, optionsOrCommand?: any): Pr
       return;
     }
 
-    spinner = createSpinner('Analyzing Kubernetes resources...').start();
-    const result = await runAnalysis(runOpts);
-    spinner.stop('Analysis complete');
-    if (result.coverage && result.coverage.status !== 'complete') process.exitCode = result.coverage.status === 'cancelled' ? 130 : 1;
+    spinner = createSpinner('Reading Kubernetes resources…').start();
+    let panel: ReturnType<typeof render> | undefined;
+    let state = createInitialCouncilState();
+    let target = '';
+    const result = await runAnalysis({
+      ...runOpts,
+      onProgress(message) {
+        target = message;
+        spinner?.update(message);
+      },
+      onCouncilEvent(event) {
+        if (abortController.signal.aborted) return;
+        state = councilEventReducer(state, event);
+        const view = React.createElement(CouncilSession, { state, target, cancel: onSigint });
+        if (panel) panel.rerender(view);
+        else {
+          spinner?.stop();
+          spinner = null;
+          panel = render(view, { alternateScreen: true, exitOnCtrlC: false });
+        }
+      },
+    }).finally(async () => {
+      if (!panel) return;
+      panel.unmount();
+      await panel.waitUntilExit();
+    });
+    if (abortController.signal.aborted) return;
+    const coverage = result.coverage?.status;
+    if (coverage && coverage !== 'complete') {
+      process.exitCode = coverage === 'cancelled' ? 130 : 1;
+      if (coverage === 'partial') spinner?.warn('Analysis incomplete. Some checks failed.');
+      else spinner?.fail(coverage === 'cancelled' ? 'Analysis cancelled' : 'Analysis failed');
+    } else if (result.explanation && ['partial', 'failed', 'cancelled'].includes(result.explanation.status)) {
+      spinner?.warn('Scan complete. Explanations incomplete.');
+    } else {
+      spinner?.stop('Analysis complete');
+    }
 
     if (options.exportAudit) {
       await handleExportAudit(options.exportAudit, runOpts, result);

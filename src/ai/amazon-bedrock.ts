@@ -1,4 +1,4 @@
-import { AIClient } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -38,7 +38,7 @@ export class AmazonBedrockAIClient implements AIClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`Amazon Bedrock API call failed with status ${response.status}: ${response.statusText}`);
+      throw new ProviderHttpError('Amazon Bedrock', response);
     }
     const data = await response.json() as any;
     return data.results?.[0]?.outputText ?? data.completion ?? '';

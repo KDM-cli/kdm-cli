@@ -1,3 +1,4 @@
+import { workloadChildren } from './ownership';
 import type { KubernetesObject } from '@kubernetes/client-node';
 import * as resources from '../kubernetes/resources';
 import { grouped } from '../kubernetes/related';
@@ -34,7 +35,7 @@ const gateway = 'gateway.networking.k8s.io/v1';
 
 function describe(name: string, subject: ResourceRequirement,
   options: Partial<Omit<AnalyzerDescriptor, 'name' | 'subject'>> = {}): AnalyzerDescriptor {
-  return { name, subject, aliases: [], profiles: [], dependencies: [], ...options };
+  return { name, subject, aliases: [], profiles: [], dependencies: [], ownedChild: workloadChildren.get(name), ...options };
 }
 
 export const builtInDescriptors: readonly AnalyzerDescriptor[] = [
@@ -47,7 +48,6 @@ export const builtInDescriptors: readonly AnalyzerDescriptor[] = [
     aliases: ['deploy'],
     profiles: defaults,
     readTarget: c => resources.listDeployments(c),
-    ownedChild: 'ReplicaSet',
   }),
   describe('Service', resource('Service'), {
     aliases: ['svc'],
@@ -69,30 +69,25 @@ export const builtInDescriptors: readonly AnalyzerDescriptor[] = [
     aliases: ['rs'],
     profiles: core,
     readTarget: c => resources.listReplicaSets(c),
-    ownedChild: 'Pod',
   }),
   describe('StatefulSet', resource('StatefulSet', 'apps/v1'), {
     aliases: ['sts'],
     profiles: core,
     readTarget: c => resources.listStatefulSets(c),
-    ownedChild: 'Pod',
   }),
   describe('DaemonSet', resource('DaemonSet', 'apps/v1'), {
     aliases: ['ds'],
     profiles: core,
     readTarget: c => resources.listDaemonSets(c),
-    ownedChild: 'Pod',
   }),
   describe('Job', resource('Job', 'batch/v1'), {
     profiles: core,
     readTarget: c => resources.listJobs(c),
-    ownedChild: 'Pod',
   }),
   describe('CronJob', resource('CronJob', 'batch/v1'), {
     aliases: ['cj'],
     profiles: core,
     readTarget: c => resources.listCronJobs(c),
-    ownedChild: 'Job',
   }),
   describe('Ingress', resource('Ingress', 'networking.k8s.io/v1'), {
     aliases: ['ing', 'ingresses'],

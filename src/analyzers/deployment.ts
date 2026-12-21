@@ -45,12 +45,17 @@ const checkDeploymentReplicas = (deployment: k8s.V1Deployment): Failure[] => {
 const checkDeploymentConditions = (deployment: k8s.V1Deployment): Failure[] => {
   const failures: Failure[] = [];
   for (const condition of deployment.status?.conditions ?? []) {
-    if (condition.type === 'Progressing' && condition.reason === 'ProgressDeadlineExceeded') {
+    if (condition.type === 'Progressing' && condition.status === 'False' && condition.reason === 'ProgressDeadlineExceeded') {
       failures.push({
         text: `Deployment rollout exceeded progress deadline${condition.message ? `: ${condition.message}` : ''}`,
       });
-    }
-    else if (condition.type==='ReplicaFailure' && condition.status==='True') {
+    } else if (condition.type === 'Progressing' && condition.status === 'False') {
+      const detail = [condition.reason, condition.message].filter(Boolean).join(' - ');
+      failures.push({
+        code: 'rollout-stalled',
+        text: 'Deployment rollout is not progressing' + (detail ? ': ' + detail : ''),
+      });
+    } else if (condition.type === 'ReplicaFailure' && condition.status === 'True') {
       failures.push({text:'ReplicaFailure '+(condition.message ?? condition.reason ?? '')});
     } else if (condition.type!=='ReplicaFailure' && condition.status === 'False' && condition.message) {
       failures.push({ text: `Deployment condition ${condition.type} is False: ${condition.message}` });

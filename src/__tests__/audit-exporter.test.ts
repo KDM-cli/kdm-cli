@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { getInstalledVersion } from '../utils/version-check';
 import {
   exportIncidentAudit,
   sanitizeAuditData,
@@ -152,7 +153,7 @@ describe('audit-exporter & secret redaction', () => {
       });
 
       expect(session.sessionId).toMatch(/^an-\d+$/);
-      expect(session.cliVersion).toBe('4.0.0');
+      expect(session.cliVersion).toBe(getInstalledVersion());
       expect(session.target.name).toBe('checkout-api');
       expect(session.toolCalls).toHaveLength(1);
       expect(session.consensus?.rootCause).toBe('Container OOMKilled');

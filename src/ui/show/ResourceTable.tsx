@@ -1,5 +1,6 @@
 import React from 'react';
-import { Box, Text } from 'ink';
+import { listStart } from '../list-window';
+import { Box, Text, useWindowSize } from 'ink';
 import { ResourceRow, Column, TabType } from './types';
 
 interface ResourceTableProps {
@@ -17,13 +18,9 @@ const statusColor = (status: string): string => {
   return 'white';
 };
 
-const Cell: React.FC<{ content: string; width: number; color?: string }> = ({ content, width, color }) => (
-  <Text color={color}>{content.padEnd(width).slice(0, width)}</Text>
-);
-
 interface CellValue { text: string; color?: string }
 
-const formatRowCells = (row: ResourceRow, columns: Column[]): CellValue[] => {
+const formatRowCells = (row: ResourceRow): CellValue[] => {
   switch (row.type) {
     case TabType.Pods:
       return [
@@ -70,6 +67,7 @@ const formatRowCells = (row: ResourceRow, columns: Column[]): CellValue[] => {
 };
 
 export const ResourceTable: React.FC<ResourceTableProps> = ({ columns, rows, selectedIndex }) => {
+  const { columns: width, rows: height } = useWindowSize();
   if (rows.length === 0) {
     return (
       <Box paddingX={1}>
@@ -78,36 +76,43 @@ export const ResourceTable: React.FC<ResourceTableProps> = ({ columns, rows, sel
     );
   }
 
-  // Reserve room for the dashboard tabs, table header, search bar, and help bar.
-  const pageSize = Math.max(1, (process.stdout.rows || 24) - 9);
-  const start = Math.min(Math.max(0, selectedIndex - pageSize + 1), Math.max(0, rows.length - pageSize));
+  const pageSize = Math.max(1, height - (width >= 80 ? 9 : 11));
+  const start = listStart(selectedIndex, rows.length, pageSize);
+  const available = Math.max(1, width - 4);
+  const compact = columns.reduce((sum, col) => sum + col.minWidth, 0) > available;
+  const visible = columns.map((col, index) => ({ index, width: col.minWidth }));
+  if (compact) {
+    const name = columns.findIndex(col => /^name/i.test(col.header));
+    const status = columns.findIndex(col => /^(status|host)$/i.test(col.header));
+    const context = columns.findIndex(col => /^(namespace|type|image|role)$/i.test(col.header));
+    const statusWidth = status < 0 ? 0 : Math.min(20, Math.floor(available * 0.4));
+    const contextWidth = context < 0 || available < 60 ? 0 : 18;
+    visible.length = 0;
+    visible.push({ index: Math.max(0, name), width: available - statusWidth - contextWidth });
+    if (contextWidth) visible.push({ index: context, width: contextWidth });
+    if (statusWidth) visible.push({ index: status, width: statusWidth });
+  }
   const visibleRows = rows.slice(start, start + pageSize);
 
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row" paddingX={1} marginBottom={1}>
-        {columns.map((col) => (
-          <Box key={col.header} width={col.minWidth}>
-            <Text bold color="cyan">{col.header}</Text>
+      <Box paddingLeft={2}>
+        {visible.map(({ index, width }) => (
+          <Box key={index} width={width} paddingRight={1}>
+            <Text bold dimColor wrap="truncate-end">{columns[index].header}</Text>
           </Box>
         ))}
       </Box>
-
-      {visibleRows.map((row, visibleIndex) => {
-        const index = start + visibleIndex;
-        const isSelected = index === selectedIndex;
-        const cells = formatRowCells(row, columns);
+      {visibleRows.map((row, offset) => {
+        const selected = start + offset === selectedIndex;
+        const cells = formatRowCells(row);
         return (
-          <Box
-            key={`row-${index}`}
-            flexDirection="row"
-            paddingX={1}
-            {...(isSelected ? { backgroundColor: 'blue' } : {})}
-          >
-            {cells.map((cell, ci) => (
-              <Box key={ci} width={columns[ci]?.minWidth ?? 10}>
-                <Text color={isSelected ? 'white' : cell.color}>
-                  {cell.text.padEnd(columns[ci]?.minWidth ?? 0).slice(0, columns[ci]?.minWidth ?? 0)}
+          <Box key={start + offset}>
+            <Text color="cyan">{selected ? '> ' : '  '}</Text>
+            {visible.map(({ index, width }) => (
+              <Box key={index} width={width} paddingRight={1}>
+                <Text bold={selected} color={selected ? 'cyan' : cells[index].color} wrap="truncate-end">
+                  {cells[index].text}
                 </Text>
               </Box>
             ))}

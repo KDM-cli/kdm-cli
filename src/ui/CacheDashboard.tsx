@@ -1,5 +1,8 @@
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { listStart } from './list-window';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useEffect, useCallback } from 'react';
-import { Box, Text, useInput, useApp } from 'ink';
+import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import { getCacheConfig } from '../config/store';
 import { createCacheProvider } from '../cache';
 import type { CacheEntry } from '../cache/types';
@@ -41,7 +44,7 @@ interface StatusMsg {
 
 const PurgeConfirmView: React.FC<{ count: number }> = ({ count }) => (
   <Box flexDirection="column" padding={1}>
-    <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={3} paddingY={1} width={50}>
+    <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={3} paddingY={1} >
       <Text bold color="red">
         {'Delete all '}
         <Text color="white">{count}</Text>
@@ -63,7 +66,7 @@ const PreviewView: React.FC<{ preview: PreviewState }> = ({ preview }) => {
   const remaining = preview.lines.length - MAX_LINES;
   return (
     <Box flexDirection="column" padding={1}>
-      <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={2} paddingY={1} width={80}>
+      <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
         <Text bold color="cyan">{truncateKey(preview.key)}</Text>
         <Text> </Text>
         {visible.map((line, i) => (
@@ -104,25 +107,25 @@ const EntryListView: React.FC<{
   statusMsg: StatusMsg | null;
   loadingPreview: boolean;
   onBack?: () => void;
-}> = ({ entries, selectedIndex, statusMsg, loadingPreview, onBack }) => (
+}> = ({ entries, selectedIndex, statusMsg, loadingPreview, onBack }) => {
+  const { rows } = useWindowSize();
+  const limit = Math.max(1, rows - 8);
+  const start = listStart(selectedIndex, entries.length, limit);
+  return (
   <Box flexDirection="column" padding={1}>
-    <Box flexDirection="row" justifyContent="space-between" marginBottom={1}>
-      <Text bold color="cyan">Cache Browser</Text>
-      <Text dimColor>{entries.length} {entries.length === 1 ? 'entry' : 'entries'}</Text>
-    </Box>
-
-    <Box borderStyle="single" borderColor="gray" flexDirection="column" paddingX={1}>
+    <ScreenTitle title="Cache Browser" context={`${entries.length} ${entries.length === 1 ? 'entry' : 'entries'}`} />
+    <Box flexDirection="column" paddingX={1}>
       {entries.length === 0 ? (
         <Box paddingY={1}>
-          <Text dimColor>
+          {!statusMsg?.isError && <Text dimColor>
             {'No cached entries. Run '}
             <Text color="cyan">kdm analyze --explain</Text>
             {' to generate some.'}
-          </Text>
+          </Text>}
         </Box>
       ) : (
-        entries.map((entry, i) => (
-          <EntryRow key={entry.key} entry={entry} index={i} isSelected={i === selectedIndex} />
+        entries.slice(start, start + limit).map((entry, i) => (
+          <EntryRow key={entry.key} entry={entry} index={start + i} isSelected={start + i === selectedIndex} />
         ))
       )}
     </Box>
@@ -139,28 +142,13 @@ const EntryListView: React.FC<{
       </Box>
     )}
 
-    <Box marginTop={1} flexDirection="row">
-      <Text dimColor>{'↑↓ Navigate  '}</Text>
-      <Text color="cyan">ENTER</Text>
-      <Text dimColor>{' View  '}</Text>
-      <Text color="red">D</Text>
-      <Text dimColor>{' Delete  '}</Text>
-      <Text color="yellow">P</Text>
-      <Text dimColor>{' Purge All  '}</Text>
-      {onBack ? (
-        <>
-          <Text color="white">[Esc/Q]</Text>
-          <Text dimColor>{' Back'}</Text>
-        </>
-      ) : (
-        <>
-          <Text color="white">Q</Text>
-          <Text dimColor>{' Quit'}</Text>
-        </>
-      )}
-    </Box>
+    <Shortcuts items={[
+      ...(entries.length ? ['↑↓ Select', 'Enter View', 'd Delete', 'p Purge all'] : []),
+      'r Refresh', onBack ? 'Esc Back' : 'q Quit',
+    ]} />
   </Box>
-);
+  );
+};
 
 // --- Keyboard hook ---
 
@@ -174,6 +162,7 @@ interface KeyboardHandlers {
   onQuit: () => void;
   onConfirmYes: () => void;
   onConfirmNo: () => void;
+  onRefresh: () => void;
 }
 
 function useCacheKeyboard(
@@ -198,6 +187,7 @@ function useCacheKeyboard(
     else if (key.downArrow) handlers.onDown();
     else if (key.return) handlers.onEnter();
     else if (input === 'd' || input === 'D' || key.delete || key.backspace) handlers.onDelete();
+    else if (input === 'r') handlers.onRefresh();
     else if (input === 'p' || input === 'P') handlers.onPurge();
     else if (input === 'q' || input === 'Q') handlers.onQuit();
   });
@@ -210,7 +200,7 @@ export interface CacheDashboardProps {
   onExit?: () => void;
 }
 
-export const CacheDashboard: React.FC<CacheDashboardProps> = ({ onBack, onExit }) => {
+const CacheDashboardView: React.FC<CacheDashboardProps> = ({ onBack, onExit }) => {
   const { exit } = useApp();
   const [entries, setEntries] = useState<CacheEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -233,8 +223,10 @@ export const CacheDashboard: React.FC<CacheDashboardProps> = ({ onBack, onExit }
         return bTime - aTime;
       });
       setEntries(list);
+      setSelectedIndex(i => Math.min(i, Math.max(0, list.length - 1)));
+      setStatusMsg(null);
     } catch {
-      setStatusMsg({ text: 'Failed to load cache entries', isError: true });
+      setStatusMsg({ text: 'Failed to load cache entries. Press r to retry.', isError: true });
     } finally {
       setLoading(false);
     }
@@ -289,6 +281,7 @@ export const CacheDashboard: React.FC<CacheDashboardProps> = ({ onBack, onExit }
   }, []);
 
   useCacheKeyboard(mode, {
+    onRefresh: () => { void loadEntries(); },
     onUp: () => setSelectedIndex(i => Math.max(0, i - 1)),
     // Fix: guard entries.length so index never goes to -1 on an empty list
     onDown: () => setSelectedIndex(i => entries.length > 0 ? Math.min(entries.length - 1, i + 1) : 0),
@@ -338,3 +331,5 @@ export const CacheDashboard: React.FC<CacheDashboardProps> = ({ onBack, onExit }
     />
   );
 };
+
+export const CacheDashboard = withScreenRecovery('the cache', CacheDashboardView);

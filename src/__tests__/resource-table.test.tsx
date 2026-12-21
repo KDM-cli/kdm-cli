@@ -7,11 +7,13 @@ import { TabType, type Column, type PodRow } from '../ui/show/types';
 
 class TestStdout extends Writable {
   output = '';
+  lastFrame = '';
   isTTY = true;
   columns = 80;
   rows = 24;
   _write(chunk: any, _encoding: string, callback: (error?: Error | null) => void) {
-    this.output += chunk.toString();
+    this.lastFrame = chunk.toString();
+    this.output += this.lastFrame;
     callback();
   }
 }
@@ -54,6 +56,14 @@ describe('ResourceTable', () => {
     expect(stdout.output).toContain('pod-18');
     expect(stdout.output).not.toContain('pod-0');
     expect(stdout.output).toContain('Showing 5-19 of 20');
+    stdout.columns = 40;
+    stdout.output = '';
+    stdout.emit('resize');
+    await vi.waitFor(() => {
+      expect(stdout.lastFrame).toContain('pod-18');
+      expect(stdout.lastFrame).toContain('Running');
+      expect(stdout.lastFrame).not.toContain('node-1');
+    });
     app.unmount();
     stdin.push(null);
   });

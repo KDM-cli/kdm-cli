@@ -8,7 +8,7 @@ interface SearchInputProps {
 }
 
 export const SearchInput: React.FC<SearchInputProps> = ({ value, onChange }) => (
-  <Box marginBottom={1} borderStyle="round" borderColor="yellow" paddingX={1}>
+  <Box marginBottom={1}>
     <Text bold color="cyan"> Search: </Text>
     <TextInput
       value={value}

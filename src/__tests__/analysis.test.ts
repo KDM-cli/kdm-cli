@@ -185,8 +185,8 @@ describe('Analysis Engine', () => {
     };
 
     const formatted = formatTextOutput(testOutput);
-    expect(formatted).toContain('Status: ProblemDetected (1 problem)');
-    expect(formatted).toContain('Pods:');
+    expect(formatted).toContain('1 problem detected');
+    expect(formatted).toContain('1. Pod/my-pod [default]');
     expect(formatted).toContain('my-pod');
     expect(formatted).toContain('Error: OOMKilled');
     expect(formatted).toContain('Kubernetes Doc: https://k8s.io');

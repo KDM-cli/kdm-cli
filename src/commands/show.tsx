@@ -1,3 +1,4 @@
+import { requireDashboardTerminal } from './dashboard-terminal';
 import React from 'react';
 import { Command } from 'commander';
 import { render } from 'ink';
@@ -6,7 +7,7 @@ import { createSpinner } from '../ui/spinner';
 import { renderTable } from '../ui/table';
 import { getRunningContainers } from '../docker/containers';
 import { getRunningPods } from '../kubernetes/pods';
-import { getMinikubeStatus, checkMinikubeConnection } from '../minikube/client';
+import { getMinikubeStatus } from '../minikube/client';
 import { listNodes } from '../kubernetes/resources';
 import { ShowDashboard } from '../ui/show/ShowDashboard';
 import type * as k8s from '@kubernetes/client-node';
@@ -18,6 +19,7 @@ export const registerShowCommand = (program: Command) => {
     .description('Show running resources (interactive dashboard) or specific resources (static table)')
     .action(async (target) => {
       if (!target) {
+        if (!requireDashboardTerminal('show')) return;
         process.stdout.write('\x1Bc');
         const app = render(<ShowDashboard />);
         await app?.waitUntilExit?.();
@@ -34,6 +36,7 @@ export const registerShowCommand = (program: Command) => {
       } else if (target === 'nodes') {
         await showNodes();
       } else {
+        process.exitCode = 1;
         logger.error(`Unknown target: ${target}. Valid targets are: runners, pods, containers, nodes, minikube.`);
       }
     });
@@ -61,6 +64,7 @@ export const showContainers = async () => {
       ]),
     });
   } catch (error) {
+    process.exitCode = 1;
     spinner.fail('Failed to fetch Docker containers');
   }
 };
@@ -87,6 +91,7 @@ export const showPods = async () => {
       ]),
     });
   } catch (error) {
+    process.exitCode = 1;
     spinner.fail('Failed to fetch Kubernetes pods');
   }
 };
@@ -100,7 +105,13 @@ export const showRunners = async () => {
   ]);
 
   const anyFailed = containerRes.status === 'rejected' || podRes.status === 'rejected';
+  if (containerRes.status === 'rejected' && podRes.status === 'rejected') {
+    process.exitCode = 1;
+    spinner.fail('Unable to fetch runners. Docker and Kubernetes are unreachable.');
+    return;
+  }
   if (anyFailed) {
+    process.exitCode = 1;
     spinner.warn('Some runners could not be fetched');
   } else {
     spinner.stop('Runners fetched successfully');
@@ -117,7 +128,7 @@ export const showRunners = async () => {
   }
 
   if (containers.length === 0 && pods.length === 0) {
-    logger.warn('No running containers or pods found.');
+    if (!anyFailed) logger.warn('No running containers or pods found.');
     return;
   }
 
@@ -173,6 +184,7 @@ export const showNodes = async () => {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    process.exitCode = 1;
     spinner.fail(`Failed to fetch Kubernetes nodes: ${message}`);
   }
 };
@@ -180,19 +192,8 @@ export const showNodes = async () => {
 const showMinikube = async () => {
   const spinner = createSpinner('Fetching Minikube status...').start();
   try {
-    const conn = await checkMinikubeConnection();
-    if (!conn.installed) {
-      spinner.fail('Minikube is not installed on this system');
-      return;
-    }
-
     const statusList = await getMinikubeStatus();
     spinner.stop('Minikube status fetched successfully');
-
-    if (statusList.length === 0) {
-      logger.warn('No Minikube profiles found or status is unknown.');
-      return;
-    }
 
     renderTable({
       head: ['NAME', 'HOST', 'KUBELET', 'APISERVER', 'MESSAGE'],
@@ -205,6 +206,9 @@ const showMinikube = async () => {
       ]),
     });
   } catch (error) {
-    spinner.fail(`Failed to fetch Minikube status: ${(error as Error).message}`);
+    process.exitCode = 1;
+    spinner.fail((error as NodeJS.ErrnoException).code === 'ENOENT'
+      ? 'Minikube is not installed on this system'
+      : 'Failed to fetch Minikube status. Check the driver with minikube status.');
   }
 };

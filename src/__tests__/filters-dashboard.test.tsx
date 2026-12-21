@@ -155,6 +155,21 @@ describe('FiltersDashboard', () => {
     'Node',
   ];
 
+  it('keeps the saved selection when a write fails and lets Space retry', async () => {
+    const save = vi.fn().mockImplementationOnce(() => { throw new Error('read-only config'); });
+    const app = render(<FiltersDashboard availableAnalyzers={['Pod']} initialActiveFilters={[]} onSave={save} />,
+      { stdout: mockStdout as any, stdin: mockStdin as any, debug: true });
+    try {
+      await waitForFrameToContain({ mockStdout, substring: 'Active: 0 / 1' });
+      mockStdin.sendChar({ char: ' ' });
+      await waitForFrameToContain({ mockStdout, substring: 'Could not save filters' });
+      expect(mockStdout.frames.join('')).not.toContain('Active: 1 / 1');
+      mockStdin.sendChar({ char: ' ' });
+      await waitForFrameToContain({ mockStdout, substring: 'Active: 1 / 1' });
+      expect(save.mock.calls).toEqual([[['Pod']], [['Pod']]]);
+    } finally { app.unmount(); }
+  });
+
   it('renders initial state with default filters active', async () => {
     const { unmount } = render(
       <FiltersDashboard
@@ -170,7 +185,7 @@ describe('FiltersDashboard', () => {
 
     await waitForFrameToContain({ mockStdout, substring: 'Analyzer Filters' });
     await waitForFrameToContain({ mockStdout, substring: 'Active: 5 / 12' });
-    await waitForFrameToContain({ mockStdout, substring: 'SPACE:Toggle ↑↓:Navigate Q:Quit (changes auto-saved)' });
+    await waitForFrameToContain({ mockStdout, substring: 'Space Toggle and save' });
 
     const output = mockStdout.frames.join('\n');
     expect(output).toContain('> ');

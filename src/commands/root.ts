@@ -18,7 +18,7 @@ import { registerCustomAnalyzerCommand } from './custom-analyzer';
 import { registerCopilotCommand } from './copilot';
 import { showWelcomeBanner } from '../ui/banner';
 import { createSpinner } from '../ui/spinner';
-import { checkForUpdates, getInstalledVersion } from '../utils/version-check';
+import { checkForUpdates, getInstalledVersion, updatesEnabled } from '../utils/version-check';
 import { registerIntegrations } from '../integrations/integrations';
 
 const VERSION = getInstalledVersion();
@@ -58,8 +58,8 @@ import { InitialDashboard } from '../ui/InitialDashboard';
  */
 function printStatusBadges(
   dockerStatus: { connected: boolean; containerCount: number },
-  k8sStatus: { connected: boolean; podCount: number },
-  minikubeStatus: { installed: boolean; running: boolean }
+  k8sStatus: { connected: boolean; podCount: number | null },
+  minikubeStatus: { installed: boolean; running: boolean; unknown?: boolean }
 ): void {
   const badge = (text: string, color: 'green' | 'red' | 'yellow') => {
     const styles = {
@@ -75,16 +75,17 @@ function printStatusBadges(
 
   let minikubeStr = badge('NOT INSTALLED', 'red');
   if (minikubeStatus.installed) {
-    minikubeStr = minikubeStatus.running ? badge('RUNNING', 'green') : badge('STOPPED', 'yellow');
+    minikubeStr = minikubeStatus.unknown ? badge('UNKNOWN', 'yellow')
+      : minikubeStatus.running ? badge('RUNNING', 'green') : badge('STOPPED', 'yellow');
   }
 
   console.log(`${chalk.bold('Docker:')}      ${dockerStr}`);
   console.log(`${chalk.bold('Kubernetes:')}  ${k8sStr}`);
   console.log(`${chalk.bold('Minikube:')}    ${minikubeStr}\n`);
 
-  console.log(`Running Containers: ${chalk.yellow.bold(dockerStatus.containerCount)}`);
-  console.log(`Running Pods:       ${chalk.yellow.bold(k8sStatus.podCount)}`);
-  console.log(`Unhealthy Services: ${chalk.yellow.bold('0')} (Mocked)\n`);
+  console.log(`Running Containers: ${chalk.yellow.bold(dockerStatus.connected ? dockerStatus.containerCount : 'unavailable')}`);
+  console.log(`Running Pods:       ${chalk.yellow.bold(k8sStatus.podCount ?? 'unavailable')}`);
+  console.log();
   console.log(chalk.bold('Commands:\n'));
   console.log(`  kdm show runners\n  kdm health all\n  kdm watch\n  kdm logs <name>\n`);
 }
@@ -102,7 +103,9 @@ async function runNonInteractiveSummary(): Promise<void> {
       checkK8sConnection(),
       checkMinikubeConnection(),
     ]);
-    spinner.stop('Connection check complete');
+    hadError = !dockerStatus.connected && !k8sStatus.connected;
+    if (hadError) spinner.fail('Docker and Kubernetes are unreachable');
+    else spinner.stop('Connection check complete');
     console.log();
     printStatusBadges(dockerStatus, k8sStatus, minikubeStatus);
   } catch (error) {
@@ -126,7 +129,8 @@ async function launchInteractiveDashboard(): Promise<void> {
         instance.unmount();
         process.exit(0);
       },
-    })
+    }),
+    { alternateScreen: true }
   );
   await instance.waitUntilExit();
 }
@@ -144,7 +148,7 @@ const run = async () => {
   await program.parseAsync(process.argv);
 
   // Non-blocking version check (fires after command execution)
-  checkForUpdates();
+  if (updatesEnabled() && process.stdout.isTTY && process.stdin.isTTY) void checkForUpdates();
 };
 
 run();

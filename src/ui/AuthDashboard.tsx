@@ -1,5 +1,8 @@
+import { listStart } from './list-window';
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState } from 'react';
-import { Box, Text, useInput, useApp } from 'ink';
+import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import { getAIConfig, setAIConfig } from '../config/store';
 import { type AIProviderConfig } from '../config/schema';
 import { triggerBack, triggerExit } from './navigation-utils';
@@ -83,30 +86,28 @@ const ProviderList = ({
   successMsg,
   getStatusDisplay,
 }: ProviderListProps) => {
+  const { rows, columns } = useWindowSize();
+  const limit = Math.max(1, rows - 9);
+  const start = listStart(selectedIndex, VALID_BACKENDS.length, limit);
+  const showModel = columns >= 56;
+  const modelWidth = Math.min(40, columns - 42);
   return (
     <Box flexDirection="column">
-      <Text bold color="cyan">
-        AI Provider Manager
-      </Text>
-      <Text dimColor>
-        ─────────────────────────────────────────────────────────────
-      </Text>
-
+      <ScreenTitle title="AI Provider Manager" context={`${selectedIndex + 1}/${VALID_BACKENDS.length}`} />
       {/* Table Header */}
       <Box flexDirection="row" marginBottom={1}>
         <Box width={20}>
           <Text bold>Provider</Text>
         </Box>
-        <Box width={30}>
-          <Text bold>Model</Text>
-        </Box>
+        {showModel && <Box width={modelWidth}><Text bold>Model</Text></Box>}
         <Box width={20}>
           <Text bold>Status</Text>
         </Box>
       </Box>
 
       {/* Table Body */}
-      {VALID_BACKENDS.map((backend, index) => {
+      {VALID_BACKENDS.slice(start, start + limit).map((backend, offset) => {
+        const index = start + offset;
         const isSelected = index === selectedIndex;
         const provName = PROVIDER_NAMES[backend] || backend;
         const provConfig = currentProviders.find((p) => p.name.toLowerCase() === backend.toLowerCase());
@@ -115,41 +116,25 @@ const ProviderList = ({
         return (
           <Box key={backend} flexDirection="row">
             <Box width={20}>
-              <Text color={isSelected ? 'yellow' : undefined} bold={isSelected}>
+              <Text wrap="truncate-end" color={isSelected ? 'cyan' : undefined} bold={isSelected}>
                 {isSelected ? '> ' : '  '}
                 {provName}
               </Text>
             </Box>
-            <Box width={30}>
-              <Text color={isSelected ? 'yellow' : undefined}>{modelDisplay}</Text>
-            </Box>
+            {showModel && <Box width={modelWidth}>
+              <Text wrap="truncate-end" color={isSelected ? 'cyan' : undefined}>{modelDisplay}</Text>
+            </Box>}
             <Box width={20}>{getStatusDisplay(backend)}</Box>
           </Box>
         );
       })}
 
-      <Text dimColor>
-        ─────────────────────────────────────────────────────────────
-      </Text>
+
 
       {/* Footer / Shortcut Panel */}
       {mode === 'list' && (
         <Box flexDirection="column">
-          <Box flexDirection="row">
-            <Text bold>[A]</Text>
-            <Text> Add  </Text>
-            <Text bold>[E]</Text>
-            <Text> Edit  </Text>
-            <Text bold>[D]</Text>
-            <Text> Set Default  </Text>
-            <Text bold>[R]</Text>
-            <Text> Remove  </Text>
-            <Text bold>[Esc/B]</Text>
-            <Text> Back  </Text>
-            <Text bold>[Q]</Text>
-            <Text> Quit</Text>
-          </Box>
-
+          <Shortcuts items={['↑↓ Select', 'a Add', 'e Edit', 'd Set default', 'r Remove', 'Esc Back', 'q Quit']} />
           {/* Messages */}
           {errorMsg && (
             <Box marginTop={1}>
@@ -194,12 +179,13 @@ const WizardForm = ({ title, steps, activeStep, errorMsg }: WizardFormProps) => 
     >
       <Box marginBottom={1}>
         <Text bold color="yellow">
-          ┌─ {title} ────────────────────────────────────────┐
+          {title}
         </Text>
       </Box>
 
       {steps.map((step, idx) => {
         const isActive = idx === activeStep;
+        if (!isActive) return null;
         return (
           <Box key={idx} flexDirection="row" marginBottom={idx === steps.length - 1 ? 1 : 0}>
             <Text color={isActive ? 'cyan' : undefined} bold={isActive}>
@@ -258,7 +244,7 @@ export interface AuthDashboardProps {
   onExit?: () => void;
 }
 
-export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => {
+const AuthDashboardView: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => {
   const { exit } = useApp();
   const [config, setConfig] = useState(() => getAIConfig());
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -395,11 +381,21 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       defaultProvider: config.defaultProvider || prov,
     };
 
-    setAIConfig(newConfig);
-    setConfig(newConfig);
+    if (!persist(newConfig)) return;
     setSuccessMsg(`Successfully added AI provider "${PROVIDER_NAMES[prov] || prov}".`);
     setMode('list');
   };
+
+  function persist(nextConfig: typeof config) {
+    try {
+      setAIConfig(nextConfig);
+      setConfig(nextConfig);
+      return true;
+    } catch {
+      setErrorMsg('Could not save provider settings. Check configuration permissions and retry.');
+      return false;
+    }
+  }
 
   const handleEditReturn = () => {
     if (wizardStep < 4) {
@@ -443,8 +439,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       providers: updatedProviders,
     };
 
-    setAIConfig(newConfig);
-    setConfig(newConfig);
+    if (!persist(newConfig)) return;
     setSuccessMsg(`Successfully updated AI provider "${selectedProviderName}".`);
     setMode('list');
   };
@@ -490,8 +485,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       return;
     }
     const newConfig = { ...config, defaultProvider: selectedBackend };
-    setAIConfig(newConfig);
-    setConfig(newConfig);
+    if (!persist(newConfig)) return;
     setSuccessMsg(`Successfully set default AI provider to "${selectedProviderName}".`);
   };
 
@@ -601,8 +595,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
         defaultProvider: newDefault,
       };
 
-      setAIConfig(newConfig);
-      setConfig(newConfig);
+      if (!persist(newConfig)) { setMode('list'); return; }
       setSuccessMsg(`Successfully removed AI provider "${selectedProviderName}".`);
       setMode('list');
     } else if (lowerInput === 'n' || key.escape) {
@@ -625,8 +618,8 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
   });
 
   return (
-    <Box flexDirection="column" padding={1} width={80}>
-      <ProviderList
+    <Box flexDirection="column" paddingX={1}>
+      {mode === 'list' && <ProviderList
         selectedIndex={selectedIndex}
         currentProviders={currentProviders}
         config={config}
@@ -634,7 +627,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
         errorMsg={errorMsg}
         successMsg={successMsg}
         getStatusDisplay={getStatusDisplay}
-      />
+      />}
 
       {/* Overlays */}
       {mode === 'add' && (
@@ -679,3 +672,5 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
     </Box>
   );
 };
+
+export const AuthDashboard = withScreenRecovery('provider settings', AuthDashboardView);

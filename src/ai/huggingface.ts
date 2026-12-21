@@ -1,4 +1,4 @@
-import { AIClient } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
 
 /**
@@ -36,7 +36,7 @@ export class HuggingFaceAIClient implements AIClient {
       }),
     });
     if (!response.ok) {
-      throw new Error(`Hugging Face API call failed with status ${response.status}: ${response.statusText}`);
+      throw new ProviderHttpError('Hugging Face', response);
     }
     const data = await response.json() as any;
     return Array.isArray(data) ? (data[0]?.generated_text ?? '') : (data.generated_text ?? '');

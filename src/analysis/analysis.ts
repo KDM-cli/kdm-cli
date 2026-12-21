@@ -1,11 +1,16 @@
+import { CouncilError } from '../agent/council-errors';
+import { clearCouncilProgress, trackCouncil } from './council-progress';
+import { relatedSymptoms } from './workloads';
+import type { TokenUsage } from '../ai/types';
+import { estimateTokens, recordUsage, resetUsage } from './token-usage';
 import { councilIncident } from '../agent/council-incident';
-import { diagnosticReportSchema } from './contracts';
+import { diagnosticReportSchema, type DiagnosticFinding } from './contracts';
 import type { AnalysisOptions, AnalysisOutput, SuggestedFix } from './types';
 import { clean } from './evidence';
 import { sanitizeAuditData } from '../utils/audit-exporter';
 import { scan } from './scan';
 import { getAIConfig, getCacheConfig } from '../config/store';
-import type { AnalyzerResult } from '../analyzers/types';
+import type { AnalyzerResult, Failure } from '../analyzers/types';
 import { createAIClient, resolveAIProviderConfig } from '../ai/factory';
 import { buildPrompt } from '../ai/prompts';
 import { anonymize, deanonymize } from '../utils/text';
@@ -30,6 +35,7 @@ import {
   type FallbackContext,
 } from './fallback';
 
+const RATE_LIMIT = 'AI rate limit reached. Using cached or local diagnostics for this scan';
 const DEFAULT_LANGUAGE = 'english';
 const DEFAULT_FALLBACK_BACKEND = 'openai';
 
@@ -111,11 +117,15 @@ async function tryStoreToCache(cacheKey: string, data: string): Promise<void> {
 
 /** Parameters for explaining a single analyzer result via AI. */
 export interface ExplainSingleParams {
+  onProgress?: AnalysisOptions['onProgress'];
   useCouncil?: boolean;
   report?: AnalysisOutput;
   signal?: AbortSignal;
   identities?: string[];
   evidenceText?: string;
+  findings?: ReadonlyMap<string, DiagnosticFinding>;
+  providerState?: { rateLimited: boolean };
+  observations?: ReadonlyMap<string, NonNullable<AnalysisOutput['evidence']>[number]>;
   result: AnalyzerResult;
   backend: string;
   model?: string;
@@ -263,17 +273,28 @@ async function attemptPrimaryCouncil(
 }
 
 async function attemptPrimaryClient(
-  backend: string,
+  params: ExplainSingleParams,
   prompt: string,
   client: Awaited<ReturnType<typeof createAIClient>>,
 ): Promise<PrimaryExecutionResult> {
+  const { backend, result } = params;
+  params.onProgress?.(`~${estimateTokens(prompt)} input tokens (estimated) · Explaining ${result.kind}/${result.name}`);
+  let usage: TokenUsage | undefined;
   try {
-    const rawResponse = await client.getCompletion(prompt);
+    const rawResponse = await client.getCompletion(prompt, counts => { usage = counts; });
+    if (backend !== 'noop' && (rawResponse || usage)) {
+      recordUsage(result, prompt, rawResponse ?? '', usage);
+    }
     if (rawResponse?.trim()) {
       return { success: true, response: rawResponse };
     }
     return { success: false, degradationReason: `Primary AI backend '${backend}' empty response` };
-  } catch {
+  } catch (error) {
+    if (error && typeof error === 'object' && 'status' in error && error.status === 429) {
+      if (params.providerState) params.providerState.rateLimited = true;
+      params.onProgress?.(RATE_LIMIT);
+      return { success: false, degradationReason: RATE_LIMIT };
+    }
     logger.warn(`Primary AI backend '${backend}' failed`);
     return { success: false, degradationReason: `Primary AI backend '${backend}' failed` };
   }
@@ -289,7 +310,44 @@ async function executePrimaryStep(
   if (params.useCouncil && params.backend.toLowerCase() === 'ollama') {
     return attemptPrimaryCouncil(params, promptText, model);
   }
-  return attemptPrimaryClient(params.backend, prompt, client);
+  return attemptPrimaryClient(params, prompt, client);
+}
+
+/** Keep citations local to one request. Only the report and final answer need full IDs. */
+function explanationData(params: ExplainSingleParams) {
+  const { result, evidenceText } = params;
+  const symptoms = relatedSymptoms(result, params.findings ?? new Map(params.report?.findings?.map(f => [f.id, f])));
+  const ids = [...new Set([
+    ...result.errors.flatMap(error => error.evidenceIds ?? []),
+    ...symptoms.flatMap(({ finding }) => finding.evidenceIds),
+  ])];
+  const refs = new Map(ids.map((id, index) => [id, `[E${index + 1}]`]));
+  const observations = params.observations ?? new Map(params.report?.evidence?.map(item => [item.id, item]));
+  const failures = result.errors.map(error => {
+    const citations = [...new Set(error.evidenceIds)].map(id => refs.get(id)).join('');
+    return [citations, error.container && 'container=' + error.container, safeErrorText(error)].filter(Boolean).join(' ');
+  });
+  const related = symptoms.map(({ finding, text }) =>
+    'Owned resource ' + finding.evidenceIds.map(id => refs.get(id)).join('') + ' ' + text);
+  const facts: string[] = [];
+  let remaining = 1600;
+  if (!evidenceText) {
+    for (const [id, ref] of refs) {
+      const item = observations.get(id);
+      if (!item || (item.outcome === 'available' && !item.value)) continue;
+      const fact = [ref, item.outcome, JSON.stringify(item.value)].filter(Boolean).join(' ');
+      if (fact.length > remaining) {
+        facts.push('Additional evidence omitted.');
+        break;
+      }
+      facts.push(fact);
+      remaining -= fact.length;
+    }
+  }
+  const target = result.kind + '/' + result.name + (result.namespace ? ' namespace=' + result.namespace : '');
+  const text = [target, result.parentObject && 'Controller: ' + result.parentObject,
+    ...new Set(failures), ...related, ...facts, evidenceText].filter(Boolean).join('\n');
+  return { text, ids };
 }
 
 /**
@@ -302,16 +360,28 @@ async function executePrimaryStep(
  * @param params Parameters for the explain operation.
  */
 export async function explainSingleResult(params: ExplainSingleParams): Promise<void> {
+  // Re-explaining can switch between a provider, a fallback and the council.
+  delete params.result.consensus;
+  delete params.result.fallbackBadge;
+  delete params.result.fallbackStep;
+  delete params.result.fallbackReason;
+  delete params.result.ruleMatch;
+  clearCouncilProgress(params.result);
+  resetUsage(params.result);
+  params.onProgress?.('Reviewing evidence…');
   if (params.useCouncil && params.report?.evidence) {
     await executeCouncilForResults({ ...params.report, results: [params.result] }, {
+      onProgress: params.onProgress,
       model: params.model, anonymize: params.shouldAnonymize, signal: params.signal, councilTimeoutMs: params.timeoutMs,
     }, params.onEvent);
     return;
   }
-  const identities = params.identities ?? [params.result.name, params.result.namespace ?? ''];
-  const failureText = safeFailureText(params.result);
-  const evidence = params.evidenceText ?? params.result.errors.flatMap(error => error.evidenceIds ?? []).join(', ');
-  const { promptText, mapping } = preparePromptMapping([failureText, evidence].filter(Boolean).join('\n'), params.shouldAnonymize, identities);
+  const resource = params.result;
+  const containers = [...new Set(resource.errors.flatMap(error => error.container ? [error.container] : []))];
+  const identities = [...(params.identities ?? (params.report ? reportIdentities(params.report) : [])),
+    resource.name, resource.namespace ?? '', resource.parentObject?.split('/').pop() ?? '', ...containers];
+  const { text, ids } = explanationData(params);
+  const { promptText, mapping } = preparePromptMapping(text, params.shouldAnonymize, identities);
   const prompt = buildPrompt({
     failureText: promptText,
     language: params.language,
@@ -324,24 +394,36 @@ export async function explainSingleResult(params: ExplainSingleParams): Promise<
     provider: (params.useCouncil ? 'council/' : 'provider/') + params.backend,
     model,
     language: params.language,
-    failureText: JSON.stringify([prompt, params.result.errors.map(e => [e.fingerprint, e.evidenceIds]), params.shouldAnonymize]),
+    failureText: JSON.stringify([prompt, params.result.errors.map(e => [e.fingerprint, e.evidenceIds]), params.shouldAnonymize,
+      ...(resource.relatedFindingIds?.length ? [ids] : [])]),
   });
 
+  if (!params.noCache) params.onProgress?.('Checking explanation cache…');
   const cached = await tryLoadFromCache(cacheKey, params.noCache);
   if (cached) {
+    resetUsage(params.result, true);
     params.result.details = applyAnonymization(cached, mapping, params.shouldAnonymize);
     return;
   }
 
   let primary: PrimaryExecutionResult;
-  try {
-    const client = await createAIClient(params.backend, params.model, params.customHeaders);
-    primary = await executePrimaryStep(params, promptText, prompt, model, client);
-  } catch {
-    primary = { success: false, degradationReason: 'Selected provider unavailable' };
+  if (params.providerState?.rateLimited) {
+    primary = { success: false, degradationReason: RATE_LIMIT };
+  } else {
+    try {
+      const client = await createAIClient(params.backend, params.model, params.customHeaders, {
+        maxTokens: 1024,
+        temperature: 0.2,
+      });
+      primary = await executePrimaryStep(params, promptText, prompt, model, client);
+    } catch {
+      primary = { success: false, degradationReason: 'Selected provider unavailable' };
+    }
   }
   if (primary.success && primary.response) {
-    const response = sanitizeAuditData(primary.response);
+    const response = sanitizeAuditData(primary.response.replace(/\[E(\d+)\]/g, (_, index) =>
+      ids[Number(index) - 1] ? `[${ids[Number(index) - 1]}]` : '[unverified citation]'
+    ));
     if (params.result.consensus) params.result.consensus = restoreConsensusNames(params.result.consensus, mapping);
     params.result.details = applyAnonymization(response, mapping, params.shouldAnonymize);
     if (!params.noCache) {
@@ -391,6 +473,8 @@ async function explainResults(output: AnalysisOutput, options: AnalysisOptions):
   const explainedIds: string[] = [];
   const results = output.results;
   if (!options.explain || results.length === 0) return explainedIds;
+  const providerState = { rateLimited: false };
+  const findings = new Map(output.findings?.map(f => [f.id, f]));
   const observations = new Map(output.evidence?.map(item => [item.id, item]));
 
   const backend = resolveBackend(options);
@@ -406,10 +490,8 @@ async function explainResults(output: AnalysisOutput, options: AnalysisOptions):
       await explainSingleResult({
         result,
         identities,
-        evidenceText: [...new Set(result.errors.flatMap(error => error.evidenceIds ?? []))].map(id => {
-          const item = observations.get(id);
-          return JSON.stringify([id, item?.outcome, item?.value]);
-        }).join('\n'),
+        findings, providerState, observations,
+        onProgress: options.onProgress,
         backend,
         model: options.model,
         language,
@@ -426,20 +508,27 @@ async function explainResults(output: AnalysisOutput, options: AnalysisOptions):
   return explainedIds;
 }
 
+function safeErrorText(error: Failure) {
+  let text = error.text;
+  for (const pair of [...(error.sensitive ?? [])].sort((a, b) => b.unmasked.length - a.unmasked.length)) {
+    if (pair.unmasked) text = text.split(pair.unmasked).join('[REDACTED]');
+  }
+  return clean(text);
+}
+
 function safeFailureText(result: AnalyzerResult) {
-  return result.errors.map(error => {
-    let text = error.text;
-    for (const pair of [...(error.sensitive ?? [])].sort((a, b) => b.unmasked.length - a.unmasked.length)) {
-      if (pair.unmasked) text = text.split(pair.unmasked).join('[REDACTED]');
-    }
-    return clean(text);
-  }).join('\n');
+  return result.errors.map(safeErrorText).join('\n');
 }
 
 export function reportIdentities(output: AnalysisOutput) {
   const refs = (output.evidence ?? []).map(item => item.subject).concat((output.findings ?? []).flatMap(finding => [finding.subject, ...finding.relatedResources]));
-  return [...new Set(refs.flatMap(ref => ref.runtime === 'kubernetes'
-    ? [ref.name, ref.namespace ?? '', ref.container ?? ''] : [ref.name]))];
+  const containers = (output.evidence ?? []).flatMap(item => {
+    const statuses = item.value?.['status.containerStatuses'];
+    return Array.isArray(statuses) ? statuses.flatMap(cs =>
+      cs && typeof cs === 'object' && 'name' in cs && typeof cs.name === 'string' ? [cs.name] : []) : [];
+  });
+  return [...new Set([...containers, ...refs.flatMap(ref => ref.runtime === 'kubernetes'
+    ? [ref.name, ref.namespace ?? '', ref.container ?? ''] : [ref.name])])];
 }
 
 async function executeCouncilForResults(
@@ -447,6 +536,7 @@ async function executeCouncilForResults(
   options: AnalysisOptions,
   onEvent?: (event: NDJSONEvent) => void,
 ): Promise<void> {
+  const emit = onEvent ?? options.onCouncilEvent;
   const results = output.results;
   const failures = results.filter(result => result.errors.length > 0);
   if (!failures.length || options.signal?.aborted) return;
@@ -464,23 +554,28 @@ async function executeCouncilForResults(
       break;
     }
     try {
+      options.onProgress?.(`Investigating ${result.kind}/${result.name} · ${index + 1}/${failures.length}`);
       const incident = councilIncident(output, result, Boolean(options.anonymize), identities);
+      emit?.({ event: 'analysis_start', analysisId: incident.header.incidentId, timestamp: new Date().toISOString() });
+      emit?.({ event: 'evidence_collected', count: incident.observations.length, ids: incident.header.evidenceIds, timestamp: new Date().toISOString() });
       const consensus = await runAgentCouncilProcess({
-        incident, signal: options.signal, onEvent, failureText: '', context: {},
+        incident, signal: options.signal, onEvent: trackCouncil(result, emit), failureText: '', context: {},
         model, baseUrl, timeoutMs: remainingMs,
       });
       result.consensus = restoreConsensusNames(sanitizeAuditData(consensus), incident.mapping);
       result.details = formatConsensusExplanation(result.consensus);
       result.fallbackStep = 'council';
     } catch (error) {
-      const reason = 'Council process unavailable';
+      if (options.signal?.aborted) return;
+      const reason = error instanceof CouncilError ? error.message : 'Council process unavailable';
+      emit?.({ event: 'error', message: reason, fatal: false, timestamp: new Date().toISOString() });
       logger.warn('Multi-agent council bridge failed: ' + reason);
       result.fallbackReason = reason;
       pendingFallbacks.push(result);
     }
   }
   if (!options.signal?.aborted) {
-    applyCouncilFallbacks(pendingFallbacks, 'Council time budget exhausted');
+    applyCouncilFallbacks(pendingFallbacks, 'Council time budget exhausted. Retry this resource separately');
   }
 }
 
@@ -513,7 +608,8 @@ export async function runAnalysis(options: AnalysisOptions): Promise<AnalysisOut
     output.explanation = {
       status: options.signal?.aborted ? 'cancelled' : ids.length === output.problems ? 'completed' : ids.length ? 'partial' : 'failed',
       engine: output.mode, explainedFindingIds: ids,
-      limitations: ids.length < output.problems ? ['Explanation unavailable for some visible findings'] : [],
+      limitations: output.results.some(row => row.fallbackReason === RATE_LIMIT) ? [RATE_LIMIT]
+        : ids.length < output.problems ? ['Explanation unavailable for some visible findings'] : [],
     };
   }
   if (report) diagnosticReportSchema.parse({ ...report, explanation: output.explanation });
