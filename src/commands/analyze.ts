@@ -2,7 +2,7 @@ import { analyzerProfiles } from '../analyzers/descriptors';
 import { DiagnosticFollowUp } from '../ui/DiagnosticFollowUp';
 import { DiagnosticSession } from '../analysis/diagnostic-session';
 import { readFileSync } from 'node:fs';
-import { Command, Option } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import chalk from 'chalk';
 import { clean } from '../analysis/evidence';
 import { runAnalysis } from '../analysis/analysis';
@@ -59,13 +59,13 @@ const parseCustomHeaders = (
   return result;
 };
 
-const parseCouncilTimeout = (value: string): number => {
-  const timeoutMs = Number(value);
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
-    throw new Error('Council timeout must be a positive whole number of milliseconds');
-  }
-  return timeoutMs;
+const positiveInteger = (message: string) => (value: string): number => {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new InvalidArgumentError(message);
+  return parsed;
 };
+const parseCouncilTimeout = positiveInteger('Council timeout must be a positive whole number of milliseconds');
+const parseMaxConcurrency = positiveInteger('Max concurrency must be a positive whole number');
 
 /**
  * Builds the analysis configuration options from the CLI raw options.
@@ -81,7 +81,7 @@ const buildAnalysisOptions = (options: any, signal: AbortSignal): AnalysisOption
   namespace: options.namespace,
   labelSelector: options.selector,
   output: parseOutput(options.output),
-  maxConcurrency: Number.parseInt(options.maxConcurrency, 10),
+  maxConcurrency: Number(options.maxConcurrency),
   withStats: Boolean(options.withStat),
   withDocs: Boolean(options.withDoc),
   kubeconfig: options.kubeconfig,
@@ -352,7 +352,7 @@ export const registerAnalyzeCommand = (program: Command) => {
     .addOption(new Option('--profile <name>', 'Select a built-in analyzer profile for this scan').choices([...analyzerProfiles]))
     .option('-f, --filter <filter>', 'Analyzer filter to run, such as Pod or Deployment', collectFilter, [])
     .option('-o, --output <format>', 'Output format: text or json', 'text')
-    .option('-m, --max-concurrency <number>', 'Maximum number of analyzers to run concurrently', '10')
+    .option('-m, --max-concurrency <number>', 'Maximum number of analyzers to run concurrently', parseMaxConcurrency, 10)
     .option('-s, --with-stat', 'Print analyzer execution stats')
     .option('--exclusions <file>', 'JSON file of fingerprint, reason and optional expiresAt rules')
     .option('--with-doc', 'Include descriptions from the selected cluster OpenAPI schema')
