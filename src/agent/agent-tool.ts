@@ -21,11 +21,11 @@ export const DelegateToAgentInputSchema = z.object({
     .default(0)
     .describe('Current delegation recursion depth level'),
   input: z
-    .record(z.unknown())
+    .record(z.string(), z.unknown())
     .optional()
     .describe('Optional structured input arguments passed directly to the subagent'),
   context: z
-    .record(z.unknown())
+    .record(z.string(), z.unknown())
     .optional()
     .describe('Optional context parameters (e.g. namespace, clusterContext)'),
 });

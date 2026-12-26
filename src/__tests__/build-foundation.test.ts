@@ -19,7 +19,7 @@ describe('Milestone 1: Build & Foundation (F-01)', () => {
 
       expect(pkg.dependencies).toBeDefined();
       expect(pkg.dependencies['@google/genai']).toBe('^1.30.0');
-      expect(pkg.dependencies['zod']).toBe('^3.25.76');
+      expect(pkg.dependencies['zod']).toBe('^4.6.7');
       expect(pkg.dependencies['diff']).toBe('^8.0.3');
 
       expect(pkg.devDependencies).toBeDefined();
@@ -52,7 +52,7 @@ describe('Milestone 1: Build & Foundation (F-01)', () => {
     it('parses valid objects and rejects invalid structures with ZodError', () => {
       const ToolCallSchema = z.object({
         name: z.string().min(1),
-        args: z.record(z.unknown()),
+        args: z.record(z.string(), z.unknown()),
         timeout: z.number().int().positive().default(5000),
       });
 
