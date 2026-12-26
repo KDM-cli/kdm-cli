@@ -1,3 +1,4 @@
+import { DEFAULT_MODELS } from '../ai/models';
 import { listStart } from './list-window';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
 import { withScreenRecovery } from './components/ScreenBoundary';
@@ -24,20 +25,6 @@ const VALID_BACKENDS = [
   'oci-genai',
 ];
 
-const DEFAULT_MODELS: Record<string, string> = {
-  openai: 'gpt-4o',
-  anthropic: 'claude-3-5-sonnet-latest',
-  ollama: 'llama3.1',
-  'azure-openai': 'gpt-4',
-  cohere: 'command-r-plus',
-  'google-gemini': 'gemini-pro',
-  'google-vertex': 'gemini-pro',
-  'amazon-bedrock': 'anthropic.claude-v2',
-  huggingface: 'mistralai/Mixtral-8x7B-Instruct-v0.1',
-  groq: 'llama3-70b-8192',
-  'ibm-watsonx': 'ibm/granite-13b-instruct-v2',
-  'oci-genai': 'cohere.command-r-plus',
-};
 
 const PROVIDER_NAMES: Record<string, string> = {
   openai: 'OpenAI',
@@ -62,7 +49,7 @@ const parseTemperature = (value: string): number | null => {
   const trimmed = value.trim();
   if (!trimmed) return null;
   const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
+  return parsed >= 0 && parsed <= 2 ? parsed : null;
 };
 
 // --- Child Components to Reduce Main Component Complexity ---
@@ -362,7 +349,7 @@ const AuthDashboardView: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => 
 
     const tempFloat = parseTemperature(wizardValues.temp);
     if (tempFloat === null) {
-      setErrorMsg('Temperature must be a valid number.');
+      setErrorMsg('Temperature must be a number from 0 to 2.');
       return;
     }
 
@@ -405,7 +392,7 @@ const AuthDashboardView: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => 
 
     const tempFloat = parseTemperature(wizardValues.temp);
     if (tempFloat === null) {
-      setErrorMsg('Temperature must be a valid number.');
+      setErrorMsg('Temperature must be a number from 0 to 2.');
       return;
     }
 

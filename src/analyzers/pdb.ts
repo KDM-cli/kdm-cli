@@ -18,6 +18,16 @@ const checkPDBDisruptions = (pdb: k8s.V1PodDisruptionBudget): Failure[] => {
   if (allowed === 0 && current < expected) {
     failures.push({ text: 'PDB allows zero disruptions — evictions are blocked' });
   }
+  const pods = pdb.status?.expectedPods ?? 0;
+  if (allowed === 0 && current >= expected && pods > 0) {
+    // Healthy Pods, but no voluntary eviction can succeed. When the budget needs
+    // every Pod this never clears by itself and blocks node drains.
+    failures.push({
+      code: 'evictions-blocked',
+      severity: expected >= pods ? 'warning' : 'info',
+      text: `PDB allows zero disruptions with ${current}/${pods} pods healthy and ${expected} required — evictions and node drains are blocked`,
+    });
+  }
   if (current < expected) {
     failures.push({ text: `PDB has ${current}/${expected} healthy pods` });
   }

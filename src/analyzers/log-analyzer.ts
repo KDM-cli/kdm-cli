@@ -62,6 +62,15 @@ const analyzeContainerLogs = async (
 };
 
 /**
+ * A container that has never run has no log. Asking for one returns HTTP 400,
+ * which says nothing about the workload or the completeness of the scan.
+ */
+const neverStarted = (pod: k8s.V1Pod, status?: k8s.V1ContainerStatus): boolean =>
+  status
+    ? !!status.state?.waiting && !status.lastState?.terminated && !status.restartCount
+    : pod.status?.phase === 'Pending';
+
+/**
  * Analyzes logs for a single pod.
  * @param pod The pod object to check.
  * @param context Analyzer context options.
@@ -75,6 +84,7 @@ const analyzePodLogs = async (pod: k8s.V1Pod, context: AnalyzerContext): Promise
   for (const container of [...(pod.spec?.initContainers ?? []), ...(pod.spec?.containers ?? [])]) {
     const status = statuses.find((s) => s.name === container.name);
     if (status?.state?.terminated?.exitCode === 0 && !status.restartCount) continue;
+    if (neverStarted(pod, status)) continue;
     for (const previous of status?.restartCount ? [false, true] : [false]) {
       context.signal?.throwIfAborted();
       try {

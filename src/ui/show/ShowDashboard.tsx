@@ -78,9 +78,10 @@ const nodesToRows = (data: k8s.V1Node[]): NodeRow[] =>
     type: TabType.Nodes,
     name: n.metadata?.name || 'Unknown',
     status: n.status?.conditions?.find(c => c.type === 'Ready')?.status === 'True' ? 'Ready' : 'NotReady',
-    role: n.metadata?.labels?.['node-role.kubernetes.io/control-plane']
+    // These labels are normally present with an empty value.
+    role: n.metadata?.labels?.['node-role.kubernetes.io/control-plane'] !== undefined
       ? 'control-plane'
-      : n.metadata?.labels?.['node-role.kubernetes.io/master']
+      : n.metadata?.labels?.['node-role.kubernetes.io/master'] !== undefined
       ? 'master'
       : '<none>',
     internalIp: n.status?.addresses?.find(a => a.type === 'InternalIP')?.address || '-',

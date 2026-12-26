@@ -1,5 +1,6 @@
 import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
+import { DEFAULT_MODELS, answerText, generationSettings, joinText, trimBase } from './models';
 
 /**
  * AI client implementation for Oracle Cloud Infrastructure Generative AI.
@@ -9,7 +10,7 @@ export class OCIGenAIClient implements AIClient {
   private baseUrl = '';
   private apiKey = '';
   private model = '';
-  private temperature = 0.7;
+  private config!: AIProviderConfig;
   private compartmentId = '';
 
   /**
@@ -17,38 +18,39 @@ export class OCIGenAIClient implements AIClient {
    * @param config The provider configuration.
    */
   async configure(config: AIProviderConfig): Promise<void> {
-    this.baseUrl = config.baseUrl ?? 'https://inference.generativeai.us-chicago-1.oci.oraclecloud.com';
+    this.baseUrl = trimBase(config.baseUrl, 'https://inference.generativeai.us-chicago-1.oci.oraclecloud.com');
     this.apiKey = config.password ?? '';
-    this.model = config.model ?? 'cohere.command-r-plus';
-    this.temperature = config.temperature ?? 0.7;
+    this.model = config.model || DEFAULT_MODELS['oci-genai'];
+    this.config = config;
     this.compartmentId = config.customHeaders?.['X-Compartment-Id'] ?? '';
   }
 
   /**
-   * Sends a text generation request to OCI Generative AI.
+   * Sends a chat request to OCI Generative AI. The models that supported generateText are retired.
    * @param prompt The string prompt.
    * @returns AI-generated response text.
    */
   async getCompletion(prompt: string): Promise<string> {
-    const url = `${this.baseUrl}/20231130/actions/generateText`;
+    const url = `${this.baseUrl}/20231130/actions/chat`;
+    const settings = { ...generationSettings(this.config, this.model), isStream: false };
+    const chatRequest = this.model.startsWith('cohere.')
+      ? { apiFormat: 'COHERE', message: prompt, ...settings }
+      : { apiFormat: 'GENERIC', messages: [{ role: 'USER', content: [{ type: 'TEXT', text: prompt }] }], ...settings };
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}`, ...this.config.customHeaders },
       body: JSON.stringify({
         compartmentId: this.compartmentId,
         servingMode: { servingType: 'ON_DEMAND', modelId: this.model },
-        inferenceRequest: {
-          runtimeType: 'COHERE',
-          prompt,
-          temperature: this.temperature,
-          maxTokens: 1024,
-        },
+        chatRequest,
       }),
     });
     if (!response.ok) {
       throw new ProviderHttpError('OCI GenAI', response);
     }
     const data = await response.json() as any;
-    return data.inferenceResponse?.generatedTexts?.[0]?.text ?? '';
+    const reply = data.chatResponse;
+    const choice = reply?.choices?.[0];
+    return answerText('OCI GenAI', reply?.text ?? joinText(choice?.message?.content), reply?.finishReason ?? choice?.finishReason);
   }
 }

@@ -13,6 +13,9 @@ export interface KubernetesClientOptions {
 }
 
 type Clients = { key: string; config: k8s.KubeConfig; apis: Map<Function, unknown> };
+/** Requests outside an analysis have no deadline of their own. A stalled API server must not hang a dashboard. */
+const REQUEST_TIMEOUT_MS = 25000;
+
 const sessions = new WeakMap<object, Clients>();
 let last: Clients | undefined;
 
@@ -34,17 +37,15 @@ function clients(options: KubernetesClientOptions): Clients {
     const cluster = config.getCurrentCluster();
     if (!cluster) throw new Error('Unknown or unconfigured Kubernetes context: ' + (context || '(current)'));
     const signal = clientSession?.signal;
-    if (signal) {
-      // The generated transport forwards RequestContext.getSignal() to fetch.
-      const authenticate = config.applySecurityAuthentication.bind(config);
-      config.applySecurityAuthentication = async request => {
-        const active = transportSignal.getStore() ?? signal;
-        active.throwIfAborted();
-        request.setSignal(active);
-        await authenticate(request);
-        active.throwIfAborted();
-      };
-    }
+    // The generated transport forwards RequestContext.getSignal() to fetch.
+    const authenticate = config.applySecurityAuthentication.bind(config);
+    config.applySecurityAuthentication = async request => {
+      const active = transportSignal.getStore() ?? signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      active.throwIfAborted();
+      request.setSignal(active);
+      await authenticate(request);
+      active.throwIfAborted();
+    };
     if (clientSession?.onResolve) {
       const clusterId = createHash('sha256').update(JSON.stringify([cluster.server, cluster.name])).digest('hex');
       clientSession.onResolve({ context, clusterId });

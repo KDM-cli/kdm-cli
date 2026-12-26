@@ -16,7 +16,7 @@ const collectFilter = (value: string, previous: string[]) => [...previous, value
  * Handler for the serve command in HTTP mode.
  * @param options CLI parsed options.
  */
-async function handleHTTPServe(options: { port: string; backend?: string; filter?: string[] }): Promise<void> {
+async function handleHTTPServe(options: { port: string; http?: boolean; backend?: string; filter?: string[] }): Promise<void> {
   const port = Number(options.port);
   if (!/^\d+$/.test(options.port) || port > 65535) {
     logger.error('Enter an HTTP port from 0 to 65535.');
@@ -24,7 +24,7 @@ async function handleHTTPServe(options: { port: string; backend?: string; filter
     return;
   }
   const config = { port, backend: options.backend, filter: options.filter?.length ? options.filter : undefined };
-  const interactive = process.stdin.isTTY && process.stdout.isTTY;
+  const interactive = !options.http && process.stdin.isTTY && process.stdout.isTTY;
   try {
     if (interactive) {
       await runDashboard(config);
@@ -56,7 +56,7 @@ export const registerServeCommand = (program: Command) => {
     .option('-p, --port <port>', 'HTTP server port', '8080')
     .option('--metrics-port <port>', 'Metrics server port')
     .option('-b, --backend <backend>', 'Default AI backend provider')
-    .option('--http', 'Force HTTP mode (default)')
+    .option('--http', 'Run the HTTP server without the interactive dashboard')
     .option('-f, --filter <filter>', 'Default analyzer filter', collectFilter, [])
     .option('--mcp', 'Start in MCP (Model Context Protocol) mode')
     .action(async (options) => {

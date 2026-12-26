@@ -1,3 +1,4 @@
+import { statusTone } from '../../kubernetes/pod-status';
 import React from 'react';
 import { listStart } from '../list-window';
 import { Box, Text, useWindowSize } from 'ink';
@@ -11,11 +12,7 @@ interface ResourceTableProps {
 }
 
 const statusColor = (status: string): string => {
-  const lower = status.toLowerCase();
-  if (lower === 'running') return 'green';
-  if (lower === 'crashloopbackoff' || lower === 'error' || lower === 'failed') return 'red';
-  if (lower === 'pending' || lower === 'waiting') return 'yellow';
-  return 'white';
+  return { healthy: 'green', pending: 'yellow', failing: 'red' }[statusTone(status)];
 };
 
 interface CellValue { text: string; color?: string }

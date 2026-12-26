@@ -16,6 +16,25 @@ const getCustomAnalyzers = (): CustomAnalyzerConfig[] =>
   (getConfig() as any).customAnalyzers ?? [];
 
 /**
+ * Loads saved custom analyzers into the registry. Each command runs in a new
+ * process, so without this `kdm analyze -f <name>` cannot find them.
+ */
+export function registerSavedAnalyzers(): void {
+  let saved: CustomAnalyzerConfig[];
+  try {
+    saved = getCustomAnalyzers();
+  } catch {
+    return; // Commands that need the configuration report why it cannot be read.
+  }
+  if (!Array.isArray(saved)) return;
+  for (const config of saved) {
+    if (typeof config?.name === 'string' && config.name && !registry.has(config.name)) {
+      registry.register(createCustomAnalyzer(config));
+    }
+  }
+}
+
+/**
  * Persists custom analyzer configurations to the store.
  * @param analyzers Array of custom analyzer configs.
  */

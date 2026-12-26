@@ -145,7 +145,8 @@ export const diagnosticReportSchema = z.object({
       || report.counts.visible !== report.findings.length - suppressed) issue('Finding counts are inconsistent');
   for (const item of report.evidence) {
     if (!inScope(item.subject, report.request.scope)) issue('Evidence belongs to another runtime/cluster');
-    if (report.coverage.status === 'complete' && !['available', 'empty'].includes(item.outcome)) {
+    // not_found is a definitive answer. A missing object the scan needed is reported as a limitation.
+    if (report.coverage.status === 'complete' && !['available', 'empty', 'not_found'].includes(item.outcome)) {
       issue('Unavailable evidence cannot claim complete coverage');
     }
   }

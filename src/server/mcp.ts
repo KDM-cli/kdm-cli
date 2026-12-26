@@ -102,12 +102,16 @@ function createGetResourceIssuesTool(): MCPTool {
       type: 'object',
       properties: {
         kind: { type: 'string', description: 'Resource kind (e.g., Pod, Deployment)' },
+        name: { type: 'string', description: 'Resource name. Omit to check every resource of this kind' },
         namespace: { type: 'string', description: 'Namespace to check' },
       },
       required: ['kind'],
     },
     handler: async (args: any) => {
-      const result = await runAnalysis(adapterOptions({ filters: [args.kind], namespace: args.namespace }));
+      const result = await runAnalysis(adapterOptions({
+        ...(args.name ? { targetResource: `${args.kind}/${args.name}` } : { filters: [args.kind] }),
+        namespace: args.namespace,
+      }));
       return result;
     },
   };
@@ -145,18 +149,23 @@ async function handleMCPMessage(
   line: string,
   toolMap: Map<string, MCPTool>,
 ): Promise<void> {
+  let id: unknown = null;
+  let parsed = false;
   try {
     const msg = JSON.parse(line);
+    parsed = true;
+    if (!msg || typeof msg !== 'object') throw new Error('Invalid request');
     if (!Object.prototype.hasOwnProperty.call(msg, 'id')) {
       return;
     }
+    id = msg.id;
     const response = await dispatchMCPRequest(msg, toolMap);
     process.stdout.write(JSON.stringify(response) + '\n');
   } catch (error) {
     const errorResponse = {
       jsonrpc: '2.0',
-      error: { code: -32603, message: (error as Error).message },
-      id: null,
+      error: { code: parsed ? -32603 : -32700, message: (error as Error).message },
+      id,
     };
     process.stdout.write(JSON.stringify(errorResponse) + '\n');
   }
@@ -192,7 +201,8 @@ async function dispatchMCPRequest(
   if (msg.method === 'tools/call') {
     return buildToolCallResponse(msg, toolMap);
   }
-  return { jsonrpc: '2.0', result: {}, id: msg.id };
+  if (msg.method === 'ping') return { jsonrpc: '2.0', result: {}, id: msg.id };
+  return { jsonrpc: '2.0', error: { code: -32601, message: `Method not found: ${msg.method}` }, id: msg.id };
 }
 
 /**

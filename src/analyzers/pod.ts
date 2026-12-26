@@ -1,9 +1,11 @@
-import { inspect, warning } from './inspect';
+import { attempt, inspect, warning } from './inspect';
+import { jobSucceeded } from './job';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
-import { listPods } from '../kubernetes/resources';
+import { listJobs, listPods } from '../kubernetes/resources';
 
 const RESTART_WARNING_THRESHOLD = 3;
+const INIT_WARNING_MINUTES = 5;
 const WAITING_FAILURE_REASONS = new Set([
   'CrashLoopBackOff',
   'ImagePullBackOff',
@@ -66,9 +68,10 @@ const checkPodScheduling = (pod: k8s.V1Pod): Failure[] => {
  * Validates the state of a single container status, checking for waiting failures,
  * readiness, and restart count threshold breaches.
  * @param status The container status object.
+ * @param runsToCompletion True for an init container that is expected to exit.
  * @returns Array of failures found.
  */
-const checkSingleContainerState = (status: k8s.V1ContainerStatus): Failure[] => {
+const checkSingleContainerState = (status: k8s.V1ContainerStatus, runsToCompletion = false): Failure[] => {
   const failures: Failure[] = [];
   const waiting = status.state?.waiting;
   if (waiting?.reason && WAITING_FAILURE_REASONS.has(waiting.reason)) {
@@ -99,7 +102,16 @@ const checkSingleContainerState = (status: k8s.V1ContainerStatus): Failure[] => 
         (state.finishedAt ? ' at ' + new Date(state.finishedAt).toISOString() : ''),
     });
   }
-  if (!status.ready && !terminated && !failures.length) {
+  const startedAt = status.state?.running?.startedAt;
+  if (runsToCompletion && status.state?.running) {
+    // An init container is never ready while it works. Report it only when it looks stuck.
+    const minutes = startedAt ? Math.floor((Date.now() - new Date(startedAt).getTime()) / 60000) : 0;
+    if (minutes >= INIT_WARNING_MINUTES) {
+      failures.push({ code: 'init-running', severity: 'warning',
+        text: `Init container ${status.name} has not finished after ${minutes} minutes` });
+    }
+  } else if (!status.ready && !terminated && !failures.length && waiting?.reason !== 'PodInitializing') {
+    // PodInitializing only means an init container is still being handled. That one is checked separately.
     failures.push({ text: `Container ${status.name} is not ready` });
   }
 
@@ -117,9 +129,13 @@ const checkSingleContainerState = (status: k8s.V1ContainerStatus): Failure[] => 
  */
 const checkContainerStates = (pod: k8s.V1Pod): Failure[] => {
   if (pod.status?.phase === 'Succeeded') return [];
-  return [...(pod.status?.initContainerStatuses ?? []), ...(pod.status?.containerStatuses ?? [])].flatMap(
-    checkSingleContainerState,
+  const sidecars = new Set(
+    (pod.spec?.initContainers ?? []).filter((c) => c.restartPolicy === 'Always').map((c) => c.name),
   );
+  return [
+    ...(pod.status?.initContainerStatuses ?? []).flatMap((s) => checkSingleContainerState(s, !sidecars.has(s.name))),
+    ...(pod.status?.containerStatuses ?? []).flatMap((s) => checkSingleContainerState(s)),
+  ];
 };
 
 /**
@@ -134,6 +150,18 @@ const getPodFailures = (pod: k8s.V1Pod): Failure[] => [
 ];
 
 /**
+ * A Job keeps the Pods of failed attempts after a retry succeeds. Those are history, not a current problem.
+ * When the Job cannot be read, the Pod failure is still reported.
+ */
+async function isSupersededAttempt(pod: k8s.V1Pod, context: AnalyzerContext): Promise<boolean> {
+  if (pod.status?.phase !== 'Failed') return false;
+  const owner = pod.metadata?.ownerReferences?.find((ref) => ref.kind === 'Job' && ref.controller);
+  if (!owner) return false;
+  const jobs = await attempt(context, 'Job/' + owner.name, () => listJobs(context));
+  return Boolean(jobs?.some((job) => job.metadata?.uid === owner.uid && jobSucceeded(job)));
+}
+
+/**
  * Analyzer implementation focused on Kubernetes Pods.
  */
 export const PodAnalyzer: Analyzer = {
@@ -145,10 +173,15 @@ export const PodAnalyzer: Analyzer = {
       'Pod',
       pods,
       (pod) => getPodFailures(pod),
-      (p, c, e) =>
-        p.status?.phase !== 'Succeeded' && (e.length || p.status?.phase === 'Pending') && c.reads
-          ? warning('Pod', p, c, e)
-          : Promise.resolve(),
+      async (p, c, e) => {
+        if (await isSupersededAttempt(p, c)) {
+          e.length = 0;
+          return;
+        }
+        if (p.status?.phase !== 'Succeeded' && (e.length || p.status?.phase === 'Pending') && c.reads) {
+          await warning('Pod', p, c, e);
+        }
+      },
     );
   },
 };

@@ -51,16 +51,20 @@ const checkJobBackoffLimit = (job: k8s.V1Job): Failure[] => {
   return [];
 };
 
-function jobFailures(job: k8s.V1Job): Failure[] {
+/** True when the Job reached its goal, whatever happened to earlier attempts. */
+export function jobSucceeded(job: k8s.V1Job): boolean {
   const conditions = job.status?.conditions ?? [];
-  const succeeded = conditions.some(condition =>
+  return conditions.some(condition =>
     condition.status === 'True' && ['Complete', 'SuccessCriteriaMet'].includes(condition.type)
   ) || (
     (job.status?.succeeded ?? 0) >= (job.spec?.completions ?? 1) &&
     !job.status?.active &&
     !conditions.some(condition => condition.type === 'Failed' && condition.status === 'True')
   );
-  if (succeeded) return [];
+}
+
+function jobFailures(job: k8s.V1Job): Failure[] {
+  if (jobSucceeded(job)) return [];
 
   const failures = [...checkJobStatus(job), ...checkJobConditions(job), ...checkJobBackoffLimit(job)];
   if (job.spec?.suspend) {

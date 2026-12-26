@@ -15,6 +15,7 @@ import { GroqAIClient } from './groq';
 import { IBMWatsonxAIClient } from './ibm-watsonx';
 import { OCIGenAIClient } from './oci-genai';
 import { getAIConfig } from '../config/store';
+import { DEFAULT_MODELS, spendsTokensThinking } from './models';
 
 const CLIENT_MAPPING: Record<string, new () => AIClient> = {
   openai: OpenAIAIClient,
@@ -84,11 +85,12 @@ export async function createAIClient(
 
   const client = new ClientClass();
   const activeConfig = resolveAIProviderConfig(backendName) || { name: backendName, model: '' };
+  const resolvedModel = model || activeConfig.model || DEFAULT_MODELS[client.name] || '';
   await client.configure({
     ...activeConfig,
     model: model || activeConfig.model,
     customHeaders: { ...activeConfig.customHeaders, ...headers },
-    maxTokens: activeConfig.maxTokens ?? defaults?.maxTokens,
+    maxTokens: activeConfig.maxTokens ?? (spendsTokensThinking(resolvedModel) ? undefined : defaults?.maxTokens),
     temperature: activeConfig.temperature ?? defaults?.temperature,
   });
   return client;

@@ -6,8 +6,9 @@ import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import TextInput from 'ink-text-input';
 import { getRunningPods, PodData } from '../kubernetes/pods';
 import { getRunningContainers, ContainerData } from '../docker/containers';
-import { getK8sApi } from '../kubernetes/client';
-import { getDockerClient } from '../docker/client';
+import { describeError } from '../analysis/evidence';
+import { readContainerLogs, readPodLogs } from './workload-logs';
+import { REFRESH_STALE_MS } from './refresh';
 import chalk from 'chalk';
 import { triggerBack, triggerExit } from './navigation-utils';
 
@@ -41,9 +42,10 @@ const colorizeLine = (line: string): string => {
   return line;
 };
 
-const findContainerMatch = (containers: ContainerData[], name: string): SelectorResource | null => {
+const findContainerMatch = (containers: ContainerData[], name: string, by: 'name' | 'id'): SelectorResource | null => {
   const found = containers.find(c =>
-    c.id.startsWith(name) || c.name === name || c.name.replace(/^\//, '') === name
+    by === 'id' ? c.id.startsWith(name) || (name.length > c.id.length && name.startsWith(c.id))
+      : c.name === name || c.name.replace(/^\//, '') === name
   );
   if (!found) return null;
   return {
@@ -75,13 +77,14 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
   const [resources, setResources] = useState<SelectorResource[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [loadingResources, setLoadingResources] = useState(!initialName);
+  const [loadingResources, setLoadingResources] = useState(true);
 
   // Stage 2: Log Viewer state
   const [selectedResource, setSelectedResource] = useState<SelectorResource | null>(null);
   const [rowsFromEnd, setRowsFromEnd] = useState(0);
-  const [logError, setLogError] = useState(false);
+  const [logError, setLogError] = useState('');
   const logRequest = React.useRef(0);
+  const logStartedAt = React.useRef(0);
   const [logsLines, setLogsLines] = useState<string[]>([]);
   const [streaming, setStreaming] = useState(true);
   const [showTimestamps, setShowTimestamps] = useState(true);
@@ -90,11 +93,14 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
   const [searchMode, setSearchMode] = useState(false);
   const [logSearchQuery, setLogSearchQuery] = useState('');
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
+  // The view stays on the current match until the user pages away from it.
+  const [followMatch, setFollowMatch] = useState(true);
 
   const timestampRegex = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s*)/i;
 
   // Fetch pods and containers for selector
   const [readError, setReadError] = useState('');
+  const [notFound, setNotFound] = useState('');
   const fetchResources = async () => {
     try {
       const [podsResult, containersResult] = await Promise.allSettled([
@@ -147,19 +153,17 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
 
       let match: SelectorResource | null = null;
 
-      if (containersResult.status === 'fulfilled') {
-        match = findContainerMatch(containersResult.value, name);
-      }
-
-      if (!match && podsResult.status === 'fulfilled') {
-        match = findPodMatch(podsResult.value, name);
-      }
+      // Names such as "db" and "cafe" are also valid container ID prefixes. Exact names come first.
+      const found = containersResult.status === 'fulfilled' ? containersResult.value : [];
+      match = findContainerMatch(found, name, 'name')
+        ?? (podsResult.status === 'fulfilled' ? findPodMatch(podsResult.value, name) : null)
+        ?? findContainerMatch(found, name, 'id');
 
       if (match) {
         setSelectedResource(match);
       } else {
         // Fallback to selector
-        setLoadingResources(true);
+        setNotFound(`No pod or container named "${name}" was found. Select one below.`);
         await fetchResources();
       }
     } catch {
@@ -178,31 +182,21 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
   // Fetch/stream logs
   const fetchLogs = async (res: SelectorResource) => {
     const id = ++logRequest.current;
+    logStartedAt.current = Date.now();
     try {
-      let output = '';
-      if (res.type === 'pod') {
-        const api = getK8sApi();
-        output = await api.readNamespacedPodLog({
-          name: res.name,
-          namespace: res.data.namespace,
-          tailLines: 100,
-        });
-      } else {
-        const docker = getDockerClient();
-        const logsBuf = await docker.getContainer(res.data.id).logs({
-          stdout: true,
-          stderr: true,
-          tail: 100,
-        });
-        output = String(logsBuf);
-      }
-      
-      const lines = output.split('\n').filter(l => l.trim().length > 0);
+      // Timestamps are always requested. The t key hides them.
+      const options = { tail: 100, timestamps: true };
+      const output = res.type === 'pod'
+        ? await readPodLogs(res.name, res.data.namespace, options)
+        : await readContainerLogs(res.data.id, options);
+      const lines = String(output ?? '').split('\n').filter(l => l.trim().length > 0);
       if (id !== logRequest.current) return;
-      setLogError(false);
+      setLogError('');
       setLogsLines(lines);
     } catch (err) {
-      if (id === logRequest.current) setLogError(true);
+      if (id === logRequest.current) setLogError(describeError(err).split('\n')[0].slice(0, 200));
+    } finally {
+      if (id === logRequest.current) logStartedAt.current = 0;
     }
   };
 
@@ -214,6 +208,7 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
     if (!streaming) return () => { logRequest.current++; };
 
     const interval = setInterval(() => {
+      if (Date.now() - logStartedAt.current < REFRESH_STALE_MS) return;
       void fetchLogs(selectedResource);
     }, 2000);
 
@@ -268,7 +263,12 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
     }
 
     if (key.ctrl && lowerInput === 'r') {
-      if (selectedResource) void fetchLogs(selectedResource); else void fetchResources();
+      if (selectedResource) void fetchLogs(selectedResource);
+      else {
+        // The search box also receives this key. Undo the "r" it just typed.
+        setSearchQuery(searchQuery);
+        void fetchResources();
+      }
       return;
     }
 
@@ -297,7 +297,10 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
     }
 
     if (key.pageUp || key.pageDown) {
-      setRowsFromEnd(old => Math.max(0, Math.min(Math.max(0, logsLines.length - pageSize), old + (key.pageUp ? pageSize : -pageSize))));
+      const lastStart = Math.max(0, logsLines.length - pageSize);
+      const next = Math.max(0, Math.min(lastStart, logStart + (key.pageUp ? -pageSize : pageSize)));
+      setRowsFromEnd(lastStart - next);
+      setFollowMatch(false);
       return;
     }
     // Log Viewer Mode keys
@@ -306,7 +309,7 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
       if (!initialName) {
         setSelectedResource(null);
         setRowsFromEnd(0);
-        setLogError(false);
+        setLogError('');
         setLogsLines([]);
         setLogSearchQuery('');
         setSearchMode(false);
@@ -329,11 +332,13 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
     if (input === '/') {
       setSearchMode(true);
       setLogSearchQuery('');
+      setFollowMatch(true);
       return;
     }
 
     if (lowerInput === 'n') {
       if (matchedLineIndices.length > 0) {
+        setFollowMatch(true);
         if (key.shift) {
           // N: Previous match
           setCurrentMatchIndex(prev => (prev - 1 + matchedLineIndices.length) % matchedLineIndices.length);
@@ -347,7 +352,7 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
   });
 
   const match = matchedLineIndices[currentMatchIndex];
-  const logStart = match !== undefined
+  const logStart = match !== undefined && followMatch
     ? listStart(match, logsLines.length, pageSize)
     : Math.max(0, logsLines.length - pageSize - rowsFromEnd);
 
@@ -364,6 +369,7 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
             placeholder="type to filter..."
           />
         </Box>
+        {notFound && <Text color="yellow">{notFound}</Text>}
         {readError && <Text color="yellow">{readError}</Text>}
         <Box flexDirection="column">
           {loadingResources ? (
@@ -440,7 +446,7 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
         )}
       </Box>
 
-      {logError && <Text color="yellow">Failed to stream logs. Check workload access. Ctrl+R to retry.</Text>}
+      {logError && <Text color="yellow">Failed to stream logs. {logError}. Ctrl+R to retry.</Text>}
       <Box flexDirection="column">
         {logsLines.length === 0 ? (
           <Text color="gray">{logError ? 'No log lines available.' : 'Waiting for logs...'}</Text>

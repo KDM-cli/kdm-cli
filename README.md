@@ -238,7 +238,7 @@ KDM rechecks the target and uses a conditional JSON Patch. It waits up to 90 sec
 
 JSON reports include `findings`, `evidence` and the existing `results`. Match a finding's `evidenceIds` to evidence records to see the observed resource, source, time interval and collection outcome. Custom analyzer assertions are marked `analyzerReported`. A standalone scan without a resolved cluster uses `unverified` for its cluster identity.
 
-Scans check API discovery and share reads within one run. The defaults allow 1,000 API calls, 15 seconds per call, 120 seconds per scan, 64 KiB per container log and 1 MiB for retained data and evidence. Denied reads and truncation reduce coverage.
+Scans check API discovery and share reads within one run. The defaults allow 1,000 API calls, 15 seconds per call, 120 seconds per scan, 64 KiB per container log, 16 MiB of report evidence and 256 MiB of resources held in memory. Denied reads and truncation reduce coverage.
 
 JSON reports include `mode` and `coverage.status`. Check coverage before interpreting the workload count. A partial, failed or cancelled scan can have zero findings and still return the legacy status `ProblemDetected`. Noninteractive scans exit with 0 for complete coverage, 1 for partial or failed collection and 130 for cancellation.
 
@@ -247,7 +247,7 @@ JSON reports include `mode` and `coverage.status`. Check coverage before interpr
 | Option | Method | Description |
 |--------|--------|-------------|
 | `--multi-agent` | CLI Flag | Enables Multi-Agent Council for `kdm analyze` |
-| `--model <model>` | CLI Flag | Overrides model (e.g. `llama3.1`, `qwen2.5-coder`, `gemini-2.5-flash`) |
+| `--model <model>` | CLI Flag | Overrides model (e.g. `llama3.1`, `qwen2.5-coder`, `gemini-3.8-flash`) |
 | `--council-timeout <ms>` | CLI Flag | Overrides Python council timeout in milliseconds (default `120000`) |
 | `--export-audit <path>` | CLI Flag | Exports redacted Markdown or JSON incident audit report |
 | `multi_agent: true` | Config Store | Prefer council when explaining findings |
@@ -286,7 +286,7 @@ Restoring the pause affects future rollout activity. Pods already replaced retai
 Manage AI backend settings and credentials. KDM supports **14** configured AI backends (`openai`, `ollama`, `anthropic`, `noop`, `customrest`, `azure-openai`, `cohere`, `google-gemini`, `google-vertex`, `amazon-bedrock`, `huggingface`, `groq`, `ibm-watsonx`, `oci-genai`), plus modern Google GenAI (`@google/genai`, aliased as `google-genai` / `gemini`).
 
 ```bash
-kdm auth add -b openai -m gpt-4o -p <key>             # Configure OpenAI gpt-4o with API key
+kdm auth add -b openai -m gpt-6-luna -p <key>         # Configure OpenAI gpt-6-luna with API key
 kdm auth add -b google-gemini -m gemini-2.5-flash -p <key> # Configure Gemini
 kdm auth add -b ollama -m llama3.1                   # Configure local Ollama llama3.1
 kdm auth list                                        # List configured AI backends and settings
@@ -389,7 +389,7 @@ KDM stores configuration locally using the [`conf`](https://github.com/sindresor
 | Variable | Description |
 |----------|-------------|
 | `GEMINI_API_KEY`, `GOOGLE_GENAI_API_KEY`, `GOOGLE_API_KEY` | API key lookup order for `GoogleGenAIClient` (`@google/genai`) |
-| `KDM_MULTI_AGENT` | Set `true` to prefer the council when requesting explanations without an explicit backend |
+| `KDM_MULTI_AGENT` | Set `true` or `1` to prefer the council when requesting explanations without an explicit backend |
 | `KDM_COUNCIL_TIMEOUT_MS` | Override Python Multi-Agent Council timeout in milliseconds (default `120000`) |
 | `KDM_ALLOW_LOCAL_AGENTS` | Set `1` or `true` in local dev to allow CWD `agents/council.py` resolution |
 | `KDM_SMTP_PASSWORD` | SMTP password (must be set at runtime; never stored in config) |

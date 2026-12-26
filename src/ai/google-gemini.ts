@@ -1,6 +1,7 @@
 import type { TokenUsage } from './types';
 import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
+import { DEFAULT_MODELS, answerText, generationSettings, joinText } from './models';
 
 /**
  * AI client implementation for Google Gemini API.
@@ -12,6 +13,7 @@ export class GoogleGeminiAIClient implements AIClient {
   private model = '';
   private temperature = 0.7;
   private customHeaders?: Record<string, string>;
+  private config!: AIProviderConfig;
 
   /**
    * Configures the Google Gemini client with API credentials.
@@ -23,9 +25,10 @@ export class GoogleGeminiAIClient implements AIClient {
     }
     this.baseUrl = config.baseUrl ? config.baseUrl.replace(/\/+$/, '') : 'https://generativelanguage.googleapis.com';
     this.apiKey = config.password;
-    this.model = config.model ?? 'gemini-pro';
+    this.model = config.model || DEFAULT_MODELS['google-gemini'];
     this.temperature = config.temperature ?? 0.7;
     this.customHeaders = config.customHeaders;
+    this.config = config;
   }
 
   /**
@@ -35,6 +38,7 @@ export class GoogleGeminiAIClient implements AIClient {
    */
   async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const url = `${this.baseUrl}/v1beta/models/${this.model}:generateContent`;
+    const settings = generationSettings(this.config, this.model);
     const response = await fetch(url, {
       method: 'POST',
       headers: {
@@ -44,7 +48,7 @@ export class GoogleGeminiAIClient implements AIClient {
       },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: this.temperature },
+        generationConfig: { ...settings, maxTokens: undefined, maxOutputTokens: settings.maxTokens },
       }),
     });
     if (!response.ok) {
@@ -53,7 +57,7 @@ export class GoogleGeminiAIClient implements AIClient {
     const data = (await response.json()) as any;
     const usage = data.usageMetadata;
     onUsage?.({ input: usage?.promptTokenCount, output: usage?.candidatesTokenCount, total: usage?.totalTokenCount });
-    return data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+    return answerText('Google Gemini', joinText(data.candidates?.[0]?.content?.parts), data.candidates?.[0]?.finishReason);
   }
 
   /**

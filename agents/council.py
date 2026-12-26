@@ -190,6 +190,15 @@ def resolve_model(
     return model_name
 
 
+def request_timeout_seconds() -> float:
+    """Allow one model reply the whole council budget. The parent process enforces the deadline."""
+    try:
+        budget = int(os.environ.get("KDM_COUNCIL_TIMEOUT_MS", ""))
+    except ValueError:
+        budget = 0
+    return budget / 1000 if budget > 0 else 90.0
+
+
 class AgentCouncil:
     """Multi-agent SRE diagnostic council coordinating domain specialists and synthesis.
 
@@ -220,6 +229,7 @@ class AgentCouncil:
         self.base_url = base_url
         self.model = model
         self._client = client
+        self.request_timeout = request_timeout_seconds()
         self.rule_engine = rule_engine if rule_engine is not None else RuleEngine()
         self.config = config if config is not None else load_agents_config(config_path)
 
@@ -227,7 +237,7 @@ class AgentCouncil:
     def client(self):
         if self._client is None:
             import ollama
-            self._client = ollama.Client(host=self.base_url, timeout=20)
+            self._client = ollama.Client(host=self.base_url, timeout=self.request_timeout)
         return self._client
 
     def resolve_model(self, role: str = "default") -> str:
@@ -262,7 +272,7 @@ class AgentCouncil:
             target_name = ""
             if bundle.target:
                 target_name = bundle.target.workload_name or bundle.target.container_name
-            diagnosis = ConsensusDiagnosis.from_rule_match(primary_match, target_name=target_name)
+            diagnosis = ConsensusDiagnosis.from_rule_match(primary_match, target_name=target_name, target=bundle.target)
             if emit_events:
                 emit_event("complete", {"consensus": diagnosis.to_dict()})
             return diagnosis

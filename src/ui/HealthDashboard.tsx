@@ -7,6 +7,8 @@ import { getRunningPods, PodData } from '../kubernetes/pods';
 import { getRunningContainers, ContainerData, formatDockerBytes } from '../docker/containers';
 import { getK8sClusterStats } from '../kubernetes/pods';
 import { getDockerSystemStats } from '../docker/containers';
+import { statusTone } from '../kubernetes/pod-status';
+import { REFRESH_STALE_MS } from './refresh';
 import { triggerBack, triggerExit } from './navigation-utils';
 
 export interface HealthDashboardProps {
@@ -28,7 +30,7 @@ interface SelectableItem {
 
 function WorkloadInlineInspection({ item }: { item: SelectableItem }) {
   const isPod = item.type === 'pod';
-  const action = item.status === 'ImagePullBackOff'
+  const action = /ImagePull/.test(item.status)
     ? 'Check the image name, tag and registry credentials.'
     : isPod ? 'Check pod events and recent logs.' : 'Check the container logs and exit status.';
   return (
@@ -60,8 +62,8 @@ const WorkloadListItem: React.FC<{
     );
   }
 
-  const pending = item.status === 'Pending' || item.status === 'restarting';
-  const healthy = ['Running', 'running', 'Succeeded'].includes(item.status);
+  const pending = statusTone(item.status) === 'pending';
+  const healthy = statusTone(item.status) === 'healthy';
   const color = healthy ? 'green' : pending ? 'yellow' : 'red';
   return (
     <Box flexDirection="column">
@@ -191,8 +193,10 @@ const HealthDashboardView: React.FC<HealthDashboardProps> = ({
 
   const [readError, setReadError] = useState('');
   const request = React.useRef(0);
+  const startedAt = React.useRef(0);
   const fetchData = async () => {
     const id = ++request.current;
+    startedAt.current = Date.now();
     const showK8s = target === 'all' || target === 'pods';
     const showDocker = target === 'all' || target === 'containers';
 
@@ -204,6 +208,7 @@ const HealthDashboardView: React.FC<HealthDashboardProps> = ({
     ]);
 
     if (id !== request.current) return;
+    startedAt.current = 0;
     const missing = [
       podsRes.status === 'rejected' && 'Pods', containersRes.status === 'rejected' && 'containers',
       showK8s && (k8sStatsRes.status === 'rejected' || !k8sStatsRes.value || k8sStatsRes.value.source === 'N/A') && 'Kubernetes metrics',
@@ -224,6 +229,7 @@ const HealthDashboardView: React.FC<HealthDashboardProps> = ({
   useEffect(() => {
     if (!watch) return;
     const intervalId = setInterval(() => {
+      if (Date.now() - startedAt.current < REFRESH_STALE_MS) return;
       void fetchData();
     }, interval * 1000);
     return () => clearInterval(intervalId);

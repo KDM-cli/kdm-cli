@@ -17,8 +17,15 @@ export const SENSITIVE_KEY_PATTERN = /(?:password|secret|key|token|auth|bearer)/
  * Patterns matching sensitive secrets embedded inside text strings.
  */
 const PRIVATE_KEY_PATTERN = /-----BEGIN[ A-Z0-9_-]*PRIVATE KEY-----[\s\S]*?-----END[ A-Z0-9_-]*PRIVATE KEY-----/gi;
-const AUTH_HEADER_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
-const KV_SECRET_PATTERN = /\b((?:password|secret|token|api_key|apiKey|bearer)\s*[:=]\s*)([^\s,"'&]+)/gi;
+// Registry and API errors use these words in plain sentences ("no basic auth credentials",
+// "authorization: server message: ..."). Only this fixed vocabulary is left readable.
+const AUTH_PROSE = '(?!(?:auth|authentication|authorization|credentials?|tokens?|challenge|scheme)(?![A-Za-z0-9._~+/=-]))';
+const STATUS_PROSE = '(?!(?<=:\\s+)(?:server|unexpected|invalid|expired|missing|failed|denied|required|unauthorized)(?=[\\s:,;]|$))';
+const AUTH_HEADER_PATTERN = new RegExp(`\\b(Bearer|Basic)\\s+${AUTH_PROSE}[A-Za-z0-9._~+/=-]+`, 'gi');
+const INLINE_SECRET_PATTERN = new RegExp(
+  `(["']?(?:authorization|password|passwd|secret|token|api[-_]?key)["']?\\s*[:=]\\s*)${STATUS_PROSE}(?:"[^"]*"|'[^']*'|(?:(Bearer|Basic)\\s+)?[^\\s,;&]+)`, 'gi');
+const KV_SECRET_PATTERN = new RegExp(
+  `\\b((?:password|secret|token|api_key|apiKey|bearer)\\s*[:=]\\s*)${STATUS_PROSE}([^\\s,"'&]+)`, 'gi');
 
 /**
  * Target workload descriptor for incident post-mortem analysis.
@@ -143,7 +150,7 @@ function sanitizeString(val: string): string {
   return val
     .replace(PRIVATE_KEY_PATTERN, REDACTED_PLACEHOLDER)
     .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
-    .replace(/(["']?(?:authorization|password|passwd|secret|token|api[-_]?key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|(?:(Bearer|Basic)\s+)?[^\s,;&]+)/gi, (_match, prefix, scheme) =>
+    .replace(INLINE_SECRET_PATTERN, (_match, prefix, scheme) =>
       prefix + (scheme ? scheme + ' ' : '') + REDACTED_PLACEHOLDER)
     .replace(AUTH_HEADER_PATTERN, `$1 ${REDACTED_PLACEHOLDER}`)
     .replace(KV_SECRET_PATTERN, `$1${REDACTED_PLACEHOLDER}`);

@@ -15,5 +15,7 @@ export const adapterSchema = z.object({
 export function adapterOptions(input: unknown, defaults: { backend?: string; filters?: string[] } = {}) {
   const request = adapterSchema.parse(input);
   parseTarget(request.targetResource);
+  // A server-wide default filter must not override a profile or resource the caller asked for.
+  if (request.profile || request.targetResource) defaults = { ...defaults, filters: undefined };
   return { ...defaults, ...request, output: 'json' as const };
 }

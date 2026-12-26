@@ -11,7 +11,7 @@ import { resolveRequest } from './request';
 import { selectTarget, subjectKind, targetApiVersion } from './targets';
 import type { AnalysisOptions, AnalysisOutput, DiagnosticEvidence } from './types';
 import { interruptible } from '../kubernetes/deadline';
-import { EvidenceStore, describeError, compare } from './evidence';
+import { EvidenceStore, describeError, compare, isConclusive } from './evidence';
 import { normalize, type Batch } from './normalize';
 
 export async function scan(
@@ -29,7 +29,7 @@ export async function scan(
   const checks: DiagnosticCoverage['checks'] = [];
   let bound: DiagnosticRequest | undefined;
   const evidence = new EvidenceStore(() => bound?.scope.runtime === 'kubernetes' ? bound.scope.clusterId : 'unverified',
-    request.limits.maxEvidenceBytes);
+    request.limits.maxEvidenceBytes, request.limits.maxCacheBytes);
   const parents: DiagnosticEvidence[] = [];
   let namespaceQueried = false;
   let namespaceObserved = false;
@@ -186,7 +186,7 @@ export async function scan(
   }
   errors.sort();
   const observations = evidence.values();
-  if (!errors.length && observations.some(item => !['available', 'empty'].includes(item.outcome))) {
+  if (!errors.length && observations.some(item => !isConclusive(item.outcome))) {
     errors.push('One or more collection requests were unsuccessful');
   }
   const incomplete = errors.length > 0;

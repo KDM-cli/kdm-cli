@@ -1,6 +1,6 @@
 import { ScrollViewport } from './components/ScrollViewport';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
-import { clean } from '../analysis/evidence';
+import { clean, describeError } from '../analysis/evidence';
 import { listStart } from './list-window';
 import { withScreenRecovery } from './components/ScreenBoundary';
 import { runAnalysis } from '../analysis/analysis';
@@ -13,13 +13,16 @@ import { getK8sApi } from '../kubernetes/client';
 import { getDockerClient } from '../docker/client';
 import { createAIClient } from '../ai/factory';
 import { getAIConfig } from '../config/store';
+import { statusTone } from '../kubernetes/pod-status';
+import { readContainerLogs, readPodLogs } from './workload-logs';
+import { REFRESH_STALE_MS } from './refresh';
 import { triggerBack, triggerExit } from './navigation-utils';
 import { CopilotShell, type TroubleshootTarget } from './CopilotShell';
 
-const StatusBadge = ({ status, type }: { status: string, type: 'pod' | 'container' }) => {
-  const isRunning = type === 'pod' ? status === 'Running' : status === 'running';
-  const bgColor = isRunning ? 'green' : (status === 'Pending' || status === 'restarting' ? 'yellow' : 'red');
-  const textColor = isRunning || bgColor === 'yellow' ? 'black' : 'white';
+const StatusBadge = ({ status }: { status: string, type: 'pod' | 'container' }) => {
+  const tone = statusTone(status);
+  const bgColor = { healthy: 'green', pending: 'yellow', failing: 'red' }[tone];
+  const textColor = tone === 'failing' ? 'white' : 'black';
 
   return (
     <Box paddingX={1}>
@@ -49,6 +52,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
   const [sourceErrors, setSourceErrors] = useState<{ source: string; message: string }[]>([]);
   const [showDetails, setShowDetails] = useState(false);
   const sequence = React.useRef(0);
+  const refreshStartedAt = React.useRef(0);
   const { columns, rows } = useWindowSize();
 
   // Pane Navigation
@@ -72,6 +76,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
 
   const fetchData = async () => {
     const id = ++sequence.current;
+    refreshStartedAt.current = Date.now();
     const [podsResult, containersResult, k8sStatsResult, dockerStatsResult] = await Promise.allSettled([
       getRunningPods(),
       getRunningContainers(),
@@ -80,6 +85,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
     ]);
 
     if (id !== sequence.current) return;
+    refreshStartedAt.current = 0;
     setPods(podsResult.status === 'fulfilled' ? podsResult.value : []);
     setContainers(containersResult.status === 'fulfilled' ? containersResult.value : []);
     const message = (error: unknown) => clean(error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 160);
@@ -104,6 +110,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
   useEffect(() => {
     void fetchData();
     const interval = setInterval(() => {
+      if (Date.now() - refreshStartedAt.current < REFRESH_STALE_MS) return;
       void fetchData();
     }, 3000);
 
@@ -131,25 +138,13 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
     try {
       if ('namespace' in res) {
         // Kubernetes Pod
-        const api = getK8sApi();
-        const response = await api.readNamespacedPodLog({
-          name: res.name,
-          namespace: res.namespace,
-          tailLines: 50,
-        });
-        setLogsText(response || 'No logs available.');
+        setLogsText(await readPodLogs(res.name, res.namespace, { tail: 50 }) || 'No logs available.');
       } else {
         // Docker Container
-        const docker = getDockerClient();
-        const output = await docker.getContainer(res.id).logs({
-          stdout: true,
-          stderr: true,
-          tail: 50,
-        });
-        setLogsText(String(output) || 'No logs available.');
+        setLogsText(await readContainerLogs(res.id, { tail: 50 }) || 'No logs available.');
       }
     } catch (err) {
-      setLogsText(`Failed to fetch logs: ${(err as Error).message}`);
+      setLogsText(`Failed to fetch logs: ${describeError(err)}`);
     } finally {
       setLoadingLogs(false);
     }

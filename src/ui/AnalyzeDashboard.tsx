@@ -504,6 +504,8 @@ function AnalyzeDashboardView({
   // Status & modal states
   const [modalMode, setModalMode] = useState<'none' | 'namespace' | 'backend' | 'fix'>('none');
   const [namespaceInput, setNamespaceInput] = useState(options.namespace || '');
+  // The scan may have used a configured default namespace. Show what was actually checked.
+  const scannedNamespace = result?.scope?.runtime === 'kubernetes' ? result.scope.namespace : options.namespace;
   const [backendIndex, setBackendIndex] = useState(() => {
     const current = options.backend ?? '';
     const idx = AVAILABLE_BACKENDS.indexOf(current);
@@ -613,7 +615,7 @@ function AnalyzeDashboardView({
       if (named) setOptions(refreshedOptions);
       const fresh = await runAnalysis({
         ...refreshedOptions, kubecontext: scope.context, expectedClusterId: scope.clusterId,
-        namespace: named ? target.namespace : scope.namespace, explain: false, multiAgent: false, followUp: false,
+        namespace: named ? target.namespace : scope.namespace ?? '', explain: false, multiAgent: false, followUp: false,
         onProgress: setScanProgress,
       });
       setResult(fresh);
@@ -724,8 +726,8 @@ function AnalyzeDashboardView({
 
   const onNamespaceSubmit = (val: string) => {
     const trimmed = val.trim();
-    const nextNs = trimmed || undefined;
-    const nextOpts = { ...options, namespace: nextNs };
+    // An empty string means all namespaces. undefined would restore the configured default.
+    const nextOpts = { ...options, namespace: trimmed };
     setOptions(nextOpts);
     setModalMode('none');
     void triggerReanalysis(nextOpts);
@@ -736,8 +738,8 @@ function AnalyzeDashboardView({
       <Text wrap="truncate-end">
         <Text bold color="cyan">KDM Analyze</Text>
         {selectedItem && `  Finding ${selectedIndex + 1} of ${items.length}`}
-        {!expanded && !options.namespace && '  ·  All namespaces'}
-        {!expanded && options.namespace && !selectedItem && '  ·  ' + options.namespace}
+        {!expanded && result && !scannedNamespace && '  ·  All namespaces'}
+        {!expanded && scannedNamespace && !selectedItem && '  ·  ' + scannedNamespace}
         {showKeys && '  ·  ' + currentBackend}
       </Text>
 

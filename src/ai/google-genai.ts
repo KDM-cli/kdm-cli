@@ -1,6 +1,7 @@
 import type { TokenUsage } from './types';
 import { GoogleGenAI, type GoogleGenAIOptions } from '@google/genai';
 import { AIProviderConfig } from '../config/schema';
+import { DEFAULT_MODELS, acceptsSampling } from './models';
 import {
   AIClient,
   GeminiSessionOptions,
@@ -96,7 +97,7 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
   readonly name = 'google-genai';
   private client?: any;
   private apiKey = '';
-  private model = 'gemini-2.0-flash';
+  private model = DEFAULT_MODELS['google-genai'];
   private temperature = 0.7;
   private topP?: number;
   private topK?: number;
@@ -129,7 +130,7 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
     }
 
     this.apiKey = key ?? '';
-    this.model = config.model || 'gemini-2.0-flash';
+    this.model = config.model || DEFAULT_MODELS['google-genai'];
     this.temperature = config.temperature ?? 0.7;
     this.topP = config.topP;
     this.topK = config.topK;
@@ -148,9 +149,7 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
       model: this.model,
       contents: prompt,
       config: {
-        temperature: this.temperature,
-        topP: this.topP,
-        topK: this.topK,
+        ...(acceptsSampling(this.model) && { temperature: this.temperature, topP: this.topP, topK: this.topK }),
         maxOutputTokens: this.maxOutputTokens,
       },
     });
@@ -169,9 +168,11 @@ export class GoogleGenAIClient implements ModernAIClient, AIClient {
       model: options.model ?? this.model,
       contents,
       config: {
-        temperature: options.temperature ?? this.temperature,
-        topP: options.topP ?? this.topP,
-        topK: options.topK ?? this.topK,
+        ...(acceptsSampling(options.model ?? this.model) && {
+          temperature: options.temperature ?? this.temperature,
+          topP: options.topP ?? this.topP,
+          topK: options.topK ?? this.topK,
+        }),
         maxOutputTokens: options.maxOutputTokens ?? this.maxOutputTokens,
         systemInstruction: options.systemInstruction,
         thinkingConfig: options.thinkingConfig ?? this.thinkingConfig,

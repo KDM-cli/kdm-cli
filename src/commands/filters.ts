@@ -34,7 +34,8 @@ const handleListFilters = (): void => {
  * Adds a filter name to the active filters config.
  * @param name Name of the filter to add.
  */
-const handleAddFilter = (name: string): void => {
+const handleAddFilter = (input: string): void => {
+  const name = registry.canonical(input);
   if (!registry.has(name)) {
     console.error(
       chalk.red(
@@ -48,7 +49,9 @@ const handleAddFilter = (name: string): void => {
     return;
   }
 
-  const active = getActiveFilters();
+  // An empty list means the defaults are in use. Add to them instead of replacing them.
+  const configured = getActiveFilters();
+  const active = configured.length ? [...configured] : [...DEFAULT_FILTERS];
   if (active.includes(name)) {
     console.log(`Filter "${name}" is already active.`);
     return;
@@ -70,6 +73,12 @@ const removeExplicitFilter = (active: string[], name: string): void => {
     return;
   }
   const updated = active.filter((f) => f !== name);
+  if (!updated.length) {
+    // An empty list silently turns every default filter back on.
+    console.error(chalk.red(`Error: "${name}" is the only active filter. Add another filter before removing it.`));
+    process.exitCode = 1;
+    return;
+  }
   setActiveFilters(updated);
   console.log(chalk.green(`Successfully removed filter "${name}" from active filters.`));
 };
@@ -80,6 +89,10 @@ const removeExplicitFilter = (active: string[], name: string): void => {
  * @param name Name of the filter to remove.
  */
 const removeDefaultFilter = (name: string): void => {
+  if (!DEFAULT_FILTERS.includes(name)) {
+    console.log(`Filter "${name}" is not currently active.`);
+    return;
+  }
   const updated = DEFAULT_FILTERS.filter((f) => f !== name);
   setActiveFilters(updated);
   console.log(chalk.green(`Successfully removed default filter "${name}" from active filters.`));
@@ -89,7 +102,8 @@ const removeDefaultFilter = (name: string): void => {
  * Removes a filter name from the active filters config.
  * @param name Name of the filter to remove.
  */
-const handleRemoveFilter = (name: string): void => {
+const handleRemoveFilter = (input: string): void => {
+  const name = registry.canonical(input);
   if (!registry.has(name)) {
     console.error(chalk.red(`Error: Unknown filter name "${name}".`));
     process.exitCode = 1;

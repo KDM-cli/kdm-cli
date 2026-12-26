@@ -39,7 +39,8 @@ function formatWarnings(errors: string[]): string[] {
 function formatFailure(failure: Failure): string[] {
   const lines: string[] = [];
   const text = redactSensitive(failure.text, failure.sensitive);
-  lines.push(failure.severity === 'info' ? '  - ' + chalk.cyan('Info: ' + text) : '  - ' + chalk.red('Error: ' + text));
+  lines.push(failure.severity === 'info' ? '  - ' + chalk.cyan('Info: ' + text)
+    : failure.severity === 'warning' ? '  - ' + chalk.yellow('Warning: ' + text) : '  - ' + chalk.red('Error: ' + text));
   if (failure.fingerprint) lines.push('    Fingerprint: ' + failure.fingerprint);
   if (failure.kubernetesDoc) {
     lines.push(

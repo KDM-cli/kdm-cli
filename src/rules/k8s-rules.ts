@@ -18,6 +18,8 @@ interface RuleContextOptions {
 
 interface ContainerResolveOptions {
   text: string;
+  /** Matches the lines that triggered the rule. */
+  trigger: RegExp;
   fallback?: string;
 }
 
@@ -32,11 +34,26 @@ function extractPatternCapture(text: string, pattern: RegExp): string | undefine
   return match ? match[1] : undefined;
 }
 
+const UNKNOWN_CONTAINER = 'container';
+// "container image" and "container is ..." are prose, not a name.
+const CONTAINER_NAME = /container\s+["']?(?!(?:image|is|was|has|exited|failed|terminated)\b(?!-))([a-zA-Z0-9][a-zA-Z0-9_\-]*)["']?/i;
+const PREVIOUS_TERMINATION = /\bprevious termination\b/i;
+
+const matchingLines = (text: string, trigger: RegExp) => text.split('\n').filter((line) => trigger.test(line));
+const containerIn = (line: string) => CONTAINER_NAME.exec(line)?.[1];
+
+/**
+ * Names the container on the line that triggered the rule. Results join the findings of
+ * every container, so the first container mentioned can be an unrelated one.
+ */
 function resolveContainerName(opts: ContainerResolveOptions): string {
-  const match = opts.text.match(/container\s+["']?([a-zA-Z0-9_.\-]+)["']?/i);
-  if (match) return match[1];
+  for (const line of matchingLines(opts.text, opts.trigger)) {
+    const name = containerIn(line);
+    if (name) return name;
+  }
   if (opts.fallback) return opts.fallback;
-  return 'container';
+  const mentioned = new Set(opts.text.split('\n').map(containerIn).filter(Boolean));
+  return mentioned.size === 1 ? [...mentioned][0]! : UNKNOWN_CONTAINER;
 }
 
 function buildTarget(context?: WorkloadContext, fallbackName = 'pod'): { target: string; ns: string } {
@@ -70,8 +87,14 @@ function detectOomFacts(opts: RuleContextOptions): OomFacts | null {
   const memLimit = extractPatternCapture(opts.text, OOM_LIMIT_PATTERN);
 
   const isConfirmed = hasOomMention;
-  const confidence = isConfirmed ? 1.0 : 0.8;
-  const container = resolveContainerName({ text: opts.text, fallback: opts.context?.container });
+  const trigger = hasOomMention ? OOM_MENTION_PATTERN : OOM_TRIGGER_PATTERN;
+  const container = resolveContainerName({ text: opts.text, trigger, fallback: opts.context?.container });
+  // An earlier OOM kill explains a crash loop of that same container. On its own it is
+  // history and must not outrank what is failing now.
+  const past = matchingLines(opts.text, trigger).every((line) => PREVIOUS_TERMINATION.test(line));
+  const looping = matchingLines(opts.text, CRASH_TRIGGER_PATTERN)
+    .some((line) => [container, undefined].includes(containerIn(line)));
+  const confidence = past && !looping ? 0.7 : isConfirmed ? 1.0 : 0.8;
 
   return { container, hasExit137, hasOomMention, memLimit, confidence };
 }
@@ -125,6 +148,7 @@ interface CrashFacts {
 
 const CRASH_TRIGGER_PATTERN = /crashloopbackoff|back-off restarting failed container/i;
 const EXIT_CODE_PATTERN = /exit\s*code\s*[:=]?\s*(\d+)/i;
+const CONTAINER_EXIT_PATTERN = /\bexit(?:\s*code)?\s*[:=]?\s*(\d+)/i;
 const RESTART_COUNT_PATTERN = /restart\s*count\s*[:=]?\s*(\d+)/i;
 
 function isLegitimateCrash(opts: CrashValidationOptions): boolean {
@@ -135,14 +159,19 @@ function isLegitimateCrash(opts: CrashValidationOptions): boolean {
 
 function detectCrashFacts(opts: RuleContextOptions): CrashFacts | null {
   const isLoop = CRASH_TRIGGER_PATTERN.test(opts.text);
-  const exitCode = extractPatternCapture(opts.text, EXIT_CODE_PATTERN);
+  let exitCode = extractPatternCapture(opts.text, EXIT_CODE_PATTERN);
   const restartCount = extractPatternCapture(opts.text, RESTART_COUNT_PATTERN);
 
   if (!isLegitimateCrash({ isLoop, exitCode, restartCount })) {
     return null;
   }
 
-  const container = resolveContainerName({ text: opts.text, fallback: opts.context?.container });
+  const container = resolveContainerName({
+    text: opts.text, trigger: isLoop ? CRASH_TRIGGER_PATTERN : EXIT_CODE_PATTERN, fallback: opts.context?.container });
+  if (isLoop) {
+    exitCode = opts.text.split('\n').filter((line) => [container, undefined].includes(containerIn(line)))
+      .map((line) => extractPatternCapture(line, CONTAINER_EXIT_PATTERN)).find(Boolean);
+  }
   const confidence = isLoop ? 1.0 : 0.9;
 
   return { container, exitCode, restartCount, confidence };
@@ -178,7 +207,7 @@ export class CrashLoopRule implements DiagnosticRule {
       confidence: facts.confidence,
       details: buildCrashDetails(facts),
       suggestedFix: 'Inspect previous application logs and runtime entrypoint configuration.',
-      commandToRun: `kubectl logs ${target} -c ${facts.container}${ns} --previous`,
+      commandToRun: `kubectl logs ${target}${facts.container === UNKNOWN_CONTAINER ? '' : ` -c ${facts.container}`}${ns} --previous`,
     };
   }
 }
@@ -195,7 +224,7 @@ export class ImagePullRule implements DiagnosticRule {
   evaluate(failureText: string, context?: WorkloadContext): RuleMatch | null {
     if (!IMAGE_PULL_TRIGGER.test(failureText)) return null;
 
-    const container = resolveContainerName({ text: failureText, fallback: context?.container });
+    const container = resolveContainerName({ text: failureText, trigger: IMAGE_PULL_TRIGGER, fallback: context?.container });
     const image = extractPatternCapture(failureText, IMAGE_PATTERN);
     const imageSuffix = image ? ` '${image}'` : '';
 
@@ -231,7 +260,7 @@ export class ProbeFailureRule implements DiagnosticRule {
     if (!rawType) return null;
 
     const probeType = rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase();
-    const container = resolveContainerName({ text: failureText, fallback: context?.container });
+    const container = resolveContainerName({ text: failureText, trigger: PROBE_PATTERN, fallback: context?.container });
 
     const details: string[] = [
       `${probeType} probe failed for container '${container}'`,
@@ -255,7 +284,9 @@ export class ProbeFailureRule implements DiagnosticRule {
 // ─── Scheduling Rule ─────────────────────────────────────────────────────────
 
 const SCHEDULING_PATTERN =
-  /failedscheduling|0\/\d+\s+nodes\s+available|insufficient\s+(cpu|memory)|untolerated\s+taint/i;
+  /failedscheduling|0\/\d+\s+nodes\s+(?:are\s+)?available|insufficient\s+(cpu|memory)|untolerated\s+taint/i;
+
+const SCHEDULER_REASON = /0\/\d+\s+nodes\s+are\s+available:\s*(.+?)(?:\s+preemption:|\s+no new claims|$)/im;
 
 export class SchedulingRule implements DiagnosticRule {
   readonly ruleId = 'rule.kubernetes.failed_scheduling';
@@ -264,9 +295,12 @@ export class SchedulingRule implements DiagnosticRule {
   evaluate(failureText: string, context?: WorkloadContext): RuleMatch | null {
     if (!SCHEDULING_PATTERN.test(failureText)) return null;
 
+    // Say what the scheduler said. Affinity and volume conflicts are neither capacity nor taints.
+    const reason = extractPatternCapture(failureText, SCHEDULER_REASON);
+    const capacity = !reason || /insufficient|taint/i.test(reason);
     const details: string[] = [
       'Pod cannot be scheduled onto any cluster node (FailedScheduling)',
-      'Insufficient node CPU/memory capacity or untolerated node taints detected',
+      reason ? `Scheduler: ${reason}` : 'Insufficient node CPU/memory capacity or untolerated node taints detected',
       'Confidence: 100%',
     ];
 
@@ -274,10 +308,12 @@ export class SchedulingRule implements DiagnosticRule {
     return {
       ruleId: this.ruleId,
       title: this.title,
-      rootCause: `Pod '${target}' cannot be scheduled due to cluster resource exhaustion or node taints.`,
+      rootCause: capacity ? `Pod '${target}' cannot be scheduled due to cluster resource exhaustion or node taints.`
+        : `Pod '${target}' cannot be scheduled: ${reason}`,
       confidence: 1.0,
       details,
-      suggestedFix: 'Inspect cluster node capacity, taints, and workload resource requests.',
+      suggestedFix: capacity ? 'Inspect cluster node capacity, taints, and workload resource requests.'
+        : 'Compare the Pod\'s node selector, affinity and volume constraints with the available nodes.',
       commandToRun: `kubectl describe pod ${target}${ns}`,
     };
   }

@@ -25,7 +25,7 @@ describe('GoogleGeminiAIClient', () => {
     it('applies default configuration when only password is provided', async () => {
       await client.configure({ name: 'google-gemini', password: 'secret-api-key' });
       expect((client as any).apiKey).toBe('secret-api-key');
-      expect((client as any).model).toBe('gemini-pro');
+      expect((client as any).model).toBe('gemini-3.8-flash');
       expect((client as any).temperature).toBe(0.7);
       expect((client as any).baseUrl).toBe('https://generativelanguage.googleapis.com');
     });

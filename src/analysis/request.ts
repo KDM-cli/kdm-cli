@@ -5,6 +5,8 @@ import type { ClusterIdentity } from '../kubernetes/client';
 import { DIAGNOSTIC_SCHEMA_VERSION, diagnosticRequestSchema, type DiagnosticRequest } from './contracts';
 import type { AnalysisOptions } from './types';
 
+const MiB = 1024 * 1024;
+
 export function canonicalFilter(input: string): string {
   return registry.canonical(input);
 }
@@ -30,7 +32,7 @@ export function resolveRequest(options: AnalysisOptions) {
   if (options.followUp && (!options.explain || options.output === 'json')) {
     throw new Error('Interactive follow-up requires --explain and text output');
   }
-  const council = options.multiAgent ?? (!options.backend && (config.multi_agent || process.env.KDM_MULTI_AGENT === 'true'));
+  const council = options.multiAgent ?? (!options.backend && (config.multi_agent || /^(true|1)$/i.test(process.env.KDM_MULTI_AGENT ?? '')));
   const mode: DiagnosticRequest['mode'] = explain
     ? { kind: 'explain', engine: council ? 'council' : 'provider', backend: options.backend, model: options.model, followUp: Boolean(options.followUp) }
     : { kind: 'scan', followUp: false };
@@ -40,13 +42,16 @@ export function resolveRequest(options: AnalysisOptions) {
   if (!Number.isSafeInteger(maxApiRequests) || maxApiRequests < 1) throw new Error('Invalid maxApiRequests');
   const limits = {
     readTimeoutMs: options.readTimeoutMs ?? 15000,
-    maxEvidenceBytes: Math.min(options.maxEvidenceBytes ?? 1048576, 1048576),
+    maxEvidenceBytes: Math.min(options.maxEvidenceBytes ?? 16 * MiB, 64 * MiB),
+    // An explicit evidence limit also bounds the raw read cache.
+    maxCacheBytes: Math.min(options.maxEvidenceBytes ?? 256 * MiB, 256 * MiB),
     maxLogBytes: Math.min(options.maxLogBytes ?? 65536, 65536),
   };
   for (const [key, value] of Object.entries(limits)) {
     if (!Number.isSafeInteger(value) || value < 1 || value > 2147483647) throw new Error('Invalid ' + key);
   }
-  const namespace = options.namespace ?? config.kubernetes?.namespace;
+  // An empty string asks for all namespaces, even when a default is configured.
+  const namespace = (options.namespace ?? config.kubernetes?.namespace) || undefined;
   const kubeconfig = options.kubeconfig ?? config.kubernetes?.kubeconfig;
   const kubecontext = options.kubecontext ?? (options.kubeconfig ? undefined : config.kubernetes?.kubecontext);
   const analysisId = randomUUID();

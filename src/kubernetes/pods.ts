@@ -1,7 +1,12 @@
-import { getK8sApi, getCustomObjectsApi } from './client';
+import { getBatchApi, getK8sApi, getCustomObjectsApi } from './client';
+import { jobSucceeded } from '../analyzers/job';
 import type * as k8s from '@kubernetes/client-node';
 import { triggerAlert } from '../monitor/alerts';
 import { logger } from '../utils/logger';
+import { podRestarts, podStatus } from './pod-status';
+
+const ALERT_REASONS = new Set(['CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull', 'ErrImageNeverPull',
+  'InvalidImageName', 'CreateContainerConfigError', 'CreateContainerError', 'RunContainerError']);
 
 export interface PodData {
   name: string;
@@ -11,25 +16,43 @@ export interface PodData {
   node: string;
 }
 
+const owningJob = (pod: k8s.V1Pod): string | undefined => pod.status?.phase === 'Failed'
+  ? pod.metadata?.ownerReferences?.find(ref => ref.kind === 'Job' && ref.controller)?.uid : undefined;
+
+/** UIDs of the Jobs that succeeded after an attempt failed. Their failed Pods need no alert. */
+async function recoveredJobs(pods: k8s.V1Pod[]): Promise<Set<string>> {
+  if (!pods.some(owningJob)) return new Set();
+  try {
+    const jobs = (await getBatchApi().listJobForAllNamespaces()).items ?? [];
+    return new Set(jobs.filter(jobSucceeded).flatMap(job => job.metadata?.uid ?? []));
+  } catch {
+    // Without access to Jobs, alert as before.
+    return new Set();
+  }
+}
+
 export const getRunningPods = async (options?: { forceAlert?: boolean }): Promise<PodData[]> => {
   const api = getK8sApi();
   try {
     const res = await api.listPodForAllNamespaces();
+    const recovered = await recoveredJobs(res.items ?? []);
     return (res.items ?? []).map((pod: k8s.V1Pod) => {
       const name = pod.metadata?.name || 'Unknown';
       const phase = pod.status?.phase || 'Unknown';
-      const containerStatuses = pod.status?.containerStatuses || [];
-      const restarts = containerStatuses.reduce((acc: number, status: k8s.V1ContainerStatus) => acc + status.restartCount, 0);
+      const namespace = pod.metadata?.namespace || 'default';
+      const containerStatuses = [...(pod.status?.initContainerStatuses ?? []), ...(pod.status?.containerStatuses ?? [])];
 
       // Check for failures
       let failureReason = '';
-      if (phase === 'Failed') {
+      if (recovered.has(owningJob(pod) ?? '')) {
+        failureReason = '';
+      } else if (phase === 'Failed') {
         failureReason = 'Pod phase is FAILED';
       } else {
         for (const status of containerStatuses) {
           if (status.state?.waiting) {
             const reason = status.state.waiting.reason;
-            if (reason === 'CrashLoopBackOff' || reason === 'ImagePullBackOff' || reason === 'CreateContainerConfigError') {
+            if (reason && ALERT_REASONS.has(reason)) {
               failureReason = `Container ${status.name} is in ${reason}`;
               break;
             }
@@ -39,18 +62,18 @@ export const getRunningPods = async (options?: { forceAlert?: boolean }): Promis
 
       if (failureReason) {
         triggerAlert({
-          id: `pod:${name}:failure`,
+          id: `pod:${namespace}/${name}:failure`,
           type: 'pod',
           severity: 'critical',
-          message: `Pod ${name} in namespace ${pod.metadata?.namespace} failed: ${failureReason}`,
+          message: `Pod ${name} in namespace ${namespace} failed: ${failureReason}`,
         }, { force: options?.forceAlert });
       }
 
       return {
         name,
-        namespace: pod.metadata?.namespace || 'default',
-        status: phase,
-        restarts,
+        namespace,
+        status: podStatus(pod),
+        restarts: podRestarts(pod),
         node: pod.spec?.nodeName || 'Unknown',
       };
     });

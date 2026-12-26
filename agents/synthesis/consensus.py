@@ -252,13 +252,19 @@ class ConsensusDiagnosis:
 
     @classmethod
     def from_rule_match(
-        cls, match: Any, target_name: str = ""
+        cls, match: Any, target_name: str = "", target: Any = None
     ) -> ConsensusDiagnosis:
         """Construct a validated ConsensusDiagnosis from a deterministic RuleMatch."""
         return ConsensusGenerator.generate(
             hypothesis=match,
             target_name=target_name,
             evidence_citations=getattr(match, "evidence_ids", None),
+            workload=_Workload(
+                name=target.workload_name or "",
+                kind=target.workload_kind or "",
+                namespace=target.namespace or "",
+                container=target.container_name or "",
+            ) if target is not None else None,
         )
 
     @classmethod
@@ -294,7 +300,39 @@ class ConsensusDiagnosis:
         )
 
 
-def _build_oom_remediation(target: str) -> BestSolution:
+@dataclass(frozen=True)
+class _Workload:
+    """Identity used to write kubectl commands that work when pasted."""
+
+    name: str = ""
+    kind: str = ""
+    namespace: str = ""
+    container: str = ""
+
+    @property
+    def scope(self) -> str:
+        return f" -n {self.namespace}" if self.namespace else ""
+
+    @property
+    def is_pod(self) -> bool:
+        return self.kind.lower() in ("", "pod")
+
+    def describe(self) -> str:
+        """Describe the workload, or the namespace's Pods when its name is unknown."""
+        if not _RESOURCE_NAME.fullmatch(self.name):
+            return "kubectl describe pods" + self.scope
+        return f"kubectl describe {'pod' if self.is_pod else self.kind.lower()} {self.name}{self.scope}"
+
+    def previous_logs(self) -> str:
+        """Read the crashed container's log. Controllers resolve to one of their Pods."""
+        ref = (self.name or "<pod>") if self.is_pod else f"{self.kind.lower()}/{self.name}"
+        return f"kubectl logs {ref}{f' -c {self.container}' if self.container else ''}{self.scope} --previous"
+
+
+_RESOURCE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9_.\-]*[A-Za-z0-9])?")
+
+
+def _build_oom_remediation(target: str, workload: _Workload = _Workload()) -> BestSolution:
     """Build remediation solution for out-of-memory container events."""
     name = target or "workload"
     return BestSolution(
@@ -304,7 +342,7 @@ def _build_oom_remediation(target: str) -> BestSolution:
     )
 
 
-def _build_secret_remediation(target: str) -> BestSolution:
+def _build_secret_remediation(target: str, workload: _Workload = _Workload()) -> BestSolution:
     """Build remediation solution for missing Secret dependencies."""
     name = target or "app-secret"
     return BestSolution(
@@ -319,7 +357,7 @@ def _build_secret_remediation(target: str) -> BestSolution:
     )
 
 
-def _build_configmap_remediation(target: str) -> BestSolution:
+def _build_configmap_remediation(target: str, workload: _Workload = _Workload()) -> BestSolution:
     """Build remediation solution for missing ConfigMap dependencies."""
     name = target or "app-config"
     return BestSolution(
@@ -334,7 +372,7 @@ def _build_configmap_remediation(target: str) -> BestSolution:
     )
 
 
-def _build_image_remediation(_target: str) -> BestSolution:
+def _build_image_remediation(_target: str, workload: _Workload = _Workload()) -> BestSolution:
     """Build remediation solution for ImagePullBackOff / ErrImagePull errors."""
     return BestSolution(
         action_title="Correct Container Image Tag or Configure ImagePullSecrets",
@@ -343,12 +381,12 @@ def _build_image_remediation(_target: str) -> BestSolution:
             "Verify that the registry contains that repository and tag or digest.",
             "For authentication errors, check the Pod's imagePullSecrets and registry permissions.",
         ],
-        command_to_run="kubectl describe pod",
+        command_to_run=workload.describe(),
         risk_level="low",
     )
 
 
-def _build_resource_remediation(target: str) -> BestSolution:
+def _build_resource_remediation(target: str, workload: _Workload = _Workload()) -> BestSolution:
     """Build remediation solution for node pressure and scheduling failures."""
     return BestSolution(
         action_title="Scale Node Pool Capacity or Reduce Workload Requests",
@@ -362,37 +400,37 @@ def _build_resource_remediation(target: str) -> BestSolution:
     )
 
 
-def _build_crash_remediation(target: str) -> BestSolution:
+def _build_crash_remediation(target: str, workload: _Workload = _Workload()) -> BestSolution:
     """Build remediation solution for application crashes and crashloopbackoff."""
     name = target or "container"
     return BestSolution(
         action_title=f"Inspect Application Crash Logs and Fix Startup Panic in {name}",
         steps=[
-            f"Inspect previous execution crash logs: kubectl logs {name} --previous",
+            f"Inspect previous execution crash logs: {workload.previous_logs()}",
             "Resolve application runtime panic, unhandled exception, or missing entrypoint dependency.",
             "Rebuild and redeploy patched container image.",
         ],
-        command_to_run=f"kubectl logs {name} --previous",
+        command_to_run=workload.previous_logs(),
         risk_level="low",
     )
 
 
-def _build_probe_remediation(target: str) -> BestSolution:
+def _build_probe_remediation(target: str, workload: _Workload = _Workload()) -> BestSolution:
     """Build remediation solution for liveness and readiness probe failures."""
     name = target or "container"
     return BestSolution(
         action_title=f"Adjust Health Probe Thresholds or Fix Endpoint Failure for {name}",
         steps=[
-            f"Inspect probe definitions: kubectl describe pod {name}",
+            f"Inspect probe definitions: {workload.describe()}",
             "Check endpoint response times and application logs for HTTP 5xx errors or timeouts.",
             "Increase initialDelaySeconds or failureThreshold in pod specification to prevent premature kills.",
         ],
-        command_to_run=f"kubectl describe pod {name}",
+        command_to_run=workload.describe(),
         risk_level="low",
     )
 
 
-def _build_default_remediation(target: str) -> BestSolution:
+def _build_default_remediation(target: str, workload: _Workload = _Workload()) -> BestSolution:
     """Build fallback diagnostic remediation solution."""
     return BestSolution(
         action_title="Inspect Workload Diagnostics and Events",
@@ -401,34 +439,37 @@ def _build_default_remediation(target: str) -> BestSolution:
             "Inspect container standard output and error logs.",
             "Apply recommended configuration adjustment and redeploy.",
         ],
-        command_to_run="kubectl describe pod",
+        command_to_run=workload.describe(),
         risk_level="low",
     )
 
 
-_REMEDIATION_BUILDERS: Tuple[Tuple[Tuple[str, ...], Any], ...] = (
-    (
-        ("137", "oomkilled", "memory limit", "out of memory", "oom"),
-        _build_oom_remediation,
-    ),
-    (("secret", "missing secret", "secret not found"), _build_secret_remediation),
-    (
-        ("configmap", "missing configmap", "configmap not found"),
-        _build_configmap_remediation,
-    ),
-    (("imagepullbackoff", "errimagepull", "image"), _build_image_remediation),
-    (
-        ("crashloop", "crashloopbackoff", "panic", "repeatedly crashed"),
-        _build_crash_remediation,
-    ),
-    (
-        ("liveness", "readiness", "probe", "unhealthy"),
-        _build_probe_remediation,
-    ),
-    (
-        ("memorypressure", "insufficient memory", "insufficient cpu", "node", "evicted"),
-        _build_resource_remediation,
-    ),
+# A rule match already names its cause. Never re-derive it from the wording.
+_RULE_BUILDERS: Dict[str, Any] = {
+    "rule.kubernetes.oom_killed": _build_oom_remediation,
+    "rule.kubernetes.image_pull": _build_image_remediation,
+    "rule.kubernetes.crashloop_backoff": _build_crash_remediation,
+    "rule.kubernetes.probe_failure": _build_probe_remediation,
+    "rule.kubernetes.failed_scheduling": _build_resource_remediation,
+}
+
+
+def _words(*terms: str) -> Any:
+    """Match whole words, so "chatroom" is not OOM and "configmap-reload" is not a ConfigMap."""
+    return re.compile(r"(?<![\w-])(?:" + "|".join(terms) + r")(?![\w-])")
+
+
+_MISSING = re.compile(r"not found|missing|does(?: not|n't) exist|could(?: not|n't) find|no such")
+
+# (cause pattern, whether the text must also say the object is missing, builder)
+_REMEDIATION_BUILDERS: Tuple[Tuple[Any, bool, Any], ...] = (
+    (_words("oom", "oomkilled", "oom-killed", "out of memory", "memory limit", "exit code:? 137", "137"), False, _build_oom_remediation),
+    (_words("secrets?"), True, _build_secret_remediation),
+    (_words("config ?maps?"), True, _build_configmap_remediation),
+    (_words("imagepullbackoff", "errimagepull", "images?"), False, _build_image_remediation),
+    (_words("crashloop", "crashloopbackoff", "panic", "panicked", "repeatedly crashed", "repeatedly crashing"), False, _build_crash_remediation),
+    (_words("liveness", "readiness", "probes?", "unhealthy"), False, _build_probe_remediation),
+    (_words("memorypressure", "insufficient memory", "insufficient cpu", "nodes?", "evicted"), False, _build_resource_remediation),
 )
 
 
@@ -440,19 +481,28 @@ def _extract_target_name(cause_text: str, fallback_target: str) -> str:
     return match.group(1) if match else ""
 
 
-def _synthesize_remediation(cause_text: str, target: str = "") -> BestSolution:
-    """Select the best matching remediation builder based on cause keywords.
+def _synthesize_remediation(
+    cause_text: str, target: str = "", rule_id: str = "", workload: Optional[_Workload] = None
+) -> BestSolution:
+    """Select the remediation for a cause.
 
     :param cause_text: Diagnostic text or root cause description.
     :param target: Optional workload or resource name.
+    :param rule_id: Identifier of the deterministic rule that matched, when there is one.
+    :param workload: Optional workload identity for commands.
     :return: Concrete BestSolution instance.
     """
     resolved_target = _extract_target_name(cause_text, target)
-    lowered = str(cause_text or "").lower()
-    for keywords, builder in _REMEDIATION_BUILDERS:
-        if any(k in lowered for k in keywords):
-            return builder(resolved_target)
-    return _build_default_remediation(resolved_target)
+    workload = workload or _Workload(name=resolved_target)
+    builder = _RULE_BUILDERS.get(rule_id)
+    if builder is not None:
+        return builder(resolved_target, workload)
+    # Quoted text is a resource name. Its words say nothing about the cause.
+    lowered = re.sub(r"'[^']*'|\"[^\"]*\"", " ", str(cause_text or "")).lower()
+    for pattern, needs_missing, candidate in _REMEDIATION_BUILDERS:
+        if pattern.search(lowered) and (not needs_missing or _MISSING.search(lowered)):
+            return candidate(resolved_target, workload)
+    return _build_default_remediation(resolved_target, workload)
 
 
 def _dedup_citations(sources: Any) -> List[str]:
@@ -649,7 +699,12 @@ class ConsensusGenerator:
         if sol is not None:
             solution = _resolve_solution_instance(sol)
         else:
-            solution = _synthesize_remediation(desc, target=target)
+            solution = _synthesize_remediation(
+                desc,
+                target=target,
+                rule_id=str(getattr(hypothesis, "rule_id", "") or ""),
+                workload=kwargs.get("workload"),
+            )
 
         citations = _collect_citations(
             explicit=cites,

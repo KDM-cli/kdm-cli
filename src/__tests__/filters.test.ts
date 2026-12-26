@@ -68,6 +68,22 @@ describe('filters command', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Successfully added filter "Deployment"'));
   });
 
+  it('adds to the defaults when none are configured and accepts aliases', async () => {
+    vi.mocked(getActiveFilters).mockReturnValueOnce([]);
+    await program.parseAsync(['node', 'test', 'filters', 'add', 'hpa']);
+    expect(setActiveFilters).toHaveBeenCalledWith([
+      'Pod', 'Deployment', 'Service', 'PersistentVolumeClaim', 'Node', 'HorizontalPodAutoscaler',
+    ]);
+  });
+
+  it('refuses to remove the last filter', async () => {
+    vi.mocked(getActiveFilters).mockReturnValueOnce(['Pod']);
+    await program.parseAsync(['node', 'test', 'filters', 'remove', 'Pod']);
+    expect(setActiveFilters).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('only active filter'));
+    expect(process.exitCode).toBe(1);
+  });
+
   it('reports duplicate filter adds', async () => {
     vi.mocked(getActiveFilters).mockReturnValueOnce(['Pod']);
     await program.parseAsync(['node', 'test', 'filters', 'add', 'Pod']);
