@@ -40,26 +40,26 @@ export function zodToGenAiSchema(schema: z.ZodTypeAny): Schema {
 }
 
 function schemaForType(schema: z.ZodTypeAny): Schema {
-  if (schema instanceof z.ZodOptional) return zodToGenAiSchema(schema.unwrap());
-  if (schema instanceof z.ZodNullable) return { ...zodToGenAiSchema(schema.unwrap()), nullable: true };
+  if (schema instanceof z.ZodOptional) return zodToGenAiSchema(schema.unwrap() as z.ZodTypeAny);
+  if (schema instanceof z.ZodNullable) return { ...zodToGenAiSchema(schema.unwrap() as z.ZodTypeAny), nullable: true };
   if (schema instanceof z.ZodDefault) return defaultSchema(schema);
-  if (schema instanceof z.ZodEffects) return zodToGenAiSchema(schema.innerType());
+  if (schema instanceof z.ZodPipe) {
+    const inner = schema.in instanceof z.ZodTransform ? schema.out : schema.in;
+    return zodToGenAiSchema(inner as z.ZodTypeAny);
+  }
   return schemaForValue(schema);
 }
 
-function defaultSchema(schema: z.ZodDefault<z.ZodTypeAny>): Schema {
-  const inner = zodToGenAiSchema(schema.removeDefault());
+function defaultSchema(schema: z.ZodDefault): Schema {
+  const inner = zodToGenAiSchema(schema.unwrap() as z.ZodTypeAny);
   try {
-    return { ...inner, default: schema._def.defaultValue() };
+    return { ...inner, default: schema.def.defaultValue };
   } catch {
     return inner;
   }
 }
 
-function nativeEnumSchema(enumObj: Record<string, string | number>): Schema {
-  const values = Object.entries(enumObj)
-    .filter(([key]) => Number.isNaN(Number(key)))
-    .map(([, val]) => val);
+function enumSchema(values: readonly (string | number)[]): Schema {
   const stringValues = values.filter((v): v is string => typeof v === 'string');
   const numberValues = values.filter((v): v is number => typeof v === 'number');
   if (stringValues.length > 0 && numberValues.length === 0) {
@@ -74,25 +74,27 @@ function nativeEnumSchema(enumObj: Record<string, string | number>): Schema {
 
 function schemaForValue(schema: z.ZodTypeAny): Schema {
   if (schema instanceof z.ZodObject) return objectSchema(schema.shape);
-  if (schema instanceof z.ZodArray) return { type: Type.ARRAY, items: zodToGenAiSchema(schema.element) };
+  if (schema instanceof z.ZodArray) return { type: Type.ARRAY, items: zodToGenAiSchema(schema.element as z.ZodTypeAny) };
   if (schema instanceof z.ZodNumber) return { type: schema.isInt ? Type.INTEGER : Type.NUMBER };
   if (schema instanceof z.ZodBoolean) return { type: Type.BOOLEAN };
-  if (schema instanceof z.ZodEnum) return { type: Type.STRING, enum: schema.options };
-  if (schema instanceof z.ZodNativeEnum) return nativeEnumSchema(schema.enum);
+  if (schema instanceof z.ZodEnum) return enumSchema(schema.options);
   return { type: Type.STRING };
 }
 
 function objectSchema(shape: z.ZodRawShape): Schema {
   const fields = Object.entries(shape);
-  const properties = Object.fromEntries(fields.map(([name, field]) => [name, zodToGenAiSchema(field)]));
-  const required = fields.filter(([, field]) => requiresInput(field)).map(([name]) => name);
+  const properties = Object.fromEntries(fields.map(([name, field]) => [name, zodToGenAiSchema(field as z.ZodTypeAny)]));
+  const required = fields.filter(([, field]) => requiresInput(field as z.ZodTypeAny)).map(([name]) => name);
   return { type: Type.OBJECT, properties, ...(required.length ? { required } : {}) };
 }
 
 function requiresInput(schema: z.ZodTypeAny): boolean {
   if (schema instanceof z.ZodOptional || schema instanceof z.ZodDefault) return false;
-  if (schema instanceof z.ZodNullable) return requiresInput(schema.unwrap());
-  if (schema instanceof z.ZodEffects) return requiresInput(schema.innerType());
+  if (schema instanceof z.ZodNullable) return requiresInput(schema.unwrap() as z.ZodTypeAny);
+  if (schema instanceof z.ZodPipe) {
+    const inner = schema.in instanceof z.ZodTransform ? schema.out : schema.in;
+    return requiresInput(inner as z.ZodTypeAny);
+  }
   return true;
 }
 
