@@ -152,7 +152,7 @@ describe('InitialDashboard', () => {
     await waitForFrame(mockStdout, '> Show Resources');
 
     const output = mockStdout.frames.join('\n');
-    expect(output).toContain('t More tools');
+    expect(output).toContain('[t] More tools');
     unmount();
   });
 

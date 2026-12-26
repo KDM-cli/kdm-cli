@@ -7,6 +7,7 @@ import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import { getAIConfig, setAIConfig } from '../config/store';
 import { type AIProviderConfig } from '../config/schema';
 import { triggerBack, triggerExit } from './navigation-utils';
+import { KeyHint } from './components/KeyHint';
 
 const VALID_BACKENDS = [
   'openai',
@@ -191,9 +192,7 @@ const WizardForm = ({ title, steps, activeStep, errorMsg }: WizardFormProps) => 
         </Box>
       )}
 
-      <Text dimColor>
-        [ENTER] Next/Submit   [ESC] Back   [↑/↓] Change fields
-      </Text>
+      <KeyHint keys={[{ key: 'Enter', label: 'Next/Submit' }, { key: 'Esc', label: 'Back' }, { key: '↑↓', label: 'Change fields' }]} />
     </Box>
   );
 };

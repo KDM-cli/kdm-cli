@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Text, useInput, useWindowSize } from 'ink';
+import { KeyHint } from './KeyHint';
 import { InkSpinner } from './InkSpinner';
 import { ActiveToolPanel } from './ActiveToolPanel';
 import type { AgentState, CouncilDashboardState } from '../council-state';
@@ -126,7 +127,7 @@ export function CouncilSession({ state, target, cancel }: {
   return (
     <Box flexDirection="column" marginTop={1}>
       <CouncilLiveView state={state} target={target} />
-      <Box marginTop={1} paddingX={1}><Text dimColor>Esc Cancel</Text></Box>
+      <Box marginTop={1} paddingX={1}><KeyHint keys={[{ key: 'Esc', label: 'Cancel' }]} /></Box>
     </Box>
   );
 }

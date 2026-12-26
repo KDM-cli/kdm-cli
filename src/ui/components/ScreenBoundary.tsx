@@ -1,5 +1,6 @@
 import React from 'react';
 import { Box, Text, useApp, useInput, useStdin } from 'ink';
+import { KeyHint } from './KeyHint';
 
 interface BoundaryProps {
   title: string;
@@ -22,7 +23,7 @@ function Recovery({ title, retry, onBack, onExit }: Omit<BoundaryProps, 'childre
   if (!isRawModeSupported) return null;
   return <Box flexDirection="column" paddingX={1}>
     <Text color="yellow">Could not display {title}.</Text>
-    <Text dimColor>r Reopen screen  {onBack && 'Esc Back  '}q Quit</Text>
+    <KeyHint keys={[{ key: 'r', label: 'Reopen screen' }, ...(onBack ? [{ key: 'Esc', label: 'Back' }] : []), { key: 'q', label: 'Quit' }]} />
   </Box>;
 }
 

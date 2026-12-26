@@ -1,3 +1,4 @@
+import { KeyHint } from './components/KeyHint';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
 import { listStart } from './list-window';
 import { withScreenRecovery } from './components/ScreenBoundary';
@@ -179,7 +180,7 @@ const CustomAnalyzerDashboardView: React.FC<CustomAnalyzerDashboardProps> = ({
             <Text color={type === 'url' ? 'cyan' : undefined}>
               {type === 'url' ? '> ' : '  '}Webhook
             </Text>
-            <Text dimColor>Enter Next • Esc Cancel</Text>
+            <KeyHint keys={[{ key: 'Enter', label: 'Next' }, { key: 'Esc', label: 'Cancel' }]} />
           </>
         ) : (
           <>
@@ -188,7 +189,7 @@ const CustomAnalyzerDashboardView: React.FC<CustomAnalyzerDashboardProps> = ({
           </>
         )}
         {error ? <Text color="red">{error}</Text> : null}
-        {step !== 2 ? <Text dimColor>Enter Next • Esc Cancel</Text> : null}
+        {step !== 2 ? <KeyHint keys={[{ key: 'Enter', label: 'Next' }, { key: 'Esc', label: 'Cancel' }]} /> : null}
       </Box>
     );
   }

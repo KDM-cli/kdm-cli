@@ -1,4 +1,5 @@
 import type { FixDraft } from '../remediation/workload-fix';
+import { KeyHint } from './components/KeyHint';
 import { ApplyFix } from './components/ApplyFix';
 import { podCause } from '../analysis/pod-cause';
 import { ScrollViewport } from './components/ScrollViewport';
@@ -384,7 +385,7 @@ const BackendModal: React.FC<{
         </Text>
       );
     })}
-    <Text dimColor>[↑/↓] Choose   [Enter] Select & Re-analyze   [Esc] Back</Text>
+    <KeyHint keys={[{ key: '↑↓', label: 'Choose' }, { key: 'Enter', label: 'Select & Re-analyze' }, { key: 'Esc', label: 'Back' }]} />
   </Box>
 );
 

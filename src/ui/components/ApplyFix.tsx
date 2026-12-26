@@ -5,6 +5,7 @@ import type { AnalysisOptions, AnalysisOutput } from '../../analysis/types';
 import type { PodCause } from '../../analysis/pod-cause';
 import { applyAndVerify, fixMessage, prepareFix, previewFix, type FixDraft } from '../../remediation/workload-fix';
 import { InkSpinner } from './InkSpinner';
+import { KeyHint } from './KeyHint';
 import { Stepper } from './Stepper';
 
 const steps = [
@@ -102,13 +103,14 @@ export function ApplyFix({ output, options, cause, close, finish }: Props) {
       {busy ? <Text color="cyan"><InkSpinner /> {busy}</Text> : review ? <>
         <Text color="green">Server dry run passed</Text>
         <Text>PATCH {review.field}  {review.old ?? '(unset)'} → <Text bold>{review.value}</Text></Text>
-        <Text bold color="yellow">Apply this change to the live cluster?  y Apply  ·  n/Esc Cancel</Text>
+        <Text bold color="yellow">Apply this change to the live cluster?</Text>
+        <KeyHint keys={[{ key: 'y', label: 'Apply' }, { key: 'n/Esc', label: 'Cancel' }]} />
       </> : draft ? <>
         <Text>Current value  {draft.current}</Text>
         <Text>{draft.prompt}</Text>
         <Box><Text color="cyan">› </Text><TextInput value={value} onChange={setValue} onSubmit={preview} /></Box>
-        <Text dimColor>Enter Review patch  ·  Esc Cancel</Text>
-      </> : <Text dimColor>Esc Back</Text>}
+        <KeyHint keys={[{ key: 'Enter', label: 'Review patch' }, { key: 'Esc', label: 'Cancel' }]} />
+      </> : <KeyHint keys={[{ key: 'Esc', label: 'Back' }]} />}
     </Box>
   );
 }

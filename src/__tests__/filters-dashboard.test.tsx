@@ -185,7 +185,7 @@ describe('FiltersDashboard', () => {
 
     await waitForFrameToContain({ mockStdout, substring: 'Analyzer Filters' });
     await waitForFrameToContain({ mockStdout, substring: 'Active: 5 / 12' });
-    await waitForFrameToContain({ mockStdout, substring: 'Space Toggle and save' });
+    await waitForFrameToContain({ mockStdout, substring: '[Space] Toggle and save' });
 
     const output = mockStdout.frames.join('\n');
     expect(output).toContain('> ');

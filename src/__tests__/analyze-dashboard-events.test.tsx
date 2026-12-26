@@ -161,7 +161,7 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
       initialResult={{ ...mockProblemResult, scope, target: named }} />,
       { stdout: mockStdout as any, stdin: mockStdin as any, debug: true });
     try {
-      await waitForFrame(mockStdout, 'a Apply fix');
+      await waitForFrame(mockStdout, '[a] Apply fix');
       mockStdin.sendChar('a');
       await waitForFrame(mockStdout, 'New limit');
       // Ink can print the prompt before TextInput subscribes to keyboard events.
@@ -174,7 +174,7 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
       mockStdout.frames = [];
       mockStdin.sendChar(outcome === 'cancel' ? 'n' : 'y');
       if (outcome === 'cancel') {
-        await waitForFrame(mockStdout, 'a Apply fix');
+        await waitForFrame(mockStdout, '[a] Apply fix');
         expect(apply).not.toHaveBeenCalled();
         expect(refresh).not.toHaveBeenCalled();
       } else {
@@ -301,7 +301,7 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
     const app = render(<AnalyzeDashboard initialOptions={{ backend: 'openai' }} initialResult={report} />,
       { stdout: mockStdout as any, stdin: mockStdin as any, interactive: true });
     try {
-      await waitForFrame(mockStdout, 'c Council');
+      await waitForFrame(mockStdout, '[c] Council');
       mockStdin.sendChar('c');
       await vi.waitFor(() => expect(explain).toHaveBeenCalledWith(expect.objectContaining({
         result: report.results[0], useCouncil: true, report,
@@ -314,7 +314,7 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
     const app = render(<CouncilSession state={createInitialCouncilState()} target="Pod/api" cancel={cancel} />,
       { stdout: mockStdout as any, stdin: mockStdin as any, interactive: true });
     try {
-      await waitForFrame(mockStdout, 'Esc Cancel');
+      await waitForFrame(mockStdout, '[Esc] Cancel');
       mockStdin.sendChar('\x1b');
       await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
     } finally { app.unmount(); }
@@ -670,7 +670,7 @@ describe('Phase 13: Live NDJSON Streaming UI Components', () => {
 
       await waitForFrame(mockStdout, 'checkout-api');
       mockStdin.sendChar('v');
-      await waitForFrame(mockStdout, 'Esc Back');
+      await waitForFrame(mockStdout, '[Esc] Back');
       mockStdin.sendChar('e');
 
       // Assert live multi-agent investigation panel renders

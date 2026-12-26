@@ -1,5 +1,6 @@
 import React from 'react';
 import { Box, Text } from 'ink';
+import { KeyHint } from './KeyHint';
 
 export function ScreenTitle({ title, context }: { title: string; context?: string }) {
   return (
@@ -12,21 +13,14 @@ export function ScreenTitle({ title, context }: { title: string; context?: strin
   );
 }
 
-/** Wrap whole shortcuts so a key stays beside its action on narrow terminals. */
+/** The shortcut row of a screen. Each item is a key, a space, then its action. */
 export function Shortcuts({ items }: { items: string[] }) {
   return (
-    <Box flexWrap="wrap" flexShrink={0} marginTop={1} columnGap={2}>
-      {items.map(item => {
+    <Box flexShrink={0} marginTop={1}>
+      <KeyHint keys={items.map(item => {
         const split = item.indexOf(' ');
-        return (
-          <Box key={item} flexShrink={0}>
-            <Text>
-              <Text bold color="cyan">{item.slice(0, split)}</Text>
-              <Text dimColor>{item.slice(split)}</Text>
-            </Text>
-          </Box>
-        );
-      })}
+        return { key: item.slice(0, split), label: item.slice(split + 1) };
+      })} />
     </Box>
   );
 }

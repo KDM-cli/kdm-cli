@@ -2,6 +2,7 @@ export * from './ActiveToolPanel.js';
 export * from './AgentCard.js';
 export * from './ConsensusDiagnosisView.js';
 export * from './InkSpinner.js';
+export * from './KeyHint.js';
 export * from './Stepper.js';
 export * from './ThinkingMessage.js';
 export * from './SubagentProgressDisplay.js';
