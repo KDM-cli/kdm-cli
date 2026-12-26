@@ -14,6 +14,8 @@ export interface ServerOptions {
   onRequest?: (info: { timestamp: string; method: string; path: string; status: number; responseTimeMs: number }) => void;
 }
 
+const PAYLOAD_TOO_LARGE = 'Payload Too Large';
+
 /**
  * Creates a minimal HTTP server that reuses the CLI analysis engine.
  * Exposes GET /health, POST /analyze, GET /filters, GET /config.
@@ -35,7 +37,7 @@ export const readBody = (req: any): Promise<string> =>
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_SIZE) {
-        reject(new Error('Payload Too Large'));
+        reject(new Error(PAYLOAD_TOO_LARGE));
         // Let the request complete its stream but ignore the rest,
         // so we don't close the socket abruptly resulting in UND_ERR_SOCKET
         req.pause();
@@ -80,11 +82,17 @@ export const handleHealth = (res: any): void => {
  * @param options Server configuration options.
  */
 export const handleAnalyze = async (req: any, res: any, options: ServerOptions): Promise<void> => {
+  let analysisOpts: ReturnType<typeof adapterOptions>;
   try {
     const raw = await readBody(req);
-    const analysisOpts = adapterOptions(raw ? JSON.parse(raw) : {}, { filters: options.filter, backend: options.backend });
-    const result = await runAnalysis(analysisOpts);
-    sendJson(res, 200, result);
+    analysisOpts = adapterOptions(raw ? JSON.parse(raw) : {}, { filters: options.filter, backend: options.backend });
+  } catch (error) {
+    const message = error instanceof SyntaxError ? 'Invalid JSON body: ' + error.message : (error as Error).message;
+    sendJson(res, message === PAYLOAD_TOO_LARGE ? 413 : 400, { error: message });
+    return;
+  }
+  try {
+    sendJson(res, 200, await runAnalysis(analysisOpts));
   } catch (error) {
     sendJson(res, error instanceof ZodError ? 400 : 500, { error: (error as Error).message });
   }

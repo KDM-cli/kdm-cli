@@ -1,4 +1,5 @@
 import type { GenerateContentResponse, Part } from '@google/genai';
+import { DEFAULT_MODELS, acceptsSampling } from './models';
 import {
   FunctionCallPart,
   GeminiSessionOptions,
@@ -100,7 +101,7 @@ export class GeminiSession {
   constructor(client: any, options?: GeminiSessionOptions) {
     const opts = options ?? {};
     this.client = client;
-    this.model = opts.model ?? 'gemini-2.0-flash';
+    this.model = opts.model ?? DEFAULT_MODELS['google-genai'];
     this.systemInstruction = opts.systemInstruction;
     this.temperature = opts.temperature ?? 0.7;
     this.thinkingConfig = opts.thinkingConfig;
@@ -173,7 +174,7 @@ export class GeminiSession {
       contents: this.history,
       config: {
         systemInstruction: this.systemInstruction,
-        temperature: this.temperature,
+        ...(acceptsSampling(this.model) && { temperature: this.temperature }),
         thinkingConfig: opts.thinkingConfig ?? this.thinkingConfig,
         tools: this.tools,
         abortSignal: opts.abortSignal,

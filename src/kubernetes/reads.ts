@@ -20,6 +20,9 @@ export class RequestReads {
   readonly maxLogBytes: number;
 
   retain(value: unknown) {
+    // Field ownership can be half of an object and no check reads it.
+    const meta = (value as KubernetesObject | undefined)?.metadata;
+    if (meta?.managedFields) delete meta.managedFields;
     const size = Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value) ?? '');
     if (this.store) return this.store.reserveCache(size);
     if (this.retained + size > this.limits.maxEvidenceBytes) throw new Error('Evidence cache byte limit exceeded');

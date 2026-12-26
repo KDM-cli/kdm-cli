@@ -1,3 +1,4 @@
+import { cachedExplanation } from '../cache/explanation';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
 import { listStart } from './list-window';
 import { withScreenRecovery } from './components/ScreenBoundary';
@@ -271,7 +272,7 @@ const CacheDashboardView: React.FC<CacheDashboardProps> = ({ onBack, onExit }) =
     try {
       const cache = getCache();
       const content = await cache.load(entry.key);
-      const text = content ?? '(empty entry)';
+      const text = content === null ? '(empty entry)' : cachedExplanation(content) ?? content;
       setPreview({ key: entry.key, lines: text.split('\n') });
     } catch {
       setStatusMsg({ text: 'Failed to load entry', isError: true });

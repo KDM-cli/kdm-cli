@@ -336,6 +336,42 @@ class TestConsensusGenerator(unittest.TestCase):
                 self.assertIn(expected_title, diag.best_solution.action_title)
                 self.assertIn(expected_cmd, diag.best_solution.command_to_run or "")
 
+    def test_remediation_follows_the_matched_rule(self) -> None:
+        """Names that resemble a cause must not change the advice."""
+        from agents.core.evidence import Target
+        from agents.rules.base import RuleMatch
+
+        for container in ("configmap-reload", "secret-sync", "chatroom", "oom"):
+            with self.subTest(container=container):
+                match = RuleMatch(
+                    rule_id="rule.kubernetes.crashloop_backoff", title="Crash", confidence=1.0,
+                    root_cause=f"Container '{container}' is in CrashLoopBackOff.", evidence_ids=["e"],
+                )
+                solution = ConsensusDiagnosis.from_rule_match(
+                    match, target_name="web", target=Target("Deployment", "web", "demo", container),
+                ).best_solution
+                self.assertIn("Crash Logs", solution.action_title)
+                self.assertEqual(
+                    solution.command_to_run, f"kubectl logs deployment/web -c {container} -n demo --previous"
+                )
+
+    def test_text_remediation_matches_words(self) -> None:
+        """Substrings and quoted names are not causes."""
+        for text in ("Container 'configmap' reported a problem.", "The chatroom service is slow.",
+                     "The secret was mounted successfully."):
+            with self.subTest(text=text):
+                title = generate_consensus_diagnosis(hypothesis=text).best_solution.action_title
+                self.assertEqual(title, "Inspect Workload Diagnostics and Events")
+
+    def test_commands_name_the_pod_and_namespace(self) -> None:
+        from agents.core.evidence import Target
+        from agents.rules.base import RuleMatch
+
+        match = RuleMatch(rule_id="rule.kubernetes.image_pull", title="Image", confidence=1.0,
+                          root_cause="Container 'a' cannot pull.", evidence_ids=["e"])
+        solution = ConsensusDiagnosis.from_rule_match(match, target_name="p", target=Target("Pod", "p", "demo")).best_solution
+        self.assertEqual(solution.command_to_run, "kubectl describe pod p -n demo")
+
 
 if __name__ == "__main__":
     unittest.main()

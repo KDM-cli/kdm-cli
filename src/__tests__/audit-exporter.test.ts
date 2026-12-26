@@ -118,6 +118,23 @@ describe('audit-exporter & secret redaction', () => {
       expect(sanitized.logs[3]).not.toContain('superSecretPassword');
     });
 
+    it.each([
+      'no basic auth credentials',
+      'failed to authorize: authorization: server message: insufficient_scope',
+      'failed to fetch anonymous token: unexpected status: 401 Unauthorized',
+    ])('keeps the diagnostic text %s', text => {
+      expect(sanitizeAuditData(text)).toBe(text);
+    });
+
+    it.each([
+      ['Basic auth-9f2c81', 'auth-9f2c81'], ['Bearer tokenabcdef', 'tokenabcdef'],
+      ['token: server-7731', 'server-7731'], ['token=expired', 'expired'], ['password: hunter', 'hunter'],
+      ['"token": "unexpected"', 'unexpected'], ['authorization: Bearer abc.def', 'abc.def'],
+      ['authorization: Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'],
+    ])('still redacts %s', (text, secret) => {
+      expect(sanitizeAuditData(text)).not.toContain(secret);
+    });
+
     it('handles circular references without throwing', () => {
       const cyclic: Record<string, unknown> = {
         name: 'cyclic-node',

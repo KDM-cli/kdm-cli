@@ -12,6 +12,10 @@ import { listNodes } from '../kubernetes/resources';
 import { ShowDashboard } from '../ui/show/ShowDashboard';
 import type * as k8s from '@kubernetes/client-node';
 import chalk from 'chalk';
+import { statusTone } from '../kubernetes/pod-status';
+
+const podStatusCell = (status: string) =>
+  ({ healthy: chalk.green, pending: chalk.yellow, failing: chalk.red })[statusTone(status)](status);
 
 export const registerShowCommand = (program: Command) => {
   program
@@ -85,7 +89,7 @@ export const showPods = async () => {
       rows: pods.map((p) => [
         p.name,
         p.namespace,
-        p.status === 'Running' ? chalk.green(p.status) : chalk.yellow(p.status),
+        podStatusCell(p.status),
         p.restarts > 0 ? chalk.red(p.restarts) : chalk.green('0'),
         p.node,
       ]),
@@ -139,7 +143,7 @@ export const showRunners = async () => {
         chalk.blue('Pod'),
         p.name,
         p.namespace,
-        p.status === 'Running' ? chalk.green(p.status) : chalk.yellow(p.status),
+        podStatusCell(p.status),
         p.node,
       ]),
       ...containers.map((c) => [

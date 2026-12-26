@@ -48,6 +48,13 @@ it('keeps the interactive server controls', async () => {
   expect(createServer).not.toHaveBeenCalled();
 });
 
+it('runs HTTP without the dashboard in a terminal when --http is given', async () => {
+  vi.mocked(createServer).mockResolvedValueOnce({ port: 8080, close: vi.fn() });
+  await serve(true, '--http');
+  expect(createServer).toHaveBeenCalledOnce();
+  expect(runDashboard).not.toHaveBeenCalled();
+});
+
 it('keeps MCP on stdio without HTTP output', async () => {
   await serve(false, '--mcp');
   expect(startMCPServer).toHaveBeenCalledOnce();

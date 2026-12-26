@@ -106,7 +106,7 @@ kdm analyse [resource] [options]
 
 | Flag | Description | Default |
 | :--- | :--- | :--- |
-| `-n, --namespace <namespace>` | Scope Kubernetes analysis to a single namespace | All namespaces / kubeconfig default |
+| `-n, --namespace <namespace>` | Scope Kubernetes analysis to a single namespace | Configured namespace, otherwise all. Pass `""` for all |
 | `-L, --selector <selector>` | Kubernetes label selector (e.g., `app=nginx,env=prod`) | — |
 | `-f, --filter <filter>` | Analyzer name(s) to run (repeatable) | Saved `activeFilters` or 5 core filters |
 | `--profile <name>` | Select `default`, `core`, `optional-crds` or `integrations` for this scan | Saved selection |
@@ -206,7 +206,7 @@ kdm health <target> [options]
 | :--- | :--- | :--- |
 | `<target>` | Required target: `all`, `containers`, or `pods` | — |
 | `-w, --watch` | Continuously refresh health metrics | `false` |
-| `-i, --interval <number>` | Refresh interval in seconds | `5` |
+| `-i, --interval <number>` | Refresh interval in seconds (`1`–`60`) | `5` |
 
 **Interactive Shortcuts (`HealthDashboard`):**
 - `Tab`: Cycle target (`all` → `containers` → `pods`)
@@ -312,14 +312,16 @@ kdm auth remove <backend>
 | Flag | Applies To | Description | Default |
 | :--- | :--- | :--- | :--- |
 | `-b, --backend <backend>` | `add` only | Backend name (positional `<backend>` on `update`) | `openai` |
-| `-m, --model <model>` | `add`, `update` | Model ID (e.g., `gpt-4o`, `gemini-2.5-flash`, `llama3.1`) | Provider default |
+| `-m, --model <model>` | `add`, `update` | Model ID (e.g., `gpt-6-luna`, `gemini-3.8-flash`, `llama3.1`) | Provider default |
 | `-p, --password <key>` | `add`, `update` | API key or credential | — |
 | `-u, --baseurl <url>` | `add`, `update` | Custom base URL (e.g., `http://localhost:11434` for Ollama) | Provider default |
-| `-t, --temperature <temp>` | `add`, `update` | Sampling temperature | `0.7` |
-| `--topp <val>` | `add`, `update` | Nucleus sampling `topP` | `1` |
-| `--topk <val>` | `add`, `update` | `topK` sampling | `50` |
-| `--maxtokens <val>` | `add`, `update` | Max response tokens | `2048` |
+| `-t, --temperature <temp>` | `add`, `update` | Sampling temperature, 0 to 2 | `0.7` |
+| `--topp <val>` | `add`, `update` | Nucleus sampling `topP`, above 0 and up to 1 | Provider default |
+| `--topk <val>` | `add`, `update` | `topK` sampling, where the provider supports it | Provider default |
+| `--maxtokens <val>` | `add`, `update` | Max response tokens, including thinking | Provider default |
 | `--custom-header <Key=Value>` | `add`, `update` | Custom HTTP header (repeatable) | — |
+
+Invalid numbers are rejected and nothing is saved. Current OpenAI, Claude and Gemini models reject sampling settings, so KDM leaves `--temperature`, `--topp` and `--topk` out of requests to them. If a provider retires the model you saved, choose another with `kdm auth update <backend> -m <model>`.
 
 **Interactive Shortcuts (`AuthDashboard`):**
 - `Up` / `Down`: Navigate providers • `a`: Add provider wizard • `e`: Edit selected provider • `d`: Set default provider • `r`: Remove confirmation (`y`/`n`) • `Esc` / `b`: Cancel / back • `q` / `Ctrl+C`: Exit.
@@ -327,7 +329,7 @@ kdm auth remove <backend>
 **Examples:**
 
 ```bash
-kdm auth add -b google-gemini -m gemini-2.5-flash -p "$GEMINI_API_KEY"
+kdm auth add -b google-gemini -m gemini-3.8-flash -p "$GEMINI_API_KEY"
 kdm auth add -b ollama -m llama3.1 -u http://localhost:11434
 kdm auth default google-gemini
 ```
@@ -401,7 +403,7 @@ When invoked in interactive mode without `--http` or `--mcp`:
 | `GET /health` | Service status, uptime, and version (`{ status, uptime, version }`) |
 | `GET /filters` | List active and available analyzers (`{ active, available }`) |
 | `GET /config` | Current configuration with sensitive tokens/passwords masked as `****` |
-| `POST /analyze` | Trigger cluster analysis (max 1 MB JSON body: `{ namespace, filters, explain, anonymize, backend }`) |
+| `POST /analyze` | Trigger cluster analysis (max 1 MB JSON body: `{ namespace, filters, explain, anonymize, backend }`). Invalid input returns 400, a larger body 413 |
 
 ### MCP Tools (`--mcp`, Protocol `2024-11-05`)
 

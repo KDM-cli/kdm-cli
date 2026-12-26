@@ -36,8 +36,9 @@ const checkSelectorMatch = (matchingPods: k8s.V1Pod[], selector: string): Failur
  */
 const isStringPortResolved = (targetPort: string, pods: k8s.V1Pod[]): boolean =>
   pods.some((pod) =>
-    pod.spec?.containers?.some((container) =>
-      container.ports?.some((cp) => cp.name === targetPort),
+    // Kubernetes also resolves named ports on native sidecars.
+    [...(pod.spec?.containers ?? []), ...(pod.spec?.initContainers ?? []).filter((c) => c.restartPolicy === 'Always')].some(
+      (container) => container.ports?.some((cp) => cp.name === targetPort),
     ),
   );
 

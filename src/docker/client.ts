@@ -4,7 +4,8 @@ let docker: Docker | null = null;
 
 export const getDockerClient = (): Docker => {
   if (!docker) {
-    docker = new Docker();
+    // An unresponsive daemon must not hang a dashboard.
+    docker = new Docker({ timeout: Number(process.env.DOCKER_CLIENT_TIMEOUT) || 25000 });
   }
   return docker;
 };

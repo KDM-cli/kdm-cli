@@ -43,7 +43,6 @@ export async function exists(c: AnalyzerContext, kind: 'Secret' | 'Namespace', n
     );
   } catch (error) {
     if (Number(statusCode(error)) !== 404) throw error;
-    c.reportReadError?.(kind + '/' + name, error);
     return undefined;
   }
 }

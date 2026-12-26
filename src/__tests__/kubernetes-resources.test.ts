@@ -68,6 +68,7 @@ vi.mock('@kubernetes/client-node', () => {
       getCurrentContext = () => 'my-ctx';
       getCurrentCluster = () => ({ name: 'fixture', server: 'https://fixture.invalid' });
       makeApiClient = vi.fn(() => mockApiClient);
+      applySecurityAuthentication = vi.fn(async () => {});
     },
     VersionApi: class {},
     CoreV1Api: class {},
@@ -84,6 +85,12 @@ vi.mock('@kubernetes/client-node', () => {
 describe('Kubernetes client', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('gives requests outside an analysis a deadline', async () => {
+    const setSignal = vi.fn();
+    await getKubeConfig().applySecurityAuthentication({ setSignal } as any);
+    expect(setSignal).toHaveBeenCalledWith(expect.any(AbortSignal));
   });
 
   it('resolves all client APIs correctly', () => {

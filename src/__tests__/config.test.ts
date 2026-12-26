@@ -415,9 +415,9 @@ it('should require an SMTP host during email setup', async () => {
 });
 
   it('should call setConfig on config set', async () => {
-    await program.parseAsync(['node', 'test', 'config', 'set', 'alert_email', 'test@test.com']);
-    expect(configUtils.setConfig).toHaveBeenCalledWith('alert_email', 'test@test.com');
-    expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Set alert_email to test@test.com'));
+    await program.parseAsync(['node', 'test', 'config', 'set', 'email_to', 'test@test.com']);
+    expect(configUtils.setConfig).toHaveBeenCalledWith('email_to', 'test@test.com');
+    expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Set email_to to test@test.com'));
   });
 
   it('should show deprecation warning when setting credential key via config set', async () => {
@@ -432,7 +432,7 @@ it('should require an SMTP host during email setup', async () => {
     for (const key of credentialKeys) {
       vi.clearAllMocks();
       // email_port gets parsed to int by the existing handler logic
-      const testValue = key === 'email_port' ? '587' : 'test-value';
+      const testValue = key === 'email_port' ? '587' : key === 'notification_service' ? 'email' : 'test-value';
       const expectedValue = key === 'email_port' ? 587 : testValue;
       await program.parseAsync(['node', 'test', 'config', 'set', key, testValue]);
       expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('Deprecation warning'));
@@ -444,6 +444,24 @@ it('should require an SMTP host during email setup', async () => {
     await program.parseAsync(['node', 'test', 'config', 'set', 'alert_cooldown', '300']);
     expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('Deprecation warning'));
     expect(configUtils.setConfig).toHaveBeenCalledWith('alert_cooldown', 300);
+  });
+
+  it.each([
+    ['alert_coldown', '30', 'Unknown configuration key'],
+    ['toString', 'x', 'Unknown configuration key'],
+    ['alert_cooldown', '-5', 'whole number'],
+    ['alert_cooldown', '30s', 'whole number'],
+    ['email_port', '99999', '1 to 65535'],
+    ['notification_service', 'slack', 'discord, email, none'],
+  ])('rejects config set %s %s', async (key, value, message) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exitCode = process.exitCode;
+    vi.mocked(configUtils.setConfig).mockClear();
+    await program.parseAsync(['node', 'test', 'config', 'set', key, value]);
+    expect(configUtils.setConfig).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(process.exitCode).toBe(1);
+    process.exitCode = exitCode;
   });
 
   it('should parse integer for alert_cooldown', async () => {

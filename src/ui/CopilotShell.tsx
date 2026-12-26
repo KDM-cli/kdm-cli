@@ -1,3 +1,4 @@
+import { ScrollViewport } from './components/ScrollViewport';
 import { withScreenRecovery } from './components/ScreenBoundary';
 import { DiagnosticSession } from '../analysis/diagnostic-session';
 import type { AnalysisOptions } from '../analysis/types';
@@ -269,15 +270,15 @@ function Conversation({ session, onSubmit }: {
   const thinking = progress?.state === 'running';
   return (
     <Box flexDirection="column" flexGrow={1} flexShrink={1} paddingX={1} overflow="hidden">
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} justifyContent="flex-end" overflow="hidden">
-        {messages.slice(-6).map((entry) => (
+      <ScrollViewport expanded={false} followKey={messages.length}>
+        {messages.slice(-50).map((entry) => (
           <Box key={entry.id} flexDirection="column" marginBottom={1} flexShrink={0}>
             <Text bold color={messageStyles[entry.role].color}>{messageStyles[entry.role].label}</Text>
             <Text>{entry.content}</Text>
           </Box>
         ))}
         {thinking && <ThinkingMessage thought={`Running ${progress.agentName}`} />}
-      </Box>
+      </ScrollViewport>
       <Composer
         initialValue={session.draft}
         onChange={session.setDraft}

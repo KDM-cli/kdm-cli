@@ -394,6 +394,70 @@ describe('step 4 analyzer ports', () => {
     denied = 'Event';
     expect((await run('Pod')).coverage.status).toBe('partial');
   });
+  it('ignores warnings from before the Pod became ready', async () => {
+    const event = { type: 'Warning', reason: 'Unhealthy', message: 'Readiness probe failed',
+      lastTimestamp: '2026-12-10T10:00:00Z', involvedObject: { name: 'app', namespace: 'demo', kind: 'Pod', uid: 'Pod0' } };
+    data.Event = [event];
+    data.Pod = [{ status: { phase: 'Running',
+      conditions: [{ ...condition('Ready'), lastTransitionTime: '2026-12-10T10:05:00Z' }],
+      containerStatuses: [{ name: 'web', ready: true, restartCount: 1, lastState: { terminated: { exitCode: 1, reason: 'Error' } } }] } }];
+    expect((await run('Pod')).findings.map((f) => f.text).join()).not.toContain('Unhealthy');
+    event.lastTimestamp = '2026-12-10T10:06:00Z';
+    expect((await run('Pod')).findings.map((f) => f.text).join()).toContain('Unhealthy');
+  });
+
+  it('does not report init containers that are still working', async () => {
+    const started = (minutes: number) => ({ running: { startedAt: new Date(Date.now() - minutes * 60000).toISOString() } });
+    const status = (state: object) => ({ status: { phase: 'Pending',
+      initContainerStatuses: [{ name: 'migrate', ready: false, restartCount: 0, state }],
+      containerStatuses: [{ name: 'web', ready: false, restartCount: 0, state: { waiting: { reason: 'PodInitializing' } } }] } });
+    data.Pod = [status(started(1))];
+    expect((await run('Pod')).findings).toEqual([]);
+    data.Pod = [status(started(9))];
+    expect((await run('Pod')).findings.map((f) => f.text)).toEqual(['Init container migrate has not finished after 9 minutes']);
+  });
+
+  it('completes coverage when a referenced Secret is definitively absent', async () => {
+    data.DaemonSet = [{ spec: { template: { spec: { imagePullSecrets: [{ name: 'registry' }] } } }, status: {} }];
+    const report = await run('DaemonSet');
+    expect(report.findings.map((f) => f.text)).toContain('Missing image pull Secret registry');
+    expect(report.coverage.status).toBe('complete');
+  });
+
+  it('does not read logs of a container that never started', async () => {
+    data.Pod = [{ spec: { containers: [{ name: 'web' }] }, status: { phase: 'Pending',
+      containerStatuses: [{ name: 'web', ready: false, restartCount: 0, state: { waiting: { reason: 'ImagePullBackOff' } } }] } }];
+    expect((await run('Logs')).coverage.status).toBe('complete');
+    expect(calls.some((c) => c.kind === 'PodLog')).toBe(false);
+  });
+
+  it('reports an HPA that cannot read metrics', async () => {
+    data.HorizontalPodAutoscaler = [{ spec: { maxReplicas: 3 }, status: { conditions: [
+      { ...condition('ScalingActive', 'False'), reason: 'FailedGetResourceMetric', message: 'no metrics' }] } }];
+    expect((await run('HorizontalPodAutoscaler')).findings.map((f) => f.text)).toContain('HPA scaling is inactive: no metrics');
+  });
+
+  it('reports a budget that blocks every eviction', async () => {
+    data.PodDisruptionBudget = [{ status: { desiredHealthy: 1, currentHealthy: 1, expectedPods: 1, disruptionsAllowed: 0 } }];
+    const [finding] = (await run('PodDisruptionBudget')).findings;
+    expect(finding).toMatchObject({ severity: 'warning', text: expect.stringContaining('allows zero disruptions') });
+  });
+
+  it('resolves named ports on native sidecars', async () => {
+    data.Service = [{ spec: { selector: { a: 'b' }, ports: [{ port: 80, targetPort: 'metrics' }] } }];
+    data.Pod = [{ metadata: { labels: { a: 'b' } }, spec: { containers: [{ name: 'web' }],
+      initContainers: [{ name: 'proxy', restartPolicy: 'Always', ports: [{ name: 'metrics', containerPort: 9 }] }] } }];
+    expect((await run('Service')).findings.map((f) => f.text).join()).not.toContain('unresolved');
+  });
+
+  it('scans a large namespace without exhausting the evidence budget', async () => {
+    data.Pod = Array.from({ length: 600 }, (_, i) => ({ metadata: { name: 'p' + i, managedFields: [{ x: 'y'.repeat(2000) }] },
+      spec: { containers: [{ name: 'web', command: ['z'.repeat(4000)] }] }, status: { phase: i === 599 ? 'Failed' : 'Running' } }));
+    const report = await run('Pod');
+    expect(report.coverage.status).toBe('complete');
+    expect(report.findings.map((f) => f.subject.name)).toEqual(['p599']);
+  });
+
   it('correlates probe events to the restarted container and termination time', async () => {
     const finishedAt = '2026-12-10T10:00:00Z';
     const terminated = { exitCode: 137, reason: 'Error', finishedAt };

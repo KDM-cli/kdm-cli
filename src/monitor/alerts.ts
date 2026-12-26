@@ -22,7 +22,7 @@ const sendDiscordNotification = async (alert: Alert) => {
   const color = alert.severity === 'critical' ? 0xFF0000 : alert.severity === 'warning' ? 0xFFAA00 : 0x00AAFF;
 
   try {
-    await fetch(discord_webhook, {
+    const response = await fetch(discord_webhook, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -35,6 +35,7 @@ const sendDiscordNotification = async (alert: Alert) => {
         }],
       }),
     });
+    if (response && !response.ok) throw new Error(`HTTP ${response.status}`);
   } catch (error) {
     logger.error(`Discord notification failed: ${(error as Error).message}`);
   }
@@ -75,7 +76,14 @@ const sendEmailNotification = async (alert: Alert) => {
 
 export const triggerAlert = async (alert: Alert, options?: { force?: boolean }) => {
   const now = Date.now();
-  const { alert_cooldown = 300 } = getConfig(); // Default 5 minutes
+  const { alert_cooldown = 300, notification_service, discord_webhook } = getConfig(); // Default 5 minutes
+  // An explicit choice of service wins over credentials left from an earlier setup.
+  const uses = (service: string) => !notification_service || notification_service === service;
+  const smtp = getSMTPSettings();
+  const discord = uses('discord') && !!discord_webhook;
+  const email = uses('email') && !!(smtp?.host && smtp.auth.user && smtp.auth.pass && smtp.to);
+  // Nothing would be sent. Announcing an alert here only breaks up tables and dashboards.
+  if (!discord && !email) return;
   const cooldownMs = alert_cooldown * 1000;
 
   const lastAlert = cooldownTracker.get(alert.id);
@@ -103,7 +111,7 @@ if (cooldownTracker.size > EVICTION_THRESHOLD) {
   logger.info(`Triggering alert for ${alert.id}: ${alert.message}`);
 
   await Promise.allSettled([
-    sendDiscordNotification(alert),
-    sendEmailNotification(alert),
+    discord && sendDiscordNotification(alert),
+    email && sendEmailNotification(alert),
   ]);
 };

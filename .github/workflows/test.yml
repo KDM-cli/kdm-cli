@@ -34,3 +34,17 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ./coverage/lcov.info
           fail_ci_if_error: false
+
+  council:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # The runner image includes Python 3. No model is contacted, so
+      # no server or API key is needed.
+      - name: Run council tests
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r agents/requirements.txt pytest pytest-asyncio
+          .venv/bin/python -m pytest agents

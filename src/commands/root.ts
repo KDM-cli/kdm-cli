@@ -14,7 +14,7 @@ import { registerFiltersCommand } from './filters';
 import { registerAuthCommand } from './auth';
 import { registerCacheCommand } from './cache';
 import { registerServeCommand } from './serve';
-import { registerCustomAnalyzerCommand } from './custom-analyzer';
+import { registerCustomAnalyzerCommand, registerSavedAnalyzers } from './custom-analyzer';
 import { registerCopilotCommand } from './copilot';
 import { showWelcomeBanner } from '../ui/banner';
 import { createSpinner } from '../ui/spinner';
@@ -45,6 +45,7 @@ registerCopilotCommand(program);
 
 // Register integration analyzers
 registerIntegrations();
+registerSavedAnalyzers();
 
 import React from 'react';
 import { render } from 'ink';

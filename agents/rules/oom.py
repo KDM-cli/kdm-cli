@@ -171,8 +171,9 @@ class OOMKilledRule(BaseRule):
 
     @staticmethod
     def _extract_terminated_state(container_dict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Find the terminated state dictionary from lastState, state, or top-level."""
-        for key in ("lastState", "state"):
+        """Find the terminated state dictionary from state, lastState, or top-level."""
+        # The current termination is the failure being diagnosed. lastState is the one before it.
+        for key in ("state", "lastState"):
             sub = container_dict.get(key)
             if isinstance(sub, dict) and isinstance(sub.get("terminated"), dict):
                 return sub["terminated"]

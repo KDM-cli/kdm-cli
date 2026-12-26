@@ -33,6 +33,10 @@ const checkHPAConditions = (hpa: k8s.V2HorizontalPodAutoscaler): Failure[] => {
     if (cond.type === 'AbleToScale' && cond.status === 'False') {
       failures.push({ text: `HPA unable to scale${cond.message ? `: ${cond.message}` : ''}` });
     }
+    // ScalingDisabled means the target was deliberately scaled to zero.
+    if (cond.type === 'ScalingActive' && cond.status === 'False' && cond.reason !== 'ScalingDisabled') {
+      failures.push({ text: `HPA scaling is inactive${cond.message ? `: ${cond.message}` : cond.reason ? `: ${cond.reason}` : ''}` });
+    }
   }
   return failures;
 };

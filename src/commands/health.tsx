@@ -24,7 +24,9 @@ export const registerHealthCommand = (program: Command): void => {
         return;
       }
       
-      const intervalVal = parseInt(options.interval, 10) || 5;
+      // The dashboard's own +/- controls keep the interval between 1 and 60 seconds.
+      const requested = Number(options.interval);
+      const intervalVal = Number.isFinite(requested) ? Math.min(60, Math.max(1, Math.round(requested))) : 5;
 
       if (!requireDashboardTerminal('health')) return;
       process.stdout.write('\x1Bc');

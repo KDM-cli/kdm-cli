@@ -27,13 +27,26 @@ export function failureOutcome(error: unknown): DiagnosticEvidence['outcome'] {
   return 'error';
 }
 
+// The Kubernetes client puts the status line, body and every response header in
+// its message. Keep only the reason the API server gave.
+function apiMessage(error: unknown): string | undefined {
+  let body = (error as { body?: unknown })?.body;
+  const code = Number(statusCode(error));
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body); } catch { /* Plain-text body. */ }
+  }
+  const message = typeof body === 'string' ? body : (body as { message?: unknown })?.message;
+  if (typeof message !== 'string' || !message.trim()) return undefined;
+  return (code ? 'HTTP ' + code + ': ' : '') + message.trim();
+}
+
 export function describeError(error: unknown): string {
   const code = statusCode(error);
   if (Number(code) === 403) return 'Forbidden (403)';
   if (Number(code) === 401) return 'Unauthorized (401)';
   if (Number(code) === 404) return 'NotFound (404)';
   if (failureOutcome(error) === 'timeout') return 'Timeout';
-  return clean((error as Error)?.message || String(error)) || 'Collection failed';
+  return clean(apiMessage(error) || (error as Error)?.message || String(error)) || 'Collection failed';
 }
 
 // Never serialize arbitrary status messages, labels, ConfigMap data, environment or log bodies.
@@ -75,6 +88,11 @@ export function resourceFacts(object: KubernetesObject): DiagnosticEvidence['val
   return Object.keys(facts).length ? facts : undefined;
 }
 
+// A definitive 404 answers the question that was asked. Callers that needed the
+// object report the error themselves, so absence alone never reduces coverage.
+export const isConclusive = (outcome: DiagnosticEvidence['outcome']) =>
+  outcome === 'available' || outcome === 'empty' || outcome === 'not_found';
+
 // Keep raw bodies in the bounded read cache only. Export allowlisted facts and identity.
 export class EvidenceStore {
   readonly workloads = new WorkloadIndex();
@@ -82,13 +100,17 @@ export class EvidenceStore {
   private readonly objects = new WeakMap<object, DiagnosticEvidence>();
   private readonly lineage = new Map<string, DiagnosticEvidence[]>();
   private used = 2;
+  private cached = 0;
   truncated = false;
 
-  constructor(private readonly cluster: () => string, private readonly limit: number) {}
+  constructor(private readonly cluster: () => string, private readonly limit: number,
+    private readonly cacheLimit = limit) {}
 
+  // Raw objects are far larger than the facts exported from them. They have their
+  // own budget so a few hundred Pods cannot exhaust the report's evidence budget.
   reserveCache(bytes: number) {
-    if (this.used + bytes > this.limit) throw new Error('Evidence cache byte limit exceeded');
-    this.used += bytes;
+    if (this.cached + bytes > this.cacheLimit) throw new Error('Evidence cache byte limit exceeded');
+    this.cached += bytes;
   }
 
   linkOwners(object: object, owners: object[]) {

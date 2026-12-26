@@ -1,3 +1,4 @@
+import { cachedExplanation, encodeExplanation } from '../cache/explanation';
 import { CouncilError } from '../agent/council-errors';
 import { clearCouncilProgress, trackCouncil } from './council-progress';
 import { relatedSymptoms } from './workloads';
@@ -90,8 +91,8 @@ async function tryLoadFromCache(cacheKey: string, noCache: boolean): Promise<str
     const cache = createCacheProvider(cacheConfig);
     const raw = await cache.load(cacheKey);
     if (!raw) return null;
-    const entry = JSON.parse(raw);
-    return entry?.version === 1 && typeof entry.text === 'string' && entry.text.trim() ? sanitizeAuditData(entry.text) : null;
+    const text = cachedExplanation(raw);
+    return text?.trim() ? sanitizeAuditData(text) : null;
   } catch {
     logger.warn('Cache read failed, proceeding with AI call');
     return null;
@@ -109,7 +110,7 @@ async function tryStoreToCache(cacheKey: string, data: string): Promise<void> {
     const cacheConfig = getCacheConfig();
     if (!cacheConfig.enabled) return;
     const cache = createCacheProvider(cacheConfig);
-    await cache.store(cacheKey, JSON.stringify({ version: 1, text: data }));
+    await cache.store(cacheKey, encodeExplanation(data));
   } catch {
     logger.warn('Cache write failed, continuing without caching');
   }
@@ -583,7 +584,7 @@ function applyCouncilFallbacks(results: AnalyzerResult[], reason: string) {
   for (const result of results) {
     const context = { result, backend: 'ollama', prompt: '', failureText: safeFailureText(result),
       degradationReason: result.fallbackReason ?? reason };
-    if (result.errors.length !== 1 || !applyRuleEngineFallback(context)) applyRawSummaryFallback(context);
+    if (!applyRuleEngineFallback(context)) applyRawSummaryFallback(context);
     else result.details = 'Heuristic explanation from the reported failure text.\n' + result.details;
   }
 }

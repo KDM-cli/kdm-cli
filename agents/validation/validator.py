@@ -161,15 +161,20 @@ def _find_container_in_list(
 
     :param containers: List of container objects or dictionaries.
     :param target_name: Optional target container name to match.
-    :return: Matched container status dictionary, or first valid entry.
+    :return: Matched container status dictionary. Without a match, the only
+        entry if it could be the target, otherwise None: another container's
+        state says nothing about this one.
     """
     if not containers:
         return None
-    for c in containers:
-        if _match_container(c, target_name):
-            return c
     valid = [c for c in containers if isinstance(c, dict)]
-    return valid[0] if valid else None
+    if target_name:
+        for c in valid:
+            if _match_container(c, target_name):
+                return c
+    if len(valid) != 1 or (target_name and valid[0].get("name")):
+        return None
+    return valid[0]
 
 
 def _extract_container_dict(
@@ -237,13 +242,13 @@ def _extract_exit_code(c_dict: Dict[str, Any]) -> Optional[int]:
     :param c_dict: Container status dictionary.
     :return: Container termination exit code integer or None.
     """
-    exit_last = _get_exit_from_dict(_extract_terminated_block(c_dict, "lastState"))
-    if exit_last is not None:
-        return exit_last
-
     exit_curr = _get_exit_from_dict(_extract_terminated_block(c_dict, "state"))
     if exit_curr is not None:
         return exit_curr
+
+    exit_last = _get_exit_from_dict(_extract_terminated_block(c_dict, "lastState"))
+    if exit_last is not None:
+        return exit_last
 
     term_direct = c_dict.get("terminated")
     if isinstance(term_direct, dict):
@@ -510,7 +515,8 @@ def _events_have_probe_failure(events_item: Optional[EvidenceItem]) -> bool:
 
 
 def _is_probe_passing(
-    events_item: Optional[EvidenceItem], status_item: Optional[EvidenceItem]
+    events_item: Optional[EvidenceItem], status_item: Optional[EvidenceItem],
+    target_name: Optional[str] = None,
 ) -> bool:
     """Determine whether probes are passing based on events and status.
 
@@ -520,7 +526,7 @@ def _is_probe_passing(
     """
     if not status_item or not status_item.data:
         return False
-    c_dict = _extract_container_dict(status_item.data)
+    c_dict = _extract_container_dict(status_item.data, target_name)
     if not c_dict or not _is_container_ready(c_dict):
         return False
     return not _events_have_probe_failure(events_item)
@@ -548,7 +554,9 @@ def _status_contradicts_probe(bundle: EvidenceBundle) -> bool:
     """
     events_item = bundle.get("ev.pod.events")
     status_item = bundle.get("ev.pod.container.status")
-    return _is_probe_passing(events_item, status_item)
+    return _is_probe_passing(
+        events_item, status_item, getattr(bundle.target, "container_name", None)
+    )
 
 
 def _check_probe_contradiction(

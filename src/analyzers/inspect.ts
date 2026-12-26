@@ -144,6 +144,11 @@ export async function warning(
   );
   if (!event) return;
   const time = eventTime(event);
+  if (kind === 'Pod' && time) {
+    // Kubernetes keeps events for an hour. One from before the Pod became Ready describes a problem that has cleared.
+    const ready = (item as V1Pod).status?.conditions?.find((c) => c.type === 'Ready' && c.status === 'True');
+    if (ready?.lastTransitionTime && time <= new Date(ready.lastTransitionTime).getTime()) return;
+  }
   const probe = kind === 'Pod' && event.reason === 'Unhealthy' && /^Readiness probe failed/i.test(event.message ?? '')
     ? /^spec\.containers\{([a-z0-9-]+)\}$/.exec(event.involvedObject?.fieldPath ?? '')?.[1] : undefined;
   const failure = {

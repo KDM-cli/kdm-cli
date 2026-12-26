@@ -79,9 +79,22 @@ describe('HTTP Server', () => {
       headers: { 'Content-Type': 'application/json' },
       body: largeBody,
     });
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(413);
     const body = await response.json() as any;
     expect(body.error).toBe('Payload Too Large');
+  });
+
+  it.each([
+    ['malformed JSON', '{"namespace":'],
+    ['a malformed target', '{"targetResource":"a/b/c"}'],
+    ['an unknown field', '{"nope":1}'],
+  ])('answers 400 for %s', async (_, body) => {
+    serverInstance = await createServer({ port: 0 });
+    const response = await fetch(`http://localhost:${serverInstance.port}/analyze`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json() as any).error).toBeTruthy();
   });
 
   it('strips query parameters when routing', async () => {

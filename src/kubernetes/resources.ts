@@ -144,10 +144,8 @@ export const readEndpoints = async (
     return await readObject(options, { kind: 'Endpoints', apiVersion: 'v1', namespace, name,
       collector: 'get', fieldPath: 'subsets' }, () => api.readNamespacedEndpoints({ name, namespace }));
   } catch (error) {
-    if (isNotFoundError(error)) {
-      options.reportReadError?.('Endpoints ' + namespace + '/' + name, error);
-      return undefined;
-    }
+    // A Service without an Endpoints object is reported as having no endpoints.
+    if (isNotFoundError(error)) return undefined;
     throw error;
   }
 };

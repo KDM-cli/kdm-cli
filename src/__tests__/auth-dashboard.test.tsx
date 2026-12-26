@@ -203,7 +203,7 @@ describe('AuthDashboard', () => {
 
     expect(mockStore.providers).toHaveLength(1);
     expect(mockStore.providers[0].name).toBe('openai');
-    expect(mockStore.providers[0].model).toBe('gpt-4o');
+    expect(mockStore.providers[0].model).toBe('gpt-6-luna');
     expect(mockStore.providers[0].password).toBe('secret-api-key');
     expect(mockStore.providers[0].baseUrl).toBe('http://ollama.example:11434');
     expect(mockStore.providers[0].customHeaders).toEqual({ 'X-Test': 'yes' });
@@ -318,7 +318,7 @@ describe('AuthDashboard', () => {
       { key: 'return' },
       { key: 'return' }
     ]);
-    await waitForFrameToContain({ mockStdout, substring: 'Temperature must be a valid number.' });
+    await waitForFrameToContain({ mockStdout, substring: 'Temperature must be a number from 0 to 2.' });
 
     await cleanupTest(unmount);
   });
@@ -356,7 +356,7 @@ describe('AuthDashboard', () => {
       { key: 'return' },
       { key: 'return' }
     ]);
-    await waitForFrameToContain({ mockStdout, substring: 'Temperature must be a valid number.' });
+    await waitForFrameToContain({ mockStdout, substring: 'Temperature must be a number from 0 to 2.' });
 
     await cleanupTest(unmount);
   });

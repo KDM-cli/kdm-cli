@@ -141,7 +141,7 @@ export const builtInDescriptors: readonly AnalyzerDescriptor[] = [
 ];
 
 const extra: Record<string,ResourceRequirement[]> = {
-  Pod:[resource('Event')], Job:[resource('Event')],
+  Pod:[resource('Event'),resource('Job','batch/v1')], Job:[resource('Event')],
   Service:[resource('EndpointSlice','discovery.k8s.io/v1'),resource('Event')],
   StatefulSet:[resource('Service'),resource('StorageClass','storage.k8s.io/v1','cluster'),resource('Pod')],
   DaemonSet:[resource('Secret')],

@@ -3,7 +3,7 @@ import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useMemo } from 'react';
 import { Box, Text, useApp, useInput, useWindowSize } from 'ink';
 import { registry } from '../analyzers';
-import { getActiveFilters, rawConfigStore, setActiveFilters } from '../config/store';
+import { getActiveFilters, setActiveFilters } from '../config/store';
 import { Checkbox } from './Checkbox';
 
 export const DEFAULT_FILTERS = registry.defaults();
@@ -21,18 +21,9 @@ const resolveInitialActiveFilters = (provided?: string[]): string[] => {
   if (provided !== undefined) {
     return provided;
   }
+  // Scans use the defaults when nothing is selected, so show the same.
   const configured = getActiveFilters();
-  if (configured.length > 0) {
-    return configured;
-  }
-  try {
-    if (rawConfigStore.has('activeFilters')) {
-      return configured;
-    }
-  } catch {
-    // Falls back to defaults in test or non-Conf environments
-  }
-  return DEFAULT_FILTERS;
+  return configured.length > 0 ? configured : DEFAULT_FILTERS;
 };
 
 const FiltersDashboardView: React.FC<FiltersDashboardProps> = ({
@@ -68,6 +59,10 @@ const FiltersDashboardView: React.FC<FiltersDashboardProps> = ({
       if (!current) return;
 
       const next = activeFilters.includes(current) ? activeFilters.filter(f => f !== current) : [...activeFilters, current];
+      if (!next.length) {
+        setSaveError('Keep at least one filter active. Select another before clearing this one.');
+        return;
+      }
       try {
         onSave(next);
         setActiveFiltersState(next);

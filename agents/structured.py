@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import threading
 import uuid
@@ -64,8 +65,19 @@ class EvidenceBroker:
         return self.read(args["ids"])
 
 
+def _with_backoff(status, findings):
+    """Some kubelets keep the last exit as the current state while they back off. The event shows the wait."""
+    state = status.get("state") or {}
+    exited = state.get("terminated") or {}
+    event = f"Back-off restarting failed container {status.get('name')} in pod "
+    if exited.get("exitCode") in (None, 0) or not any(event in f["text"] for f in findings):
+        return status
+    return {**status, "state": {"waiting": {"reason": "CrashLoopBackOff"}}, "lastState": {"terminated": exited}}
+
+
 def project(start, rows):
-    containers = {finding.get("container") for finding in start["findings"]}
+    # Pod-level findings such as events name no container. They do not make the incident ambiguous.
+    containers = {finding.get("container") for finding in start["findings"]} - {None}
     target = dict(start["target"])
     primary = start.get("primary")
     if primary:
@@ -89,7 +101,7 @@ def project(start, rows):
                 statuses = value["status.containerStatuses"]
                 if bundle.target.container_name:
                     statuses = [cs for cs in statuses if cs.get("name") == bundle.target.container_name]
-                add("ev.pod.container.status", statuses)
+                add("ev.pod.container.status", [_with_backoff(cs, start["findings"]) for cs in statuses])
             if row["kind"] == "Pod" and "status.phase" in value:
                 add("ev.pod.status", {"phase": value["status.phase"]})
     return bundle, aliases
@@ -193,7 +205,8 @@ def investigate(council, bundle, broker, start):
             return asyncio.run(loop.run_agent_loop(self.agent, facts))
 
     workers = [Investigation(cls) for cls in (RuntimeLogAgent, ConfigDependencyAgent, ClusterResourceAgent)]
-    timeout = min(25, start["budgets"]["timeoutMs"] / 1000)
+    # Slow local models need most of the budget. Keep a quarter for the lead investigator.
+    timeout = start["budgets"]["timeoutMs"] / 1000 * 0.75
     def report_progress(result):
         report = result.get("result")
         evidence = report.get("evidence") if isinstance(report, dict) else None
@@ -215,7 +228,7 @@ def investigate(council, bundle, broker, start):
             reports.append(dict(role=role, summary=report["summary"], confidence=report["confidence"], evidence=cited))
         findings.append(dict(role=role, agentName=role, icon="", status="completed" if cited else "failed",
                              statusText=report["summary"] if cited else "Specialist evidence unavailable", evidence=cited))
-    solution = BestSolution("Review the cited observations", ["Collect the missing evidence before changing the workload."])
+    solution = None
     if (start["target"]["workload_kind"] == "Service"
             and any(f["text"].startswith("Service selector matches no pods (") for f in start["findings"])):
         solution = BestSolution("Check the Service selector", [
@@ -243,7 +256,7 @@ def investigate(council, bundle, broker, start):
                       for f in observations if reported_ids.intersection(f["evidenceIds"])]
             return json.dumps({"findings": linked, "reports": reports}, separators=(",", ":"))
 
-    lead = IncidentLead(BoundedChat(client, tokens=160, schema=_lead_schema(reported_ids)), council.resolve_model("synthesizer"))
+    lead = IncidentLead(BoundedChat(client, tokens=320, schema=_lead_schema(reported_ids)), council.resolve_model("synthesizer"))
     hypotheses = lead.formulate_hypotheses(reports)
     for hypothesis, validation in CrossAgentValidator().validate_hypotheses(hypotheses, bundle):
         citations = _verified_ids(hypothesis.supporting_evidence, reported_ids)
@@ -254,7 +267,8 @@ def investigate(council, bundle, broker, start):
                                       and validation.confidence_score >= 0.6
                                       and all(r.get("confidence") != "low" for r in reports)) else "low"
             broker.progress("agent_complete", "synthesizer", summary="Hypothesis checked against retained evidence")
-            return ConsensusDiagnosis("Hypothesis: " + hypothesis.description, confidence, findings, solution, citations)
+            steps = solution or BestSolution("Review the cited findings", next_steps(start["findings"], citations))
+            return ConsensusDiagnosis("Hypothesis: " + hypothesis.description, confidence, findings, steps, citations)
     broker.progress("agent_failed", "synthesizer", error="No supported hypothesis")
     raise InvestigationFailure("no_conclusion")
 
@@ -289,24 +303,54 @@ def serve(council_class):
         broker.send("error", message="Council investigation unavailable")
 
 
+# Findings that restate a container failure without naming another cause.
+SUPPORTING_FINDINGS = {
+    "rule.kubernetes.oom_killed": re.compile(
+        r"waiting in CrashLoopBackOff|restarted \d+ times$|is not ready$|back-off restarting failed container", re.I),
+    "rule.kubernetes.image_pull": re.compile(
+        r"is not ready$|back-off pulling image|failed to pull image", re.I),
+    "rule.kubernetes.crashloop_backoff": re.compile(
+        r"(?:current|previous) termination, exit \d+ (?:Error)?(?: at \S+)?$"
+        r"|restarted \d+ times$|is not ready$|back-off restarting failed container", re.I),
+}
+
+
+def accounts_for(rule_id, tokens, findings):
+    """Check that a rule explains every finding, for one container."""
+    named = {f.get("container") for f in findings} - {None}
+    if len(named) > 1:
+        return False
+    causes = [f for f in findings if any(token in f["text"].lower() for token in tokens)]
+    supporting = SUPPORTING_FINDINGS.get(rule_id)
+    return bool(causes) and all(f in causes or (supporting and supporting.search(f["text"])) for f in findings)
+
+
+def next_steps(findings, citations):
+    """Point at the findings behind a model's hypothesis. Never invent a change from it."""
+    cited = list(dict.fromkeys(f["text"] for f in findings if set(f["evidenceIds"]) & set(citations)))
+    if not cited:
+        return ["Collect the missing evidence before changing the workload."]
+    return ["Check: " + text for text in cited[:3]] + [
+        "Confirm the hypothesis against these findings before changing the workload."]
+
+
 def run_incident(council_class, start, broker):
     rows = broker.read(start["evidenceIds"])
     bundle, aliases = project(start, rows)
     council = council_class(model=start.get("model"), base_url=start["baseUrl"])
+    council.request_timeout = start["budgets"]["timeoutMs"] / 1000
     def applies(match):
         # A conclusive symptom must account for every finding on the result.
         # Delegate mixed incidents to the specialists with all original findings.
         reasons = {"rule.kubernetes.oom_killed": ("oomkilled",),
                    "rule.kubernetes.image_pull": ("imagepullbackoff", "errimagepull"),
-                   "rule.kubernetes.crashloop_backoff": ("crashloopbackoff",)}
+                   "rule.kubernetes.crashloop_backoff": ("crashloopbackoff", "back-off restarting failed container")}
         primary = start.get("primary")
         if primary:
             expected = {"memory": "rule.kubernetes.oom_killed", "image": "rule.kubernetes.image_pull"}
             return expected.get(primary["fault"]) == match.rule_id
         tokens = reasons.get(match.rule_id, ())
-        rows = start["findings"]
-        return (bool(rows) and len({f.get("container") for f in rows}) == 1
-                and all(any(token in f["text"].lower() for token in tokens) for f in rows))
+        return accounts_for(match.rule_id, tokens, start["findings"])
 
     diagnosis = council.diagnose(bundle, applies=applies,
                                  investigate=lambda facts: investigate(council, facts, broker, start))
