@@ -1,4 +1,9 @@
+import { Confirm } from './components/Confirm';
 import { ScrollViewport } from './components/ScrollViewport';
+import { Sparkline } from './components/Sparkline';
+import { Spinner } from './components/Spinner';
+import { StatusIndicator } from './components/StatusIndicator';
+import { addSample, clusterCpu } from './usage-history';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
 import { clean, describeError } from '../analysis/evidence';
 import { listStart } from './list-window';
@@ -19,19 +24,10 @@ import { REFRESH_STALE_MS } from './refresh';
 import { triggerBack, triggerExit } from './navigation-utils';
 import { CopilotShell, type TroubleshootTarget } from './CopilotShell';
 
-const StatusBadge = ({ status }: { status: string, type: 'pod' | 'container' }) => {
-  const tone = statusTone(status);
-  const bgColor = { healthy: 'green', pending: 'yellow', failing: 'red' }[tone];
-  const textColor = tone === 'failing' ? 'white' : 'black';
-
-  return (
-    <Box paddingX={1}>
-      <Text color={textColor} bold backgroundColor={bgColor}>
-        {status.toUpperCase()}
-      </Text>
-    </Box>
-  );
-};
+const StatusBadge = ({ status }: { status: string }) => (
+  <StatusIndicator status={({ healthy: 'online', pending: 'loading', failing: 'error' } as const)[statusTone(status)]}
+    label={status.toUpperCase()} pulse={false} />
+);
 
 export const truncateName = (name: string, maxLength: number): string => {
   if (name.length <= maxLength) return name;
@@ -49,6 +45,8 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
   const [containers, setContainers] = useState<ContainerData[]>([]);
   const [k8sStats, setK8sStats] = useState<K8sClusterStats | null>(null);
   const [dockerStats, setDockerStats] = useState<DockerSystemStats | null>(null);
+  const [k8sCpu, setK8sCpu] = useState<number[]>([]);
+  const [dockerCpu, setDockerCpu] = useState<number[]>([]);
   const [sourceErrors, setSourceErrors] = useState<{ source: string; message: string }[]>([]);
   const [showDetails, setShowDetails] = useState(false);
   const sequence = React.useRef(0);
@@ -94,17 +92,12 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
       ...(containersResult.status === 'rejected' ? [{ source: 'DOCKER', message: message(containersResult.reason) }] : []),
     ]);
 
-    if (k8sStatsResult.status === 'fulfilled') {
-      setK8sStats(k8sStatsResult.value);
-    } else {
-      setK8sStats(null);
-    }
-
-    if (dockerStatsResult.status === 'fulfilled') {
-      setDockerStats(dockerStatsResult.value);
-    } else {
-      setDockerStats(null);
-    }
+    const cluster = k8sStatsResult.status === 'fulfilled' ? k8sStatsResult.value : null;
+    const docker = dockerStatsResult.status === 'fulfilled' ? dockerStatsResult.value : null;
+    setK8sStats(cluster);
+    setDockerStats(docker);
+    setK8sCpu(history => addSample(history, clusterCpu(cluster)));
+    setDockerCpu(history => addSample(history, docker?.cpu));
   };
 
   useEffect(() => {
@@ -229,12 +222,6 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
   useInput((input, key) => {
     const lowerInput = input.toLowerCase();
 
-    if (confirmRestart) {
-      if (lowerInput === 'y') void restartResource(confirmRestart);
-      if (lowerInput === 'y' || lowerInput === 'n' || key.escape) setConfirmRestart(null);
-      return;
-    }
-
     // Close overlays if active
     if (showLogs) {
       if (key.escape || lowerInput === 'q' || lowerInput === 'b') {
@@ -316,7 +303,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
         return;
       }
     }
-  }, { isActive: !troubleshootResource });
+  }, { isActive: !troubleshootResource && !confirmRestart });
 
   const isCompact = columns < 80;
   const limit = Math.max(1, Math.min(8, rows - 10 - sourceErrors.length));
@@ -324,6 +311,8 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
   const podStart = listStart(k8sSelectedIndex, pods.length, limit);
   const containerStart = listStart(dockerSelectedIndex, containers.length, limit);
   const availableWidth = isCompact ? (columns - 8) : (Math.floor(columns / 2) - 8);
+  // The metrics line needs 37 columns before the trend.
+  const showTrend = availableWidth >= 40;
   const maxNameLength = Math.max(10, availableWidth - 14);
 
   if (troubleshootResource) {
@@ -341,7 +330,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
       <Box flexDirection="column" paddingX={1} height={Math.max(1, rows - 1)}>
         <ScreenTitle title={showLogs ? 'Logs [SNAPSHOT]' : 'AI Diagnosis'} context={showLogs ? logTarget : analysisTarget} />
         <ScrollViewport expanded>
-          <Text>{showLogs ? (loadingLogs ? 'Loading logs…' : logsText) : aiDiagnosis}</Text>
+          <Text>{showLogs ? (loadingLogs ? <Spinner label="Loading logs…" /> : logsText) : aiDiagnosis}</Text>
         </ScrollViewport>
         <Shortcuts items={['↑↓ Scroll', 'PgUp/PgDn Page', 'Esc Back']} />
       </Box>
@@ -355,8 +344,8 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
     return (
       <Box flexDirection="column" paddingX={1}>
         <ScreenTitle title="Watch" context="Confirmation" />
-        <Text color="yellow">{action}</Text>
-        <Text>Press Y to confirm or N/Esc to cancel.</Text>
+        <Confirm message={action} onCancel={() => setConfirmRestart(null)}
+          onConfirm={() => { setConfirmRestart(null); void restartResource(confirmRestart); }} />
       </Box>
     );
   }
@@ -378,6 +367,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
             {k8sStats && k8sStats.source !== 'N/A'
               ? `${k8sStats.source === 'requests' ? 'Requests' : 'Usage'}  CPU ${k8sStats.cpu} · Mem ${k8sStats.memory}`
               : 'Kubernetes metrics unavailable'}
+            {showTrend && <> <Sparkline data={k8sCpu} width={10} /></>}
           </Text>
           {pods.length === 0 && !sourceErrors.some(e => e.source === 'K8S') ? (
             <Text color="gray">  No pods found.</Text>
@@ -391,7 +381,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
                     {isSelected ? '> ' : '  '}
                     {truncateName(p.name, maxNameLength)}
                   </Text>
-                  <StatusBadge status={p.status} type="pod" />
+                  <StatusBadge status={p.status} />
                 </Box>
               );
             })
@@ -404,6 +394,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
             {dockerStats
               ? `CPU ${dockerStats.cpu.toFixed(1)}% · Mem ${formatDockerBytes(dockerStats.memoryUsage)} / ${formatDockerBytes(dockerStats.memoryLimit)}`
               : 'Docker metrics unavailable'}
+            {showTrend && <> <Sparkline data={dockerCpu} width={10} /></>}
           </Text>
           {containers.length === 0 && !sourceErrors.some(e => e.source === 'DOCKER') ? (
             <Text color="gray">  No containers found.</Text>
@@ -417,7 +408,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
                     {isSelected ? '> ' : '  '}
                     {truncateName(c.name, maxNameLength)}
                   </Text>
-                  <StatusBadge status={c.state} type="container" />
+                  <StatusBadge status={c.state} />
                 </Box>
               );
             })
@@ -467,7 +458,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
       <Box flexDirection="column">
         {runningAi && (
           <Box marginTop={1}>
-            <Text color="yellow">Running AI Analysis...</Text>
+            <Text color="yellow"><Spinner label="Running AI Analysis..." /></Text>
           </Box>
         )}
         {actionMessage && (

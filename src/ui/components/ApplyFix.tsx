@@ -4,7 +4,7 @@ import TextInput from 'ink-text-input';
 import type { AnalysisOptions, AnalysisOutput } from '../../analysis/types';
 import type { PodCause } from '../../analysis/pod-cause';
 import { applyAndVerify, fixMessage, prepareFix, previewFix, type FixDraft } from '../../remediation/workload-fix';
-import { InkSpinner } from './InkSpinner';
+import { Spinner } from './Spinner';
 import { KeyHint } from './KeyHint';
 import { Stepper } from './Stepper';
 
@@ -100,7 +100,7 @@ export function ApplyFix({ output, options, cause, close, finish }: Props) {
         {cause.fault === 'readiness' && <Text dimColor>Confirm the app serves this health endpoint before changing the probe.</Text>}
       </>}
       {error && <Text color="red">{error}</Text>}
-      {busy ? <Text color="cyan"><InkSpinner /> {busy}</Text> : review ? <>
+      {busy ? <Text color="cyan"><Spinner /> {busy}</Text> : review ? <>
         <Text color="green">Server dry run passed</Text>
         <Text>PATCH {review.field}  {review.old ?? '(unset)'} → <Text bold>{review.value}</Text></Text>
         <Text bold color="yellow">Apply this change to the live cluster?</Text>

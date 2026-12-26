@@ -160,7 +160,7 @@ describe('AuthDashboard', () => {
 
   const enterRemoveWizard = async () => {
     await sendInputs(['r']);
-    await waitForFrameToContain({ mockStdout, substring: 'Are you sure you want to remove "OpenAI"' });
+    await waitForFrameToContain({ mockStdout, substring: 'Remove OpenAI?' });
     await sleep(50);
   };
 

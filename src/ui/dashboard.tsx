@@ -1,9 +1,10 @@
+import { LogView } from './components/LogView';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { StatusIndicator } from './components/StatusIndicator';
 import { withScreenRecovery } from './components/ScreenBoundary';
 import React, {useEffect, useState, useRef} from 'react';
 import {render, Box, Text, useApp, useInput} from 'ink';
 import TextInput from 'ink-text-input';
-import chalk from 'chalk';
 import {createServer, ServerOptions} from '../server/server';
 
 type LogEntry = {
@@ -14,17 +15,11 @@ type LogEntry = {
   responseTimeMs: number;
 };
 
-const formatMs = (ms: number) => `${ms}ms`;
-
-const RequestRow: React.FC<{entry: LogEntry}> = ({entry}) => (
-  <Box>
-    <Text color="gray">{new Date(entry.timestamp).toLocaleTimeString()} </Text>
-    <Text>{chalk.bold(entry.method)}</Text>
-    <Text> {entry.path} </Text>
-    <Text>{entry.status}</Text>
-    <Text color="gray"> {formatMs(entry.responseTimeMs)}</Text>
-  </Box>
-);
+const toLine = (entry: LogEntry, id: number) => ({
+  id,
+  level: entry.status >= 500 ? 'error' as const : entry.status >= 400 ? 'warn' as const : 'info' as const,
+  message: `${new Date(entry.timestamp).toLocaleTimeString()} ${entry.method} ${entry.path} ${entry.status} ${entry.responseTimeMs}ms`,
+});
 
 const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) => {
   const {exit} = useApp();
@@ -32,7 +27,8 @@ const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) 
   const [port, setPort] = useState<number>(initialOptions.port ?? 8080);
   const [portDraft, setPortDraft] = useState(String(port));
   const [editingPort, setEditingPort] = useState(false);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logs, setLogs] = useState<ReturnType<typeof toLine>[]>([]);
+  const lineId = useRef(0);
   const [error, setError] = useState('');
   const mounted = useRef(true);
   const starting = useRef(false);
@@ -41,8 +37,9 @@ const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) 
   const maxLogs = 200;
 
   const pushLog = (entry: LogEntry) => {
+    const line = toLine(entry, lineId.current++);
     setLogs((prev) => {
-      const next = [...prev, entry];
+      const next = [...prev, line];
       if (next.length > maxLogs) next.splice(0, next.length - maxLogs);
       return next;
     });
@@ -123,7 +120,7 @@ const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) 
   return (
     <Box flexDirection="column" padding={1}>
       <ScreenTitle title="Serve" context={`localhost:${port}`} />
-      <Text color={running ? 'green' : 'yellow'}>{running ? 'Running' : 'Stopped'}</Text>
+      <StatusIndicator status={running ? 'online' : 'idle'} label={running ? 'Running' : 'Stopped'} />
       {error && <Text color="yellow">{error}</Text>}
       {editingPort ? (
         <Box marginTop={1}>
@@ -146,10 +143,7 @@ const Dashboard: React.FC<{initialOptions: ServerOptions}> = ({initialOptions}) 
       <Box marginTop={1} flexDirection="column">
         <Text bold>Recent requests</Text>
         <Box flexDirection="column" marginTop={1}>
-          {logs.slice(-8).reverse().map((l, i) => (
-            <RequestRow key={`${l.timestamp}-${i}`} entry={l} />
-          ))}
-          {logs.length === 0 && <Text color="gray">No requests yet.</Text>}
+          {logs.length ? <LogView entries={logs} maxEntries={maxLogs} focus={!editingPort} /> : <Text color="gray">No requests yet.</Text>}
         </Box>
       </Box>
       <Shortcuts items={editingPort ? ['Enter Apply', 'Esc Cancel'] : [

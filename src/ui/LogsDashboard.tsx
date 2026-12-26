@@ -1,4 +1,6 @@
+import { Autocomplete } from './components/Autocomplete';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { Spinner } from './components/Spinner';
 import { listStart } from './list-window';
 import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useEffect, useMemo } from 'react';
@@ -19,10 +21,11 @@ export interface LogsDashboardProps {
 }
 
 interface SelectorResource {
-  id: string;
-  name: string;
+  /** Unique id. */
+  value: string;
+  label: string;
   type: 'pod' | 'container';
-  details: string;
+  description: string;
   data: any;
 }
 
@@ -49,10 +52,10 @@ const findContainerMatch = (containers: ContainerData[], name: string, by: 'name
   );
   if (!found) return null;
   return {
-    id: `container:${found.id}`,
-    name: found.name,
+    value: `container:${found.id}`,
+    label: found.name,
     type: 'container',
-    details: `(docker container)`,
+    description: `(docker container)`,
     data: found,
   };
 };
@@ -61,10 +64,10 @@ const findPodMatch = (pods: PodData[], name: string): SelectorResource | null =>
   const found = pods.find(p => p.name === name);
   if (!found) return null;
   return {
-    id: `pod:${found.name}`,
-    name: found.name,
+    value: `pod:${found.name}`,
+    label: found.name,
     type: 'pod',
-    details: `(k8s pod)`,
+    description: `(k8s pod)`,
     data: found,
   };
 };
@@ -76,7 +79,7 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
   // Stage 1: Resource Selector state
   const [resources, setResources] = useState<SelectorResource[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const lastPicked = React.useRef<string>(undefined);
   const [loadingResources, setLoadingResources] = useState(true);
 
   // Stage 2: Log Viewer state
@@ -113,10 +116,10 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
       if (podsResult.status === 'fulfilled') {
         podsResult.value.forEach(p => {
           list.push({
-            id: `pod:${p.namespace}/${p.name}`,
-            name: p.name,
+            value: `pod:${p.namespace}/${p.name}`,
+            label: p.name,
             type: 'pod',
-            details: `(k8s pod) namespace: ${p.namespace}`,
+            description: `(k8s pod) namespace: ${p.namespace}`,
             data: p,
           });
         });
@@ -125,10 +128,10 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
       if (containersResult.status === 'fulfilled') {
         containersResult.value.forEach(c => {
           list.push({
-            id: `container:${c.id}`,
-            name: c.name,
+            value: `container:${c.id}`,
+            label: c.name,
             type: 'container',
-            details: `(docker container) status: ${c.status}`,
+            description: `(docker container) status: ${c.status}`,
             data: c,
           });
         });
@@ -187,7 +190,7 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
       // Timestamps are always requested. The t key hides them.
       const options = { tail: 100, timestamps: true };
       const output = res.type === 'pod'
-        ? await readPodLogs(res.name, res.data.namespace, options)
+        ? await readPodLogs(res.label, res.data.namespace, options)
         : await readContainerLogs(res.data.id, options);
       const lines = String(output ?? '').split('\n').filter(l => l.trim().length > 0);
       if (id !== logRequest.current) return;
@@ -215,20 +218,6 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
     return () => { clearInterval(interval); logRequest.current++; };
   }, [selectedResource, streaming]);
 
-  // Filter resources for fuzzy search selector
-  const filteredResources = useMemo(() => {
-    if (!searchQuery.trim()) return resources;
-    const q = searchQuery.toLowerCase();
-    return resources.filter(r => r.name.toLowerCase().includes(q));
-  }, [resources, searchQuery]);
-
-  // Sync index boundaries
-  useEffect(() => {
-    if (selectedIndex >= filteredResources.length && filteredResources.length > 0) {
-      setSelectedIndex(filteredResources.length - 1);
-    }
-  }, [filteredResources.length]);
-
   // Find search matches in logs
   const matchedLineIndices = useMemo(() => {
     if (!logSearchQuery.trim()) return [];
@@ -243,7 +232,6 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
     return indices;
   }, [logsLines, logSearchQuery, showTimestamps]);
 
-  const start = listStart(selectedIndex, filteredResources.length, pageSize);
   // Keyboard navigation and key bindings
   useInput((input, key) => {
     const lowerInput = input.toLowerCase();
@@ -264,35 +252,13 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
 
     if (key.ctrl && lowerInput === 'r') {
       if (selectedResource) void fetchLogs(selectedResource);
-      else {
-        // The search box also receives this key. Undo the "r" it just typed.
-        setSearchQuery(searchQuery);
-        void fetchResources();
-      }
+      else void fetchResources();
       return;
     }
 
-    // Selector Mode keys
+    // The picker owns every other key.
     if (!selectedResource) {
-      if (key.escape) {
-        triggerBack(onBack, exit);
-        return;
-      }
-      if (key.upArrow) {
-        setSelectedIndex(prev => Math.max(0, prev - 1));
-        return;
-      }
-      if (key.downArrow) {
-        setSelectedIndex(prev => Math.max(0, Math.min(filteredResources.length - 1, prev + 1)));
-        return;
-      }
-      if (key.return) {
-        const activeRes = filteredResources[selectedIndex];
-        if (activeRes) {
-          setSelectedResource(activeRes);
-        }
-        return;
-      }
+      if (key.escape) triggerBack(onBack, exit);
       return;
     }
 
@@ -361,34 +327,12 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
     return (
       <Box flexDirection="column" paddingX={1}>
         <ScreenTitle title="Logs" context="Select a resource" />
-        <Box marginBottom={1} paddingX={1}>
-          <Text bold color="cyan"> Search: </Text>
-          <TextInput
-            value={searchQuery}
-            onChange={setSearchQuery}
-            placeholder="type to filter..."
-          />
-        </Box>
         {notFound && <Text color="yellow">{notFound}</Text>}
         {readError && <Text color="yellow">{readError}</Text>}
-        <Box flexDirection="column">
-          {loadingResources ? (
-            <Text color="yellow">Loading active workloads...</Text>
-          ) : filteredResources.length === 0 ? (
-            <Text color="gray">{readError ? 'No matching resources available.' : 'No matching resources found.'}</Text>
-          ) : (
-            filteredResources.slice(start, start + pageSize).map((res, idx) => {
-              const isSelected = start + idx === selectedIndex;
-              return (
-                <Box key={res.id} flexDirection="row">
-                  <Text color={isSelected ? 'cyan' : undefined} bold={isSelected} wrap="truncate-end">
-                    {isSelected ? '> ' : '  '}{res.name}  <Text dimColor>{res.details}</Text>
-                  </Text>
-                </Box>
-              );
-            })
-          )}
-        </Box>
+        <Autocomplete label="Search" items={resources} query={searchQuery} onQueryChange={setSearchQuery} maxVisible={pageSize}
+          initialValue={lastPicked.current} onSelect={resource => { lastPicked.current = resource.value; setSelectedResource(resource); }}
+          empty={loadingResources ? <Spinner label="Loading active workloads..." />
+            : readError ? 'No matching resources available.' : 'No matching resources found.'} />
         <Shortcuts items={['↑↓ Select', 'Enter View logs', 'Esc Back', 'Ctrl+C Quit']} />
       </Box>
     );
@@ -437,7 +381,7 @@ const LogsDashboardView: React.FC<LogsDashboardProps> = ({ initialName, onBack, 
     <Box flexDirection="column" paddingX={1}>
       <Box justifyContent="space-between" marginBottom={1}>
         <Text bold color="cyan">
-          {selectedResource.name} — Logs [{streaming ? 'STREAMING' : 'PAUSED'}]
+          {selectedResource.label} — Logs [{streaming ? 'STREAMING' : 'PAUSED'}]
         </Text>
         {logSearchQuery && (
           <Text color="yellow">

@@ -2,7 +2,7 @@ import type { FC, ReactNode } from 'react';
 import { Box, Text } from 'ink';
 import type { AgentRole, AgentStatus } from '../../agent/types';
 import { getAgentIcon, getAgentDisplayName } from '../council-state';
-import { InkSpinner } from './InkSpinner';
+import { Spinner } from './Spinner';
 
 /**
  * Props for the AgentCard component.
@@ -29,7 +29,7 @@ const STATUS_VISUALS: Record<AgentStatus, AgentVisualMeta> = {
   running: {
     badge: (
       <Text bold color="yellow">
-        <InkSpinner />
+        <Spinner />
       </Text>
     ),
     color: 'yellow',

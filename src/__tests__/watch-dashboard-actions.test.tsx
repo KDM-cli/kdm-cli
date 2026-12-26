@@ -142,7 +142,7 @@ describe('WatchDashboard actions', () => {
 
     stdin.send('r');
     await wait();
-    expect(stdout.output).toContain('Press Y to confirm');
+    expect(stdout.output).toContain('(y/N)');
     expect(k8sApiMock.deleteNamespacedPod).not.toHaveBeenCalled();
     stdin.send('n');
     await wait();

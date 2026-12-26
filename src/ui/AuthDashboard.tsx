@@ -7,6 +7,7 @@ import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import { getAIConfig, setAIConfig } from '../config/store';
 import { type AIProviderConfig } from '../config/schema';
 import { triggerBack, triggerExit } from './navigation-utils';
+import { Confirm } from './components/Confirm';
 import { KeyHint } from './components/KeyHint';
 
 const VALID_BACKENDS = [
@@ -193,32 +194,6 @@ const WizardForm = ({ title, steps, activeStep, errorMsg }: WizardFormProps) => 
       )}
 
       <KeyHint keys={[{ key: 'Enter', label: 'Next/Submit' }, { key: 'Esc', label: 'Back' }, { key: '↑↓', label: 'Change fields' }]} />
-    </Box>
-  );
-};
-
-interface RemoveConfirmProps {
-  selectedProviderName: string;
-}
-
-const RemoveConfirm = ({ selectedProviderName }: RemoveConfirmProps) => {
-  return (
-    <Box
-      borderStyle="round"
-      borderColor="red"
-      flexDirection="column"
-      padding={1}
-      marginTop={1}
-    >
-      <Box marginBottom={1}>
-        <Text bold color="red">
-          Are you sure you want to remove "{selectedProviderName}"?
-        </Text>
-      </Box>
-      <Text>
-        Press <Text bold color="green">[Y]</Text> to confirm, or{' '}
-        <Text bold color="red">[N]</Text> (or Esc) to go Back.
-      </Text>
     </Box>
   );
 };
@@ -565,28 +540,23 @@ const AuthDashboardView: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => 
     handleTyping({ input, key, fields: ['model', 'apiKey', 'temp', 'baseUrl', 'customHeaders'], activeStep: wizardStep });
   };
 
-  const handleRemoveConfirmInput = ({ input, key }: { input: string; key: any }) => {
-    const lowerInput = input.toLowerCase();
-    if (lowerInput === 'y') {
-      const newProviders = currentProviders.filter(
-        (p) => p.name.toLowerCase() !== selectedBackend.toLowerCase()
-      );
-      let newDefault = config.defaultProvider;
-      if (config.defaultProvider?.toLowerCase() === selectedBackend.toLowerCase()) {
-        newDefault = newProviders.length > 0 ? newProviders[0].name : undefined;
-      }
-
-      const newConfig = {
-        providers: newProviders,
-        defaultProvider: newDefault,
-      };
-
-      if (!persist(newConfig)) { setMode('list'); return; }
-      setSuccessMsg(`Successfully removed AI provider "${selectedProviderName}".`);
-      setMode('list');
-    } else if (lowerInput === 'n' || key.escape) {
-      setMode('list');
+  const removeProvider = () => {
+    const newProviders = currentProviders.filter(
+      (p) => p.name.toLowerCase() !== selectedBackend.toLowerCase()
+    );
+    let newDefault = config.defaultProvider;
+    if (config.defaultProvider?.toLowerCase() === selectedBackend.toLowerCase()) {
+      newDefault = newProviders.length > 0 ? newProviders[0].name : undefined;
     }
+
+    const newConfig = {
+      providers: newProviders,
+      defaultProvider: newDefault,
+    };
+
+    if (!persist(newConfig)) { setMode('list'); return; }
+    setSuccessMsg(`Successfully removed AI provider "${selectedProviderName}".`);
+    setMode('list');
   };
 
   useInput((input, key) => {
@@ -598,10 +568,8 @@ const AuthDashboardView: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => 
       handleAddInput(args);
     } else if (mode === 'edit') {
       handleEditInput(args);
-    } else if (mode === 'remove-confirm') {
-      handleRemoveConfirmInput(args);
     }
-  });
+  }, { isActive: mode !== 'remove-confirm' });
 
   return (
     <Box flexDirection="column" paddingX={1}>
@@ -653,7 +621,7 @@ const AuthDashboardView: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => 
       )}
 
       {mode === 'remove-confirm' && (
-        <RemoveConfirm selectedProviderName={selectedProviderName} />
+        <Confirm message={`Remove ${selectedProviderName}?`} onConfirm={removeProvider} onCancel={() => setMode('list')} />
       )}
     </Box>
   );
