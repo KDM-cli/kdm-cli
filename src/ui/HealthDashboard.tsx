@@ -1,4 +1,6 @@
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { Sparkline } from './components/Sparkline';
+import { addSample, clusterCpu } from './usage-history';
 import { listStart } from './list-window';
 import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useEffect } from 'react';
@@ -184,6 +186,9 @@ const HealthDashboardView: React.FC<HealthDashboardProps> = ({
   const [k8sStats, setK8sStats] = useState<Awaited<ReturnType<typeof getK8sClusterStats>>>();
   const [dockerStats, setDockerStats] = useState<Awaited<ReturnType<typeof getDockerSystemStats>>>();
 
+  const [k8sCpu, setK8sCpu] = useState<number[]>([]);
+  const [dockerCpu, setDockerCpu] = useState<number[]>([]);
+
   const [k8sExpanded, setK8sExpanded] = useState(true);
   const [dockerExpanded, setDockerExpanded] = useState(true);
   
@@ -219,6 +224,8 @@ const HealthDashboardView: React.FC<HealthDashboardProps> = ({
     setContainers(containersRes.status === 'fulfilled' ? containersRes.value : []);
     setK8sStats(k8sStatsRes.status === 'fulfilled' && k8sStatsRes.value ? k8sStatsRes.value : undefined);
     setDockerStats(dockerStatsRes.status === 'fulfilled' ? dockerStatsRes.value : null);
+    setK8sCpu(history => addSample(history, k8sStatsRes.status === 'fulfilled' ? clusterCpu(k8sStatsRes.value) : undefined));
+    setDockerCpu(history => addSample(history, dockerStatsRes.status === 'fulfilled' ? dockerStatsRes.value?.cpu : undefined));
     setLastUpdated(new Date().toLocaleTimeString());
   };
 
@@ -316,11 +323,11 @@ const HealthDashboardView: React.FC<HealthDashboardProps> = ({
       <ScreenTitle title="Health" context={`${target} · ${watch ? 'live every ' + interval + 's' : 'manual'} · ${lastUpdated || 'Loading…'}`} />
       {readError && <Text color="yellow">{readError}</Text>}
       {showK8s && k8sStats && k8sStats.source !== 'N/A' && (
-        <Text>Kubernetes {k8sStats.source === 'requests' ? 'requests' : 'usage'}  CPU {k8sStats.cpu}  ·  Memory {k8sStats.memory}</Text>
+        <Text>Kubernetes {k8sStats.source === 'requests' ? 'requests' : 'usage'}  CPU {k8sStats.cpu}  ·  Memory {k8sStats.memory}  <Sparkline data={k8sCpu} /></Text>
       )}
       {showDocker && dockerStats && (
         <Text>Docker usage  CPU {dockerStats.cpu.toFixed(1)}%  ·  Memory {formatDockerBytes(dockerStats.memoryUsage)}
-          {dockerStats.memoryLimit > 0 && ' / ' + formatDockerBytes(dockerStats.memoryLimit)}
+          {dockerStats.memoryLimit > 0 && ' / ' + formatDockerBytes(dockerStats.memoryLimit)}  <Sparkline data={dockerCpu} />
         </Text>
       )}
 

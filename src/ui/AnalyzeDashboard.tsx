@@ -1,4 +1,5 @@
 import type { FixDraft } from '../remediation/workload-fix';
+import { KeyHint } from './components/KeyHint';
 import { ApplyFix } from './components/ApplyFix';
 import { podCause } from '../analysis/pod-cause';
 import { ScrollViewport } from './components/ScrollViewport';
@@ -14,7 +15,7 @@ import { runAnalysis, explainSingleResult, resolveBackend, reportIdentities } fr
 import type { AnalysisOptions, AnalysisOutput, SuggestedFix } from '../analysis/types';
 import type { AnalyzerResult, Failure } from '../analyzers/types';
 import type { AgentProgressEvent, ConsensusDiagnosis, NDJSONEvent } from '../agent/types';
-import { InkSpinner } from './components/InkSpinner';
+import { Spinner } from './components/Spinner';
 import { CouncilLiveView } from './components/CouncilLiveView';
 import { findingCommands, type DiagnosticStep } from '../analysis/finding-commands';
 import { ConsensusDiagnosisView, NextCheck } from './components/ConsensusDiagnosisView';
@@ -168,7 +169,7 @@ export const AgentCouncilProgressView: React.FC<{
           <Text bold color="magenta">AI Workload Diagnosis</Text>
         </Box>
         <Box flexDirection="row" gap={1}>
-          <Text color="yellow"><InkSpinner /></Text>
+          <Text color="yellow"><Spinner /></Text>
           <Text color="yellow">Querying AI backend ({backend})...</Text>
         </Box>
         {activeMessage && (
@@ -190,7 +191,7 @@ export const AgentCouncilProgressView: React.FC<{
     >
       <Box justifyContent="space-between" marginBottom={1}>
         <Text bold color="magenta">Multi-Agent Council Triaging (Ollama)</Text>
-        <Text color="yellow"><InkSpinner /> Active</Text>
+        <Text color="yellow"><Spinner /> Active</Text>
       </Box>
       {agents.map((agent: CouncilAgentInfo) => {
         let badge = <Text dimColor>[ ] </Text>;
@@ -202,7 +203,7 @@ export const AgentCouncilProgressView: React.FC<{
           nameColor = 'green';
           statusTag = <Text color="green">[Done]</Text>;
         } else if (agent.status === 'running') {
-          badge = <Text bold color="yellow"><InkSpinner /> </Text>;
+          badge = <Text bold color="yellow"><Spinner /> </Text>;
           nameColor = 'yellow';
           statusTag = <Text color="yellow">[Running]</Text>;
         } else if (agent.status === 'failed') {
@@ -384,7 +385,7 @@ const BackendModal: React.FC<{
         </Text>
       );
     })}
-    <Text dimColor>[↑/↓] Choose   [Enter] Select & Re-analyze   [Esc] Back</Text>
+    <KeyHint keys={[{ key: '↑↓', label: 'Choose' }, { key: 'Enter', label: 'Select & Re-analyze' }, { key: 'Esc', label: 'Back' }]} />
   </Box>
 );
 
@@ -747,8 +748,8 @@ function AnalyzeDashboardView({
         <Box flexDirection="column" flexGrow={1} minHeight={0} marginTop={1}>
           {isLoading && (scanCouncil
             ? <CouncilLiveView state={scanCouncil} target={scanProgress} />
-            : <Text color="cyan"><InkSpinner /> {scanProgress}</Text>)}
-          {isExplaining && !isLiveNDJSON && <Text color="cyan"><InkSpinner /> {progress}</Text>}
+            : <Text color="cyan"><Spinner /> {scanProgress}</Text>)}
+          {isExplaining && !isLiveNDJSON && <Text color="cyan"><Spinner /> {progress}</Text>}
           {!isExplaining && meter && <Text dimColor>{meter}</Text>}
           {result?.coverage && result.coverage.status !== 'complete' && (
             <Text color="yellow" wrap="truncate-end">Scan {result.coverage.status}. {result.errors.join(' ')}</Text>

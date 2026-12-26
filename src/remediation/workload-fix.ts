@@ -282,7 +282,7 @@ async function readyReplicaCount(draft: FixDraft, input: string, generation?: nu
   return n > 0 && status.replicas === n && status.updatedReplicas === n && status.readyReplicas === n && status.availableReplicas === n ? n : 0;
 }
 
-export async function applyAndVerify(draft: FixDraft, input: string, progress: (message: string) => void) {
+export async function applyAndVerify(draft: FixDraft, input: string, progress: (message: string, stage: 'apply' | 'verify') => void) {
   const preview = previews.get(draft)?.body;
   previews.delete(draft);
   if (!preview || preview !== JSON.stringify(patchRequest(draft, input).body)) {
@@ -298,17 +298,17 @@ export async function applyAndVerify(draft: FixDraft, input: string, progress: (
   if (live.running.image !== draft.running.image || fieldValue(live.running, field) !== fieldValue(draft.running, field)) {
     throw new FixError('The failing container changed. Refresh and review again.');
   }
-  progress('Applying the reviewed patch…');
+  progress('Applying the reviewed patch…', 'apply');
   const applied = await patch(draft, input, false);
   requireIdentity(applied.metadata, target);
-  progress('Patch accepted. Waiting for readiness and checking the workload again…');
+  progress('Patch accepted. Waiting for readiness and checking the workload again…', 'verify');
   const deadline = Date.now() + 90000;
   while (Date.now() < deadline) {
     signal.throwIfAborted();
     const expected = await readyReplicaCount(draft, input, applied.metadata?.generation);
     if (expected) {
       // A replacement can become Ready briefly before it crashes again.
-      progress('Rollout ready. Checking stability and rescanning Pods…');
+      progress('Rollout ready. Checking stability and rescanning Pods…', 'verify');
       if (deadline - Date.now() < 5000) return false;
       await delay(5000, undefined, { signal });
       const { output, selectionVerified } = await scan({

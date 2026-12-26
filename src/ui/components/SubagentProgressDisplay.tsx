@@ -1,7 +1,7 @@
 import React, { useState, type FC } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { ThinkingMessage } from './ThinkingMessage.js';
-import { InkSpinner } from './InkSpinner.js';
+import { Spinner } from './Spinner.js';
 import { getAgentDisplayName, getAgentIcon } from '../council-state.js';
 
 export interface SubagentProgress {
@@ -80,7 +80,7 @@ export function formatToolArgs(args: Record<string, unknown> | string | undefine
 }
 
 const statusStyles = {
-  running: { color: 'cyan', icon: <Text bold color="yellow"><InkSpinner /></Text> },
+  running: { color: 'cyan', icon: <Text bold color="yellow"><Spinner /></Text> },
   completed: { color: 'green', icon: <Text bold color="green">✔</Text> },
   error: { color: 'red', icon: <Text bold color="red">✖</Text> },
   cancelled: { color: 'yellow', icon: <Text bold color="yellow">ℹ</Text> },
@@ -94,7 +94,7 @@ const statusMessages: Record<SubagentProgress['state'], (agent: SubagentProgress
 };
 
 const toolIcons = {
-  running: <Text color="yellow"><InkSpinner /> </Text>,
+  running: <Text color="yellow"><Spinner /> </Text>,
   success: <Text bold color="green">✔ </Text>,
   error: <Text bold color="red">✖ </Text>,
 };

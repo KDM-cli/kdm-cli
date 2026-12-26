@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Box, Text, useInput, useWindowSize } from 'ink';
-import { InkSpinner } from './InkSpinner';
+import { KeyHint } from './KeyHint';
+import { Spinner } from './Spinner';
 import { ActiveToolPanel } from './ActiveToolPanel';
 import type { AgentState, CouncilDashboardState } from '../council-state';
 
@@ -31,7 +32,7 @@ function Clock() {
 function Agent({ agent, card = false, tiny = false }: { agent: AgentState; card?: boolean; tiny?: boolean }) {
   const [color, label] = labels[agent.status];
   const message = agent.status === 'pending' ? tasks[agent.role] : agent.message.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
-  const badge = <Text color={color}>{agent.status === 'running' && <><InkSpinner /> </>}{label}</Text>;
+  const badge = <Text color={color}>{agent.status === 'running' && <><Spinner /> </>}{label}</Text>;
   if (!card) return (
     <Box gap={1}>
       <Box width={15}><Text bold={agent.status === 'running'}>{agent.name}</Text></Box>
@@ -62,7 +63,7 @@ function Handoff({ specialists, lead }: { specialists: AgentState[]; lead: Agent
     return (
       <Box flexDirection="column">
         <Text bold color="cyan">{ready && ready + ' → '}Lead SRE</Text>
-        <Text><InkSpinner /> Reviewing · {lead.message.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')}</Text>
+        <Text><Spinner /> Reviewing · {lead.message.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')}</Text>
       </Box>
     );
   }
@@ -126,7 +127,7 @@ export function CouncilSession({ state, target, cancel }: {
   return (
     <Box flexDirection="column" marginTop={1}>
       <CouncilLiveView state={state} target={target} />
-      <Box marginTop={1} paddingX={1}><Text dimColor>Esc Cancel</Text></Box>
+      <Box marginTop={1} paddingX={1}><KeyHint keys={[{ key: 'Esc', label: 'Cancel' }]} /></Box>
     </Box>
   );
 }

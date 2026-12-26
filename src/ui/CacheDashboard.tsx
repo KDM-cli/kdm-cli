@@ -1,5 +1,7 @@
 import { cachedExplanation } from '../cache/explanation';
+import { Confirm } from './components/Confirm';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { Spinner } from './components/Spinner';
 import { listStart } from './list-window';
 import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState, useEffect, useCallback } from 'react';
@@ -42,24 +44,6 @@ interface StatusMsg {
 }
 
 // --- Sub-components ---
-
-const PurgeConfirmView: React.FC<{ count: number }> = ({ count }) => (
-  <Box flexDirection="column" padding={1}>
-    <Box flexDirection="column" borderStyle="round" borderColor="red" paddingX={3} paddingY={1} >
-      <Text bold color="red">
-        {'Delete all '}
-        <Text color="white">{count}</Text>
-        {` cached ${count === 1 ? 'entry' : 'entries'}?`}
-      </Text>
-      <Text> </Text>
-      <Box flexDirection="row">
-        <Text bold color="green">[Y] Yes</Text>
-        <Text>{'        '}</Text>
-        <Text bold color="white">[N] No</Text>
-      </Box>
-    </Box>
-  </Box>
-);
 
 const PreviewView: React.FC<{ preview: PreviewState }> = ({ preview }) => {
   const MAX_LINES = 22;
@@ -161,8 +145,6 @@ interface KeyboardHandlers {
   onPurge: () => void;
   onEscape: () => void;
   onQuit: () => void;
-  onConfirmYes: () => void;
-  onConfirmNo: () => void;
   onRefresh: () => void;
 }
 
@@ -171,11 +153,6 @@ function useCacheKeyboard(
   handlers: KeyboardHandlers,
 ): void {
   useInput((input, key) => {
-    if (mode === 'confirm') {
-      if (input === 'y' || input === 'Y') handlers.onConfirmYes();
-      else if (input === 'n' || input === 'N' || key.escape) handlers.onConfirmNo();
-      return;
-    }
     if (mode === 'preview') {
       if (key.escape) handlers.onEscape();
       return;
@@ -191,7 +168,7 @@ function useCacheKeyboard(
     else if (input === 'r') handlers.onRefresh();
     else if (input === 'p' || input === 'P') handlers.onPurge();
     else if (input === 'q' || input === 'Q') handlers.onQuit();
-  });
+  }, { isActive: mode !== 'confirm' });
 }
 
 // --- Main component ---
@@ -307,19 +284,25 @@ const CacheDashboardView: React.FC<CacheDashboardProps> = ({ onBack, onExit }) =
         exit();
       }
     },
-    onConfirmYes: handlePurge,
-    onConfirmNo: () => setShowPurgeConfirm(false),
   });
 
   if (loading) {
     return (
       <Box flexDirection="column" padding={1}>
-        <Text color="cyan">Loading cache entries...</Text>
+        <Text color="cyan"><Spinner label="Loading cache entries..." /></Text>
       </Box>
     );
   }
 
-  if (showPurgeConfirm) return <PurgeConfirmView count={entries.length} />;
+  if (showPurgeConfirm) {
+    return (
+      <Box flexDirection="column" paddingX={1}>
+        <ScreenTitle title="AI Cache" context="Confirmation" />
+        <Confirm message={`Delete all ${entries.length} cached ${entries.length === 1 ? 'entry' : 'entries'}?`}
+          onConfirm={() => { void handlePurge(); }} onCancel={() => setShowPurgeConfirm(false)} />
+      </Box>
+    );
+  }
   if (preview) return <PreviewView preview={preview} />;
 
   return (
