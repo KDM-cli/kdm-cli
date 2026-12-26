@@ -1,6 +1,7 @@
+import { optionalIntegrations } from './optional';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from '../analyzers/types';
 import { registry } from '../analyzers';
-import { getCustomObjectsApi } from '../kubernetes/client';
+import { listCustomResources } from '../kubernetes/resources';
 
 /** Configuration for an integration. */
 export interface IntegrationConfig {
@@ -59,35 +60,9 @@ const checkKEDAScaledObject = (resource: any): Failure[] => {
   return failures;
 };
 
-interface CustomObjectParams {
-  group: string;
-  version: string;
-  plural: string;
-  kind: string;
+interface CustomObjectParams extends CustomObjectAnalyzerConfig {
   context: AnalyzerContext;
-  checkFn: (resource: any) => Failure[];
-  hasNamespace?: boolean;
 }
-
-/**
- * Fetches custom objects from the cluster using namespaced or cluster API.
- */
-const fetchCustomObjects = async (api: any, params: CustomObjectParams) => {
-  const useNamespace = params.context.namespace && params.hasNamespace !== false;
-  if (useNamespace) {
-    return api.listNamespacedCustomObject({
-      group: params.group,
-      version: params.version,
-      namespace: params.context.namespace,
-      plural: params.plural,
-    });
-  }
-  return api.listClusterCustomObject({
-    group: params.group,
-    version: params.version,
-    plural: params.plural,
-  });
-};
 
 /**
  * Maps a single custom object to an analyzer result array.
@@ -120,17 +95,13 @@ const mapCustomObjectToResult = (
  * @returns Array of analyzer results.
  */
 async function analyzeCustomObjects(params: CustomObjectParams): Promise<AnalyzerResult[]> {
-  try {
-    const api = getCustomObjectsApi(params.context);
-    const response = await fetchCustomObjects(api, params);
-    const items = (response as any)?.items ?? [];
-    return items.flatMap((resource: any) => mapCustomObjectToResult(resource, params));
-  } catch {
-    return [];
-  }
+  const items = await listCustomResources(params.context, params.subject, params.group, params.version,
+    params.plural, params.hasNamespace === false);
+  return items.flatMap((resource: unknown) => mapCustomObjectToResult(resource, params));
 }
 
 interface CustomObjectAnalyzerConfig {
+  subject: string;
   group: string;
   version: string;
   plural: string;
@@ -144,6 +115,13 @@ interface CustomObjectAnalyzerConfig {
  */
 const createCustomObjectAnalyzer = (config: CustomObjectAnalyzerConfig): Analyzer => ({
   name: config.kind,
+  descriptor: {
+    name: config.kind, aliases: [], profiles: [], dependencies: [],
+    subject: {
+      kind: config.subject, apiVersion: config.group + '/' + config.version,
+      scope: config.hasNamespace === false ? 'cluster' : 'namespaced',
+    },
+  },
   /**
    * Performs analysis on custom resources.
    * @param context Analyzer context options.
@@ -162,6 +140,7 @@ export const KEDAAnalyzer = createCustomObjectAnalyzer({
   version: 'v1alpha1',
   plural: 'scaledobjects',
   kind: 'KEDA',
+  subject: 'ScaledObject',
   checkFn: checkKEDAScaledObject,
 });
 
@@ -191,6 +170,7 @@ export const KyvernoAnalyzer = createCustomObjectAnalyzer({
   version: 'v1',
   plural: 'clusterpolicies',
   kind: 'Kyverno',
+  subject: 'ClusterPolicy',
   checkFn: checkKyvernoPolicy,
   hasNamespace: false,
 });
@@ -215,6 +195,7 @@ export const PrometheusAnalyzer = createCustomObjectAnalyzer({
   version: 'v1',
   plural: 'servicemonitors',
   kind: 'Prometheus',
+  subject: 'ServiceMonitor',
   checkFn: checkPrometheusServiceMonitor,
 });
 
@@ -226,4 +207,5 @@ export function registerIntegrations(): void {
   integrationRegistry.register(KEDAAnalyzer);
   integrationRegistry.register(KyvernoAnalyzer);
   integrationRegistry.register(PrometheusAnalyzer);
+  for (const analyzer of optionalIntegrations) integrationRegistry.register(analyzer);
 }

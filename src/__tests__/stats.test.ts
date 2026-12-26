@@ -504,14 +504,15 @@ describe('getRunningPods actual implementation', () => {
     expect(pods).toHaveLength(3);
     expect(pods[0].name).toBe('pod-running');
     expect(pods[0].restarts).toBe(2);
+    expect(pods.map(p => p.status)).toEqual(['Running', 'Failed', 'CrashLoopBackOff']);
 
     expect(mockTriggerAlert).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'pod:pod-failed-phase:failure',
+      id: 'pod:default/pod-failed-phase:failure',
       message: expect.stringContaining('FAILED')
     }), expect.any(Object));
 
     expect(mockTriggerAlert).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'pod:pod-crashloop:failure',
+      id: 'pod:default/pod-crashloop:failure',
       message: expect.stringContaining('CrashLoopBackOff')
     }), expect.any(Object));
   });

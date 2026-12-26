@@ -108,7 +108,9 @@ describe('health command', () => {
     await waitForFrameToContain(mockStdout, 'pod-1');
 
     const output = mockStdout.frames.join('\n');
-    expect(output).toContain('Health Score');
+    expect(output).toContain('Kubernetes usage  CPU 250m');
+    expect(output).toContain('Memory 512MiB');
+    expect(output).toContain('Docker usage  CPU 15.5%');
     expect(output).toContain('pod-1');
     expect(output).toContain('container-1');
 

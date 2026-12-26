@@ -8,7 +8,6 @@
 
 # Workflow files
 .github/ @utkarsh232005
-.github/workflows/changelog.yml @Yuvraj-Sarathe
 
 # Core source
 src/ @utkarsh232005
@@ -16,6 +15,4 @@ src/ @utkarsh232005
 # Exclude dependency manifests from code ownership so Dependabot updates can auto-merge without code owner review
 package.json
 package-lock.json
-.github/scripts/package.json
-.github/scripts/package-lock.json
 

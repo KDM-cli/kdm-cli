@@ -1,5 +1,7 @@
-import { AIClient } from './types';
+import type { TokenUsage } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
+import { DEFAULT_MODELS, answerText, chatSettings } from './models';
 
 /**
  * AI client implementation for Azure OpenAI Service.
@@ -10,7 +12,7 @@ export class AzureOpenAIClient implements AIClient {
   private baseUrl = '';
   private apiKey = '';
   private model = '';
-  private temperature = 0.7;
+  private config!: AIProviderConfig;
   private customHeaders: Record<string, string> = {};
 
   /**
@@ -23,8 +25,8 @@ export class AzureOpenAIClient implements AIClient {
     }
     this.baseUrl = config.baseUrl.replace(/\/+$/, '');
     this.apiKey = config.password;
-    this.model = config.model ?? 'gpt-4';
-    this.temperature = config.temperature ?? 0.7;
+    this.model = config.model || DEFAULT_MODELS['azure-openai'];
+    this.config = config;
     this.customHeaders = config.customHeaders ?? {};
   }
 
@@ -33,7 +35,7 @@ export class AzureOpenAIClient implements AIClient {
    * @param prompt The string prompt.
    * @returns AI-generated response text.
    */
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const url = `${this.baseUrl}/openai/deployments/${this.model}/chat/completions?api-version=2024-02-01`;
     const response = await fetch(url, {
       method: 'POST',
@@ -44,13 +46,15 @@ export class AzureOpenAIClient implements AIClient {
       },
       body: JSON.stringify({
         messages: [{ role: 'user', content: prompt }],
-        temperature: this.temperature,
+        ...chatSettings(this.config, this.model),
       }),
     });
     if (!response.ok) {
-      throw new Error(`Azure OpenAI API call failed with status ${response.status}: ${response.statusText}`);
+      throw new ProviderHttpError('Azure OpenAI', response);
     }
     const data = await response.json() as any;
-    return data.choices?.[0]?.message?.content ?? '';
+    const usage = data.usage;
+    onUsage?.({ input: usage?.prompt_tokens, output: usage?.completion_tokens, total: usage?.total_tokens });
+    return answerText('Azure OpenAI', data.choices?.[0]?.message?.content, data.choices?.[0]?.finish_reason);
   }
 }

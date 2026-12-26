@@ -10,6 +10,17 @@ This document describes all labels automatically applied to pull requests by the
 
 ---
 
+## How labeling runs
+
+Opening, reopening or updating a PR starts **Verify PR Labeler** with read-only access.
+When GitHub requests that run, **Pull Request Labeler** uses the default branch's
+script and configuration to label the PR. It reads GitHub metadata only and skips
+closed, outdated or ambiguous matches. Keep the workflow name and path in
+[the trigger](workflows/labeler.yml) in sync with [the verifier](workflows/verify-labeler.yml).
+
+Run `node --test .github/scripts/verify-labeler.cjs` to check label rules and PR
+selection locally with mocked GitHub calls.
+
 ## Type Labels
 
 Applied by parsing the PR title. Supports KDM-style titles (`[KDM-123-FIX-...]`),

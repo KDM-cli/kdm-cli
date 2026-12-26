@@ -1,6 +1,21 @@
 import { AnalyzerResult } from '../analyzers/types';
 
+// Additive migration contracts; legacy interfaces below retain their current shape.
+export type {
+  DiagnosticRequest, DiagnosticResourceRef, DiagnosticCheckIdentity,
+  DiagnosticEvidence, DiagnosticFinding, DiagnosticCoverage, DiagnosticReport,
+} from './contracts';
+
 export interface AnalysisOptions {
+  onCouncilEvent?: (event: import('../agent/types').NDJSONEvent) => void;
+  onProgress?: (message: string) => void;
+  followUp?: boolean;
+  /** Internal authorization constraints for session rescans. */
+  expectedClusterId?: string;
+  expectedTargetUid?: string;
+  builtInsOnly?: boolean;
+  exclusions?: import('./exclusions').Exclusion[];
+  profile?: import('../analyzers/descriptors').AnalyzerProfile;
   filters?: string[];
   namespace?: string;
   labelSelector?: string;
@@ -8,11 +23,17 @@ export interface AnalysisOptions {
   kubecontext?: string;
   output?: 'text' | 'json';
   maxConcurrency?: number;
+  maxApiRequests?: number;
   withStats?: boolean;
   withDocs?: boolean;
   signal?: AbortSignal;
+  scanTimeoutMs?: number;
+  readTimeoutMs?: number;
+  maxEvidenceBytes?: number;
+  maxLogBytes?: number;
   explain?: boolean;
   backend?: string;
+  model?: string;
   language?: string;
   anonymize?: boolean;
   customHeaders?: Record<string, string>;
@@ -21,6 +42,14 @@ export interface AnalysisOptions {
   requestedFixes?: string[];
   /** When true, route analysis through the multi-agent engine (Phases 1–24). */
   multiAgent?: boolean;
+  /** Maximum time for the local council to run, in milliseconds. */
+  councilTimeoutMs?: number;
+  /** Optional file path to export sanitized incident audit trail. */
+  exportAudit?: string;
+  /** Optional specific target workload string (e.g. deployment/checkout-api). */
+  targetResource?: string;
+  /** Optional target resource name parsed from targetResource. */
+  resourceName?: string;
 }
 
 export interface AnalysisStats {
@@ -29,6 +58,18 @@ export interface AnalysisStats {
 }
 
 export interface AnalysisOutput {
+  counts?: import('./contracts').DiagnosticReport['counts'];
+  explanation?: import('./contracts').DiagnosticReport['explanation'];
+  documentation?: 'available' | 'partial' | 'unavailable';
+  evidence?: import('./contracts').DiagnosticEvidence[];
+  findings?: import('./contracts').DiagnosticFinding[];
+  analysisId?: string;
+  finishedAt?: string;
+  requestedFilters?: string[];
+  scope?: import('./contracts').DiagnosticRequest['scope'];
+  target?: import('./contracts').DiagnosticResourceRef;
+  coverage?: import('./contracts').DiagnosticCoverage;
+  mode?: 'scan' | 'provider' | 'council';
   provider?: string;
   errors: string[];
   status: 'OK' | 'ProblemDetected';

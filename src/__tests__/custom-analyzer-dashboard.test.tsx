@@ -30,6 +30,14 @@ class MockStdin extends Readable {
 
   _read() {}
 
+  // Let Ink render each controlled input change before sending the next key.
+  async typeText(value: string) {
+    for (const character of value) {
+      this.send(character);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+
   send(value: string) {
     this.push(Buffer.from(value));
   }
@@ -74,13 +82,13 @@ describe('CustomAnalyzerDashboard', () => {
 
     stdin.send('a');
     await new Promise((resolve) => setTimeout(resolve, 100));
-    for (const character of 'keda-check') stdin.send(character);
+    await stdin.typeText('keda-check');
     await wait();
     stdin.send('\r');
     await wait();
     stdin.send('\r');
     await wait();
-    for (const character of 'kubectl get scaledobjects -A -o json') stdin.send(character);
+    await stdin.typeText('kubectl get scaledobjects -A -o json');
     await wait();
     stdin.send('\r');
     await wait();
@@ -168,6 +176,27 @@ describe('CustomAnalyzerDashboard', () => {
     await wait();
   });
 
+  it('uses b and Escape for back navigation and q for exit', async () => {
+    stdin = new MockStdin();
+    stdout = new MockStdout();
+    const onBack = vi.fn();
+    const onExit = vi.fn();
+    app = render(
+      <CustomAnalyzerDashboard analyzers={[]} onAdd={vi.fn()} onRemove={vi.fn()} onBack={onBack} onExit={onExit} />,
+      { stdin, stdout, debug: true },
+    );
+
+    stdin.send('b');
+    await wait();
+    expect(onBack).toHaveBeenCalledOnce();
+    stdin.send('\u001b');
+    await wait();
+    expect(onBack).toHaveBeenCalledTimes(2);
+    stdin.send('q');
+    await wait();
+    expect(onExit).toHaveBeenCalledOnce();
+  });
+
   it('rejects duplicate names and cancels the wizard with Esc', async () => {
     stdin = new MockStdin();
     stdout = new MockStdout();
@@ -182,7 +211,7 @@ describe('CustomAnalyzerDashboard', () => {
 
     stdin.send('a');
     await new Promise((resolve) => setTimeout(resolve, 100));
-    for (const character of 'existing') stdin.send(character);
+    await stdin.typeText('existing');
     await new Promise((resolve) => setTimeout(resolve, 100));
     stdin.send('\r');
     await wait();
@@ -203,7 +232,7 @@ describe('CustomAnalyzerDashboard', () => {
 
     stdin.send('a');
     await new Promise((resolve) => setTimeout(resolve, 100));
-    for (const character of 'webhook') stdin.send(character);
+    await stdin.typeText('webhook');
     await new Promise((resolve) => setTimeout(resolve, 100));
     stdin.send('\r');
     await wait();
@@ -211,7 +240,7 @@ describe('CustomAnalyzerDashboard', () => {
     await wait();
     stdin.send('\r');
     await wait();
-    for (const character of 'not-a-url') stdin.send(character);
+    await stdin.typeText('not-a-url');
     await new Promise((resolve) => setTimeout(resolve, 100));
     stdin.send('\r');
     await wait();
@@ -221,7 +250,7 @@ describe('CustomAnalyzerDashboard', () => {
 
     stdin.send('a');
     await wait();
-    for (const character of 'webhook') stdin.send(character);
+    await stdin.typeText('webhook');
     await wait();
     stdin.send('\r');
     await wait();
@@ -229,7 +258,7 @@ describe('CustomAnalyzerDashboard', () => {
     await wait();
     stdin.send('\r');
     await wait();
-    for (const character of 'https://example.com/hook') stdin.send(character);
+    await stdin.typeText('https://example.com/hook');
     await wait();
     stdin.send('\r');
     await wait();

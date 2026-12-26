@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, Text } from 'ink';
+import { Box, Text, useWindowSize } from 'ink';
 import { TabType, TabConfig } from './types';
 
 interface TabBarProps {
@@ -8,20 +8,22 @@ interface TabBarProps {
   onTabChange: (tab: TabType) => void;
 }
 
-export const TabBar: React.FC<TabBarProps> = ({ activeTab, tabs, onTabChange }) => (
-  <Box flexDirection="row" marginBottom={1} borderStyle="single" borderColor="cyan" paddingX={1}>
-    {tabs.map((tab) => {
-      const isActive = tab.key === activeTab;
-      const label = `${tab.label}${tab.disconnected ? ' (Disconnected)' : ` (${tab.count})`}`;
-      return (
-        <Box key={tab.key} marginRight={1}>
-          {isActive ? (
-            <Text backgroundColor="blue" color="white" bold>{` ${label} `}</Text>
-          ) : (
-            <Text dimColor>{` ${label} `}</Text>
-          )}
-        </Box>
-      );
-    })}
-  </Box>
-);
+export const TabBar: React.FC<TabBarProps> = ({ activeTab, tabs }) => {
+  const { columns } = useWindowSize();
+  return (
+    <Box flexWrap="wrap" marginBottom={1}>
+      {tabs.map(tab => {
+        const isActive = tab.key === activeTab;
+        const count = tab.disconnected && !tab.count ? '–' : tab.count;
+        const label = isActive || columns >= 82 ? `${tab.label} (${count})` : tab.label;
+        return (
+          <Box key={tab.key} marginRight={1}>
+            <Text inverse={isActive} bold={isActive} color={isActive ? 'cyan' : undefined} dimColor={!isActive}>
+              {` ${label} `}
+            </Text>
+          </Box>
+        );
+      })}
+    </Box>
+  );
+};

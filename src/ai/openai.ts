@@ -1,5 +1,7 @@
-import { AIClient } from './types';
+import type { TokenUsage } from './types';
+import { AIClient, ProviderHttpError } from './types';
 import { AIProviderConfig } from '../config/schema';
+import { DEFAULT_MODELS, answerText, chatSettings } from './models';
 
 /**
  * Formats the standard OpenAI URL based on user custom base url configuration.
@@ -26,15 +28,11 @@ const formatOpenAIUrl = (baseUrl?: string): string => {
 const buildOpenAIBody = (params: {
   model: string;
   prompt: string;
-  temp?: number;
-  topP?: number;
-  maxTokens?: number;
+  config: AIProviderConfig;
 }) => ({
   model: params.model,
   messages: [{ role: 'user', content: params.prompt }],
-  temperature: params.temp ?? 0.7,
-  top_p: params.topP ?? 1,
-  max_tokens: params.maxTokens ?? 2048,
+  ...chatSettings(params.config, params.model),
 });
 
 /**
@@ -52,7 +50,7 @@ export class OpenAIAIClient implements AIClient {
     this.config = {
       ...config,
       baseUrl: config.baseUrl ?? 'https://api.openai.com/v1/chat/completions',
-      model: config.model || 'gpt-4o',
+      model: config.model || DEFAULT_MODELS.openai,
     };
     if (!this.config.password) {
       throw new Error('API key (password) is required for openai provider');
@@ -64,14 +62,12 @@ export class OpenAIAIClient implements AIClient {
    * @param prompt The string prompt.
    * @returns The generated response string.
    */
-  async getCompletion(prompt: string): Promise<string> {
+  async getCompletion(prompt: string, onUsage?: (usage: TokenUsage) => void): Promise<string> {
     const url = formatOpenAIUrl(this.config.baseUrl);
     const body = buildOpenAIBody({
       model: this.config.model,
       prompt,
-      temp: this.config.temperature,
-      topP: this.config.topP,
-      maxTokens: this.config.maxTokens,
+      config: this.config,
     });
 
     const res = await fetch(url, {
@@ -85,10 +81,12 @@ export class OpenAIAIClient implements AIClient {
     });
 
     if (!res.ok) {
-      throw new Error(`OpenAI API call failed with status ${res.status}: ${res.statusText}`);
+      throw new ProviderHttpError('OpenAI', res);
     }
 
     const data: any = await res.json();
-    return data.choices?.[0]?.message?.content || '';
+    const usage = data.usage;
+    onUsage?.({ input: usage?.prompt_tokens, output: usage?.completion_tokens, total: usage?.total_tokens });
+    return answerText('OpenAI', data.choices?.[0]?.message?.content, data.choices?.[0]?.finish_reason);
   }
 }

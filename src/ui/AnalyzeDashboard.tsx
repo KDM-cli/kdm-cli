@@ -1,25 +1,29 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Box, Text, useApp, useInput } from 'ink';
+import { KeyHint } from './components/KeyHint';
+import { ApplyFix, type FixTarget } from './components/ApplyFix';
+import { podCause } from '../analysis/pod-cause';
+import { ScrollViewport } from './components/ScrollViewport';
+import { Shortcuts } from './components/ScreenChrome';
+import { councilSummary } from '../analysis/council-progress';
+import { tokenMeter } from '../analysis/token-usage';
+import { withScreenRecovery } from './components/ScreenBoundary';
+import React, { useState, useEffect, useCallback, useReducer } from 'react';
+import { Box, Text, useApp, useInput, useWindowSize } from 'ink';
 import TextInput from 'ink-text-input';
-import { runAnalysis, explainSingleResult, resolveBackend } from '../analysis/analysis';
-import { executeFix } from '../analysis/fix';
+import { relatedSymptoms } from '../analysis/workloads';
+import { runAnalysis, explainSingleResult, resolveBackend, reportIdentities } from '../analysis/analysis';
 import type { AnalysisOptions, AnalysisOutput, SuggestedFix } from '../analysis/types';
 import type { AnalyzerResult, Failure } from '../analyzers/types';
-import type { AgentProgressEvent } from '../agent/types';
+import type { AgentProgressEvent, ConsensusDiagnosis, NDJSONEvent } from '../agent/types';
+import { Spinner } from './components/Spinner';
+import { CouncilLiveView } from './components/CouncilLiveView';
+import { findingCommands, type DiagnosticStep } from '../analysis/finding-commands';
+import { ConsensusDiagnosisView, NextCheck } from './components/ConsensusDiagnosisView';
+import {
+  type CouncilDashboardState,
+  createInitialCouncilState,
+  councilEventReducer,
+} from './council-state';
 
-const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-
-/** Lightweight animated spinner component compatible with ESM and Vitest. */
-export const InkSpinner: React.FC = () => {
-  const [frame, setFrame] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setFrame((prev) => (prev + 1) % SPINNER_FRAMES.length);
-    }, 80);
-    return () => clearInterval(timer);
-  }, []);
-  return <Text>{SPINNER_FRAMES[frame]}</Text>;
-};
 
 const AVAILABLE_BACKENDS = [
   'openai',
@@ -62,51 +66,16 @@ export function matchCouncilRole(
   return null;
 }
 
-const COUNCIL_AGENT_ORDER: CouncilAgentInfo['role'][] = [
-  'runtime',
-  'config',
-  'resource',
-  'synthesizer',
-];
-
-function getCouncilProgressStatus(
-  status: AgentProgressEvent['status']
-): CouncilAgentInfo['status'] {
-  return status === 'completed' || status === 'failed' ? status : 'running';
-}
-
-function updateCouncilAgent(
-  agent: CouncilAgentInfo,
-  event: AgentProgressEvent,
-  targetRole: CouncilAgentInfo['role'],
-  targetIndex: number
-): CouncilAgentInfo {
-  if (agent.role === targetRole) {
-    return { ...agent, status: getCouncilProgressStatus(event.status), message: event.message };
-  }
-
-  const agentIndex = COUNCIL_AGENT_ORDER.indexOf(agent.role);
-  const shouldComplete = agentIndex < targetIndex && agent.status !== 'completed' && agent.status !== 'failed';
-  return shouldComplete ? { ...agent, status: 'completed' } : agent;
-}
-
-/** Applies a council progress event while keeping completed and failed agents terminal. */
+/** Parallel agents advance independently. Late events cannot reopen a finished role. */
 export function applyCouncilProgress(
   agents: CouncilAgentInfo[],
   event: AgentProgressEvent
 ): CouncilAgentInfo[] {
-  const targetRole = matchCouncilRole(event.role, event.agentName);
-  if (!targetRole) return agents;
-
-  const targetIndex = COUNCIL_AGENT_ORDER.indexOf(targetRole);
-  return agents.map((agent) => updateCouncilAgent(agent, event, targetRole, targetIndex));
-}
-
-/** Marks all non-failed council agents as complete after a successful explanation. */
-export function completeCouncilAgents(agents: CouncilAgentInfo[]): CouncilAgentInfo[] {
-  return agents.map((agent) =>
-    agent.status === 'failed' ? agent : { ...agent, status: 'completed' }
-  );
+  const role = matchCouncilRole(event.role, event.agentName);
+  return agents.map(agent => {
+    if (agent.role !== role || agent.status === 'completed' || agent.status === 'failed') return agent;
+    return { ...agent, status: event.status, message: event.message };
+  });
 }
 
 /** Representation of an individual selectable problem item in the dashboard. */
@@ -154,93 +123,27 @@ export function buildProblemItems(output: AnalysisOutput | null): ProblemItem[] 
   );
 }
 
-/** Header component displaying status, namespace, and active AI backend. */
-const DashboardHeader: React.FC<{
-  namespace?: string;
-  backend: string;
-  problemsCount: number;
-  status?: string;
-  isLoading: boolean;
-}> = ({ namespace, backend, problemsCount, status, isLoading }) => {
-  const isOk = status === 'OK' || problemsCount === 0;
-  const statusColor = isOk ? 'green' : 'yellow';
-  const statusLabel = isOk ? 'OK' : 'PROBLEMS DETECTED';
-
+function FindingSummary({ item, number, selected = false }: {
+  item: ProblemItem;
+  number: number;
+  selected?: boolean;
+}) {
   return (
-    <Box flexDirection="column" marginBottom={1}>
-      <Box justifyContent="space-between">
-        <Text bold color="cyan">
-          KDM Analyze Dashboard
-        </Text>
-        {isLoading && (
-          <Box>
-            <Text color="cyan">
-              <InkSpinner /> Analyzing...
-            </Text>
-          </Box>
-        )}
-      </Box>
-      <Box flexDirection="row" gap={2}>
-        <Text>
-          Namespace: <Text bold color="cyan">{namespace || 'all'}</Text>
-        </Text>
-        <Text>
-          Backend: <Text bold color="magenta">{backend}</Text>
-        </Text>
-        <Text>
-          Status:{' '}
-          <Text bold color={statusColor}>
-            {statusLabel} ({problemsCount})
-          </Text>
-        </Text>
-      </Box>
-      <Text dimColor>{'─'.repeat(70)}</Text>
-    </Box>
-  );
-};
-
-/** Left pane rendering list of detected workload problems or healthy state. */
-const ProblemListPane: React.FC<{
-  items: ProblemItem[];
-  selectedIndex: number;
-  namespace?: string;
-}> = ({ items, selectedIndex, namespace }) => {
-  if (items.length === 0) {
-    return (
-      <Box flexDirection="column" width="48%" paddingRight={1}>
-        <Text bold color="green">
-          [✓] No Problems Detected
-        </Text>
-        <Text dimColor>
-          All workloads in namespace [{namespace || 'all'}] are healthy.
-        </Text>
-      </Box>
-    );
-  }
-
-  return (
-    <Box flexDirection="column" width="48%" paddingRight={1}>
-      <Text bold underline>
-        Detected Issues ({items.length})
+    <Box flexDirection="column">
+      <Text bold={selected} color={selected ? 'cyan' : undefined} wrap={selected ? 'wrap' : 'truncate-end'}>
+        {selected ? '› ' : '  '}{number}. {item.kind}/{item.name}
+        {item.namespace && <Text dimColor>  [{item.namespace}]</Text>}
+        {selected && item.result.parentObject && <Text dimColor>  · {item.result.parentObject}</Text>}
       </Text>
-      {items.map((item, idx) => {
-        const isSelected = idx === selectedIndex;
-        const prefix = isSelected ? '> ' : '  ';
-        const nsStr = item.namespace ? `[${item.namespace}] ` : '';
-        return (
-          <Box key={item.id}>
-            <Text color={isSelected ? 'cyan' : undefined} bold={isSelected}>
-              {prefix}
-              {item.kind} {nsStr}
-              {item.name}: {item.failure.text.slice(0, 30)}
-              {item.failure.text.length > 30 ? '...' : ''}
-            </Text>
-          </Box>
-        );
-      })}
+      <Box paddingLeft={2}>
+        <Text wrap={selected ? 'wrap' : 'truncate-end'}>
+          {item.failure.severity === 'info' ? <Text color="cyan">Info: </Text> : <Text color="red">Error: </Text>}
+          {item.failure.text}
+        </Text>
+      </Box>
     </Box>
   );
-};
+}
 
 /**
  * Dedicated real-time Council progress panel showing the 4 specialist agents,
@@ -265,7 +168,7 @@ export const AgentCouncilProgressView: React.FC<{
           <Text bold color="magenta">AI Workload Diagnosis</Text>
         </Box>
         <Box flexDirection="row" gap={1}>
-          <Text color="yellow"><InkSpinner /></Text>
+          <Text color="yellow"><Spinner /></Text>
           <Text color="yellow">Querying AI backend ({backend})...</Text>
         </Box>
         {activeMessage && (
@@ -287,9 +190,9 @@ export const AgentCouncilProgressView: React.FC<{
     >
       <Box justifyContent="space-between" marginBottom={1}>
         <Text bold color="magenta">Multi-Agent Council Triaging (Ollama)</Text>
-        <Text color="yellow"><InkSpinner /> Active</Text>
+        <Text color="yellow"><Spinner /> Active</Text>
       </Box>
-      {agents.map((agent) => {
+      {agents.map((agent: CouncilAgentInfo) => {
         let badge = <Text dimColor>[ ] </Text>;
         let nameColor: string | undefined = undefined;
         let statusTag = <Text dimColor>[Pending]</Text>;
@@ -299,7 +202,7 @@ export const AgentCouncilProgressView: React.FC<{
           nameColor = 'green';
           statusTag = <Text color="green">[Done]</Text>;
         } else if (agent.status === 'running') {
-          badge = <Text bold color="yellow"><InkSpinner /> </Text>;
+          badge = <Text bold color="yellow"><Spinner /> </Text>;
           nameColor = 'yellow';
           statusTag = <Text color="yellow">[Running]</Text>;
         } else if (agent.status === 'failed') {
@@ -336,100 +239,55 @@ export const AgentCouncilProgressView: React.FC<{
 };
 
 /** Formats consensus diagnosis or single LLM output with structured visual hierarchy. */
-const DiagnosisDetailsView: React.FC<{ details: string }> = ({ details }) => {
-  const lines = details.split('\n');
-  return (
-    <Box flexDirection="column" marginTop={1}>
-      {lines.map((line, idx) => {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('Root Cause')) {
-          return (
-            <Box key={idx} marginTop={1} marginBottom={0}>
-              <Text bold color="yellow">{trimmed}</Text>
-            </Box>
-          );
-        }
-        if (trimmed.startsWith('Recommended Remediation:')) {
-          return (
-            <Box key={idx} marginTop={1} marginBottom={0}>
-              <Text bold color="green">{trimmed}</Text>
-            </Box>
-          );
-        }
-        if (trimmed.startsWith('Specialist Agent Findings:')) {
-          return (
-            <Box key={idx} marginTop={1} marginBottom={0}>
-              <Text bold color="cyan">{trimmed}</Text>
-            </Box>
-          );
-        }
-        if (trimmed.startsWith('Command:')) {
-          return (
-            <Box key={idx} marginY={1} borderStyle="single" borderColor="yellow" paddingX={1}>
-              <Text bold color="yellow">{trimmed}</Text>
-            </Box>
-          );
-        }
-        if (trimmed.startsWith('•')) {
-          return (
-            <Box key={idx} paddingLeft={1}>
-              <Text color="white">{trimmed}</Text>
-            </Box>
-          );
-        }
-        return (
-          <Text key={idx} wrap="wrap">
-            {line.length > 0 ? line : ' '}
-          </Text>
-        );
-      })}
-    </Box>
-  );
+export const DiagnosisDetailsView: React.FC<{
+  details?: string;
+  consensus?: ConsensusDiagnosis | null;
+}> = ({ details, consensus }) => {
+  return <ConsensusDiagnosisView consensus={consensus} details={details} />;
 };
 
-/** Right pane rendering detailed information for the selected problem. */
+/** Details for the selected finding. */
 const ProblemDetailsPane: React.FC<{
-  item: ProblemItem | null;
+  item: ProblemItem;
+  commands: DiagnosticStep[];
+  expanded: boolean;
   isExplaining: boolean;
   explainError: string | null;
   agentProgressMessage?: string | null;
   councilAgents: CouncilAgentInfo[];
+  councilState: CouncilDashboardState;
+  isLiveNDJSON: boolean;
   backend: string;
-}> = ({ item, isExplaining, explainError, agentProgressMessage, councilAgents, backend }) => {
-  if (!item) {
-    return (
-      <Box flexDirection="column" width="52%" paddingLeft={1}>
-        <Text bold underline>
-          Details & Fix
-        </Text>
-        <Text dimColor>No issue selected.</Text>
-      </Box>
-    );
-  }
+}> = ({
+  item,
+  commands,
+  expanded,
+  isExplaining,
+  explainError,
+  agentProgressMessage,
+  councilAgents,
+  councilState,
+  isLiveNDJSON,
+  backend,
+}) => {
+  const consensusToDisplay = item.result.consensus;
+  const summary = councilSummary(item.result);
+  const raw = item.result.fallbackStep === 'raw_summary' || item.result.details?.startsWith('[RAW KUBERNETES SUMMARY]');
+  const otherFindings = raw ? item.result.errors.filter(error => error !== item.failure) : [];
+  const replicas = otherFindings.find(error => /^Deployment has \d+\/\d+ available replicas?$/.test(error.text));
 
   return (
-    <Box flexDirection="column" width="52%" paddingLeft={1}>
-      <Text bold underline>
-        Details & Fix
-      </Text>
-      <Text>
-        Resource: <Text bold color="yellow">{item.kind}/{item.name}</Text>
-      </Text>
-      {item.namespace && (
-        <Text>
-          Namespace: <Text bold>{item.namespace}</Text>
-        </Text>
-      )}
-      <Text color="red">Issue: {item.failure.text}</Text>
-      {item.failure.kubernetesDoc && (
+    <Box flexDirection="column">
+      {expanded && item.failure.kubernetesDoc && (
         <Text color="blue">Doc: {item.failure.kubernetesDoc}</Text>
       )}
 
       <Box flexDirection="column" marginTop={1}>
-        <Text bold color="magenta">
-          AI Explanation:
-        </Text>
-        {isExplaining && (
+        {isExplaining && !expanded && !isLiveNDJSON && agentProgressMessage && (
+          <Text color="cyan" wrap="truncate-end">{agentProgressMessage}</Text>
+        )}
+        {isExplaining && isLiveNDJSON && <CouncilLiveView state={councilState} />}
+        {isExplaining && expanded && !isLiveNDJSON && agentProgressMessage && (
           <AgentCouncilProgressView
             agents={councilAgents}
             activeMessage={agentProgressMessage}
@@ -439,24 +297,40 @@ const ProblemDetailsPane: React.FC<{
         )}
         {explainError && (
           <Box marginTop={1}>
-            <Text color="red">Explanation failed: {explainError}</Text>
+            <Text color="red">Explanation failed: {explainError}.</Text>
           </Box>
         )}
-        {!isExplaining && !explainError && item.result.details && (
-          <DiagnosisDetailsView details={item.result.details} />
-        )}
-        {!isExplaining && !explainError && !item.result.details && (
-          <Text dimColor>Press [e] to generate explanation with active backend.</Text>
-        )}
+        {!isExplaining && !explainError && summary && <Text color="cyan">{summary}</Text>}
+        {!isExplaining && !explainError && raw ? (
+          <Box flexDirection="column">
+            {replicas && !expanded && <Text>{replicas.text}</Text>}
+            {expanded && otherFindings.map((error, i) => <Text key={i}>• {error.text}</Text>)}
+            <Text color="yellow">{item.result.fallbackReason || 'Explanation unavailable.'}</Text>
+            <Text dimColor>{summary ? 'c Retry council' : 'e Retry explanation'}</Text>
+            {(expanded ? commands : commands.slice(0, 1)).map(step => (
+              <Box key={step.command} flexDirection="column">
+                <NextCheck step={step} />
+                {expanded && <Text dimColor>{step.verify}</Text>}
+              </Box>
+            ))}
+          </Box>
+        ) : !isExplaining && !explainError && (consensusToDisplay || item.result.details) ? (
+          <ConsensusDiagnosisView
+            consensus={consensusToDisplay}
+            details={item.result.details}
+            observation={item.failure.text}
+            commands={commands}
+            compact={!expanded}
+          />
+        ) : !isExplaining && commands[0] && <NextCheck step={commands[0]} />}
       </Box>
 
-      {item.fix && (
+      {expanded && item.fix && !item.fix.title.startsWith('Review ') && (
         <Box flexDirection="column" marginTop={1}>
           <Text bold color="green">
             Suggested Fix:
           </Text>
           <Text>{item.fix.title}</Text>
-          <Text dimColor>Press [f] to execute remediation.</Text>
         </Box>
       )}
     </Box>
@@ -510,32 +384,7 @@ const BackendModal: React.FC<{
         </Text>
       );
     })}
-    <Text dimColor>[↑/↓] Choose   [Enter] Select & Re-analyze   [Esc] Back</Text>
-  </Box>
-);
-
-/** Confirmation dialog before executing a suggested remediation. */
-const ConfirmDialog: React.FC<{
-  fix: SuggestedFix;
-}> = ({ fix }) => (
-  <Box
-    borderStyle="round"
-    borderColor="yellow"
-    flexDirection="column"
-    padding={1}
-    marginTop={1}
-  >
-    <Text bold color="yellow">
-      Confirm Remediation
-    </Text>
-    <Text>
-      Apply fix "{fix.title}" for {fix.kind ?? 'workload'}{' '}
-      {fix.resourceName ?? fix.id}?
-    </Text>
-    <Text>
-      Press <Text bold color="green">[y]</Text> to execute, or{' '}
-      <Text bold color="red">[n / Esc]</Text> to go Back.
-    </Text>
+    <KeyHint keys={[{ key: '↑↓', label: 'Choose' }, { key: 'Enter', label: 'Select & Re-analyze' }, { key: 'Esc', label: 'Back' }]} />
   </Box>
 );
 
@@ -544,47 +393,82 @@ function useCouncilExplanation(
   selectedItem: ProblemItem | null,
   backend: string,
   options: AnalysisOptions,
-  refreshResult: () => void
+  refreshResult: () => void,
+  report: AnalysisOutput | null
 ) {
+  const [progress, setProgress] = useState('');
   const [isExplaining, setIsExplaining] = useState(false);
+  const [isLiveNDJSON, setIsLiveNDJSON] = useState(false);
+  const [councilState, dispatchCouncilEvent] = useReducer(
+    councilEventReducer,
+    undefined,
+    createInitialCouncilState
+  );
   const [councilAgents, setCouncilAgents] = useState<CouncilAgentInfo[]>(DEFAULT_COUNCIL_AGENTS);
   const [agentProgressMessage, setAgentProgressMessage] = useState<string | null>(null);
   const [explainError, setExplainError] = useState<string | null>(null);
   const clearExplainError = useCallback(() => setExplainError(null), []);
 
-  const handleExplainCurrent = useCallback(async (targetItem?: ProblemItem | null) => {
-    const itemToExplain = targetItem ?? selectedItem;
-    if (!itemToExplain || isExplaining) return;
+  const activeExplanation = React.useRef<AbortController | null>(null);
+  useEffect(() => () => activeExplanation.current?.abort(), []);
 
+  const handleExplainCurrent = useCallback(async (targetItem?: ProblemItem | null, council = false) => {
+    const itemToExplain = targetItem ?? selectedItem;
+    if (!itemToExplain || isExplaining || activeExplanation.current) return;
+    const useCouncil = council || (options.multiAgent ?? (report?.mode === 'council'));
+    if (useCouncil && !report?.evidence?.length) {
+      setExplainError('Council needs scan evidence. Press r to refresh');
+      return;
+    }
+    const controller = new AbortController();
+    activeExplanation.current = controller;
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+
+    setProgress('Reviewing evidence…');
     setIsExplaining(true);
+    setIsLiveNDJSON(false);
+    dispatchCouncilEvent({ event: 'analysis_start', analysisId: itemToExplain.id, timestamp: new Date().toISOString() });
     setExplainError(null);
     setAgentProgressMessage(null);
     setCouncilAgents(DEFAULT_COUNCIL_AGENTS.map((agent) => ({ ...agent })));
+
     try {
       await explainSingleResult({
         result: itemToExplain.result,
-        backend,
+        onProgress: setProgress,
+        report: report ?? undefined, signal, timeoutMs: options.councilTimeoutMs,
+        identities: report && report.findings ? reportIdentities(report) : undefined,
+        model: options.model,
+        useCouncil,
+        backend: backend === 'On demand' ? resolveBackend(options) : backend,
         language: options.language ?? 'english',
         shouldAnonymize: Boolean(options.anonymize),
         noCache: Boolean(options.noCache),
         customHeaders: options.customHeaders,
+        onEvent: (event: NDJSONEvent) => {
+          setIsLiveNDJSON(true);
+          dispatchCouncilEvent(event);
+        },
         onAgentProgress: (event) => {
           setAgentProgressMessage(event.message);
           setCouncilAgents((agents) => applyCouncilProgress(agents, event));
         },
       });
-      setCouncilAgents(completeCouncilAgents);
       refreshResult();
     } catch (err) {
       setExplainError(err instanceof Error ? err.message : String(err));
     } finally {
+      activeExplanation.current = null;
       setIsExplaining(false);
       setAgentProgressMessage(null);
     }
-  }, [selectedItem, isExplaining, backend, options, refreshResult]);
+  }, [selectedItem, isExplaining, backend, options, refreshResult, report]);
 
   return {
+    progress,
     isExplaining,
+    isLiveNDJSON,
+    councilState,
     councilAgents,
     agentProgressMessage,
     explainError,
@@ -595,29 +479,35 @@ function useCouncilExplanation(
 
 /**
  * Main Interactive Analyze Dashboard Component.
- * Owns navigation, modals, explanation fetching, fix confirmation, and re-analysis triggers.
+ * Owns navigation, modals, explanation fetching, and re-analysis triggers.
  */
-export function AnalyzeDashboard({
+function AnalyzeDashboardView({
   initialOptions,
   initialResult,
   onExit,
   onBack,
 }: AnalyzeDashboardProps) {
+  const { rows } = useWindowSize();
+  const [expanded, setExpanded] = useState(false);
+  const [showKeys, setShowKeys] = useState(false);
   const { exit } = useApp();
   const [options, setOptions] = useState<AnalysisOptions>(() => ({
     ...initialOptions,
     interactive: true,
   }));
   const [result, setResult] = useState<AnalysisOutput | null>(initialResult ?? null);
+  const [scanCouncil, setScanCouncil] = useState<CouncilDashboardState | null>(null);
+  const [scanProgress, setScanProgress] = useState('Reading Kubernetes resources…');
   const [isLoading, setIsLoading] = useState(!initialResult);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   // Status & modal states
-  const [confirmingFix, setConfirmingFix] = useState<SuggestedFix | null>(null);
-  const [modalMode, setModalMode] = useState<'none' | 'namespace' | 'backend'>('none');
+  const [modalMode, setModalMode] = useState<'none' | 'namespace' | 'backend' | 'fix'>('none');
   const [namespaceInput, setNamespaceInput] = useState(options.namespace || '');
+  // The scan may have used a configured default namespace. Show what was actually checked.
+  const scannedNamespace = result?.scope?.runtime === 'kubernetes' ? result.scope.namespace : options.namespace;
   const [backendIndex, setBackendIndex] = useState(() => {
-    const current = resolveBackend(options);
+    const current = options.backend ?? '';
     const idx = AVAILABLE_BACKENDS.indexOf(current);
     return idx >= 0 ? idx : 0;
   });
@@ -629,27 +519,42 @@ export function AnalyzeDashboard({
 
   const items = buildProblemItems(result);
   const selectedItem = items[selectedIndex] ?? null;
-  const currentBackend = resolveBackend(options);
+  const findings = React.useMemo(() => new Map(result?.findings?.map(f => [f.id, f])), [result?.findings]);
+  const cause = React.useMemo(() => selectedItem && result
+    ? podCause(result, selectedItem.result, selectedItem.failure) : undefined, [result, selectedIndex]);
+  const symptom = selectedItem && relatedSymptoms(selectedItem.result, findings)[0]?.text;
+  const meter = selectedItem && tokenMeter(selectedItem.result);
+  const currentBackend = result?.provider ?? options.backend ?? 'On demand';
   const refreshExplainedResult = useCallback(() => {
     setResult((previousResult) => (previousResult ? { ...previousResult } : null));
   }, []);
   const {
+    progress,
     isExplaining,
+    isLiveNDJSON,
+    councilState,
     councilAgents,
     agentProgressMessage,
     explainError,
     clearExplainError,
     handleExplainCurrent,
-  } = useCouncilExplanation(selectedItem, currentBackend, options, refreshExplainedResult);
+  } = useCouncilExplanation(selectedItem, currentBackend, options, refreshExplainedResult, result);
 
   const triggerReanalysis = useCallback(async (opts: AnalysisOptions, preserveAction = false) => {
+    setScanCouncil(null);
+    setScanProgress('Reading Kubernetes resources…');
     setIsLoading(true);
+    setResult(null);
+    setExpanded(false);
     if (!preserveAction) {
       setActionMessage(null);
     }
     clearExplainError();
     try {
-      const freshResult = await runAnalysis(opts);
+      const freshResult = await runAnalysis({
+        ...opts, onProgress: setScanProgress,
+        onCouncilEvent: event => setScanCouncil(state => councilEventReducer(state ?? createInitialCouncilState(), event)),
+      });
       setResult(freshResult);
       setSelectedIndex(0);
     } catch (err) {
@@ -660,24 +565,12 @@ export function AnalyzeDashboard({
     }
   }, [clearExplainError]);
 
+  const firstOptions = React.useRef(options);
   useEffect(() => {
     if (!initialResult) {
-      void triggerReanalysis(options);
+      void triggerReanalysis(firstOptions.current);
     }
-  }, [initialResult, options, triggerReanalysis]);
-
-  const handleFixExecution = async (fix: SuggestedFix) => {
-    setConfirmingFix(null);
-    setActionMessage({ text: `Applying fix for ${fix.resourceName ?? fix.id}...`, type: 'info' });
-    const outcome = await executeFix(fix);
-    setActionMessage({
-      text: outcome.message,
-      type: outcome.success ? 'success' : 'error',
-    });
-    if (outcome.success) {
-      void triggerReanalysis(options, true);
-    }
-  };
+  }, [initialResult, triggerReanalysis]);
 
   const autoExplainedRef = React.useRef(false);
   const firstProblemItem = items[0];
@@ -699,7 +592,56 @@ export function AnalyzeDashboard({
   const backendIndexRef = React.useRef(backendIndex);
   backendIndexRef.current = backendIndex;
 
+  async function refreshAfterFix(verified: boolean, message: string, target: FixTarget) {
+    const scope = result?.scope;
+    if (scope?.runtime !== 'kubernetes') return;
+    setModalMode('none');
+    autoExplainedRef.current = true;
+    setActionMessage({ text: 'Refreshing cluster findings…', type: 'info' });
+    setIsLoading(true);
+    setExpanded(false);
+    setScanCouncil(null);
+    setResult(null);
+    clearExplainError();
+    try {
+      // A rollout can replace the selected Pod or ReplicaSet. Follow its verified controller.
+      const original = result?.target;
+      const named = original?.runtime === 'kubernetes';
+      const followOwner = named && original.uid !== target.uid &&
+        (original.kind === 'Pod' || original.kind === 'ReplicaSet');
+      const refreshedOptions = named ? { ...options, namespace: target.namespace, expectedTargetUid: target.uid,
+        ...(followOwner && { targetResource: target.kind + '/' + target.name, resourceName: target.name, filters: [target.kind] }),
+      } : options;
+      if (named) setOptions(refreshedOptions);
+      const fresh = await runAnalysis({
+        ...refreshedOptions, kubecontext: scope.context, expectedClusterId: scope.clusterId,
+        namespace: named ? target.namespace : scope.namespace ?? '', explain: false, multiAgent: false, followUp: false,
+        onProgress: setScanProgress,
+      });
+      setResult(fresh);
+      setSelectedIndex(0);
+      const complete = fresh.coverage?.status === 'complete' && fresh.scope?.runtime === 'kubernetes' &&
+        fresh.scope.clusterId === scope.clusterId && (!named || (fresh.target?.runtime === 'kubernetes' &&
+          fresh.target.uid === target.uid && fresh.target.namespace === target.namespace &&
+          fresh.target.kind === target.kind && fresh.target.name === target.name));
+      const remaining = fresh.findings?.some(f => f.severity !== 'info' &&
+        [f.subject, ...f.relatedResources].some(ref => ref.runtime === 'kubernetes' &&
+          ref.namespace === target.namespace && ref.kind === target.kind && ref.name === target.name));
+      if (verified && (!complete || !fresh.findings || remaining)) {
+        setActionMessage({ text: remaining ? 'The refreshed scan still reports a workload issue.'
+          : 'Refresh incomplete. Resolution unverified. Press r to recheck.', type: 'error' });
+      } else {
+        setActionMessage({ text: message, type: verified ? 'success' : 'error' });
+      }
+    } catch {
+      setActionMessage({ text: 'Refresh failed. Resolution unverified. Press r to retry.', type: 'error' });
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
   useInput((input, key) => {
+    if (modalMode === 'fix') return;
     if (modalMode === 'namespace') {
       if (key.escape) setModalMode('none');
       return;
@@ -726,15 +668,18 @@ export function AnalyzeDashboard({
       return;
     }
 
-    if (confirmingFix) {
-      if (input.toLowerCase() === 'y') {
-        void handleFixExecution(confirmingFix);
-      } else if (input.toLowerCase() === 'n' || key.escape) {
-        setConfirmingFix(null);
-      }
+    if (input === '?' || (showKeys && key.escape)) {
+      setShowKeys(!showKeys);
       return;
     }
-
+    if (selectedItem && (input === 'v' || key.return)) {
+      setExpanded(current => !current);
+      return;
+    }
+    if (expanded && key.escape) {
+      setExpanded(false);
+      return;
+    }
     // Back or Exit dashboard controls
     if (key.escape) {
       if (onBack) {
@@ -752,14 +697,19 @@ export function AnalyzeDashboard({
       return;
     }
 
+    if (isLoading || isExplaining) return;
+    if (expanded && (key.upArrow || key.downArrow)) return;
+    if (key.upArrow || key.downArrow) { clearExplainError(); setActionMessage(null); }
     if (key.upArrow) {
       setSelectedIndex((i) => Math.max(0, i - 1));
     } else if (key.downArrow) {
       setSelectedIndex((i) => Math.min(Math.max(items.length - 1, 0), i + 1));
-    } else if (input === 'f' && selectedItem?.fix) {
-      setConfirmingFix(selectedItem.fix);
-    } else if (input === 'e') {
-      void handleExplainCurrent();
+    } else if (input === 'a' && selectedItem) {
+      setActionMessage(null);
+      setModalMode('fix');
+    } else if ((input === 'e' || input === 'c') && selectedItem) {
+      setExpanded(true);
+      void handleExplainCurrent(selectedItem, input === 'c');
     } else if (input === 'n') {
       setNamespaceInput('');
       setModalMode('namespace');
@@ -772,40 +722,79 @@ export function AnalyzeDashboard({
 
   const onNamespaceSubmit = (val: string) => {
     const trimmed = val.trim();
-    const nextNs = trimmed || undefined;
-    const nextOpts = { ...options, namespace: nextNs };
+    // An empty string means all namespaces. undefined would restore the configured default.
+    const nextOpts = { ...options, namespace: trimmed };
     setOptions(nextOpts);
     setModalMode('none');
     void triggerReanalysis(nextOpts);
   };
 
   return (
-    <Box flexDirection="column" padding={1}>
-      <DashboardHeader
-        namespace={options.namespace}
-        backend={currentBackend}
-        problemsCount={items.length}
-        status={result?.status}
-        isLoading={isLoading}
-      />
+    <Box flexDirection="column" height={Math.max(1, rows - 1)} overflow="hidden" paddingX={1}>
+      <Text wrap="truncate-end">
+        <Text bold color="cyan">KDM Analyze</Text>
+        {selectedItem && `  Finding ${selectedIndex + 1} of ${items.length}`}
+        {!expanded && result && !scannedNamespace && '  ·  All namespaces'}
+        {!expanded && scannedNamespace && !selectedItem && '  ·  ' + scannedNamespace}
+        {showKeys && '  ·  ' + currentBackend}
+      </Text>
 
-      <Box flexDirection="row">
-        <ProblemListPane
-          items={items}
-          selectedIndex={selectedIndex}
-          namespace={options.namespace}
-        />
-        <ProblemDetailsPane
-          item={selectedItem}
-          isExplaining={isExplaining}
-          explainError={explainError}
-          agentProgressMessage={agentProgressMessage}
-          councilAgents={councilAgents}
-          backend={currentBackend}
-        />
-      </Box>
+      {modalMode === 'none' && (
+        <Box flexDirection="column" flexGrow={1} minHeight={0} marginTop={1}>
+          {isLoading && (scanCouncil
+            ? <CouncilLiveView state={scanCouncil} target={scanProgress} />
+            : <Text color="cyan"><Spinner /> {scanProgress}</Text>)}
+          {isExplaining && !isLiveNDJSON && <Text color="cyan"><Spinner /> {progress}</Text>}
+          {!isExplaining && meter && <Text dimColor>{meter}</Text>}
+          {result?.coverage && result.coverage.status !== 'complete' && (
+            <Text color="yellow" wrap="truncate-end">Scan {result.coverage.status}. {result.errors.join(' ')}</Text>
+          )}
+          {!isLoading && !selectedItem && result && actionMessage?.type !== 'error' && (
+            result.counts?.suppressed ? (
+              <Text color="yellow">All {result.counts.suppressed} detected findings are suppressed.</Text>
+            ) : result.status === 'OK' && (!result.coverage || result.coverage.status === 'complete') ? (
+              <Text color="green">No problems detected</Text>
+            ) : <Text color="yellow">No findings available. Press r to retry.</Text>
+          )}
+          {selectedItem && (
+            <ScrollViewport key={selectedItem.id + String(expanded)} expanded={expanded}>
+              <FindingSummary item={selectedItem} number={selectedIndex + 1} selected />
+              <Box flexDirection="column" paddingLeft={2}>
+                {cause && (selectedItem.result.consensus
+                  ? <Text><Text bold color="yellow">Affected container  </Text>Pod/{cause.name} · {cause.container}</Text>
+                  : <Text><Text bold color="yellow">Likely cause  </Text>{cause.summary}</Text>)}
+                {!cause && symptom && <Text dimColor wrap={expanded ? 'wrap' : 'truncate-end'}>Related: {symptom}</Text>}
+                <ProblemDetailsPane
+                  expanded={expanded}
+                  item={selectedItem}
+                  commands={findingCommands(selectedItem, selectedItem.failure, {
+                    kubeconfig: options.kubeconfig,
+                    kubecontext: result?.scope?.runtime === 'kubernetes' ? result.scope.context : options.kubecontext,
+                  })}
+                  isExplaining={isExplaining}
+                  explainError={explainError}
+                  agentProgressMessage={agentProgressMessage}
+                  councilAgents={councilAgents}
+                  councilState={councilState}
+                  isLiveNDJSON={isLiveNDJSON}
+                  backend={currentBackend}
+                />
+              </Box>
+              {!expanded && items.slice(selectedIndex + 1, selectedIndex + 1 + Math.ceil(rows / 3)).map((item, index) => (
+                <Box key={item.id} marginTop={1}>
+                  <FindingSummary item={item} number={selectedIndex + index + 2} />
+                </Box>
+              ))}
+            </ScrollViewport>
+          )}
+        </Box>
+      )}
 
-      {confirmingFix && <ConfirmDialog fix={confirmingFix} />}
+      {modalMode === 'fix' && result && selectedItem && (
+        <ScrollViewport expanded>
+          <ApplyFix output={result} options={options} cause={cause} failure={selectedItem.failure} close={() => setModalMode('none')} finish={refreshAfterFix} />
+        </ScrollViewport>
+      )}
 
       {modalMode === 'namespace' && (
         <NamespaceModal
@@ -833,11 +822,19 @@ export function AnalyzeDashboard({
         </Box>
       )}
 
-      <Box marginTop={1}>
-        <Text dimColor>
-          [↑/↓] Navigate  [f] Fix  [e] Explain  [n] Namespace  [b] Backend  [r] Refresh  [Esc] Back  [q] Quit
-        </Text>
-      </Box>
+      {modalMode === 'none' && (
+        <Box flexDirection="column" flexShrink={0}>
+          {showKeys && <Shortcuts items={['c Council', 'n Namespace', 'b Backend', 'r Refresh', 'v Full view', 'PgUp/PgDn Page', 'Esc Back']} />}
+          <Shortcuts items={[
+            ...(expanded ? ['↑↓ Scroll', 'Esc Back'] : isLoading ? [] : isExplaining ? ['Enter Details']
+              : selectedItem ? ['↑↓ Select', 'e Explain', 'c Council', 'Enter Details'] : ['r Refresh']),
+            ...(selectedItem && !isLoading && !isExplaining ? [cause ? 'a Apply fix' : 'a Guided fix'] : []),
+            '? Keys', 'q Quit',
+          ]} />
+        </Box>
+      )}
     </Box>
   );
 }
+
+export const AnalyzeDashboard = withScreenRecovery('the findings', AnalyzeDashboardView);

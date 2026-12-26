@@ -25,6 +25,8 @@ const checkDeploymentReplicas = (deployment: k8s.V1Deployment): Failure[] => {
   const available = deployment.status?.availableReplicas ?? 0;
   const unavailable = deployment.status?.unavailableReplicas ?? 0;
 
+  const conditions=deployment.status?.conditions ?? [];
+  if (['Progressing','Available'].every(type=>conditions.some(x=>x.type===type && x.status==='True'))) return [];
   if (desired > available) {
     failures.push({
       text: `Deployment has ${available}/${desired} available replica${desired === 1 ? '' : 's'}`,
@@ -43,12 +45,19 @@ const checkDeploymentReplicas = (deployment: k8s.V1Deployment): Failure[] => {
 const checkDeploymentConditions = (deployment: k8s.V1Deployment): Failure[] => {
   const failures: Failure[] = [];
   for (const condition of deployment.status?.conditions ?? []) {
-    if (condition.type === 'Progressing' && condition.reason === 'ProgressDeadlineExceeded') {
+    if (condition.type === 'Progressing' && condition.status === 'False' && condition.reason === 'ProgressDeadlineExceeded') {
       failures.push({
         text: `Deployment rollout exceeded progress deadline${condition.message ? `: ${condition.message}` : ''}`,
       });
-    }
-    if (condition.status === 'False' && condition.message) {
+    } else if (condition.type === 'Progressing' && condition.status === 'False') {
+      const detail = [condition.reason, condition.message].filter(Boolean).join(' - ');
+      failures.push({
+        code: 'rollout-stalled',
+        text: 'Deployment rollout is not progressing' + (detail ? ': ' + detail : ''),
+      });
+    } else if (condition.type === 'ReplicaFailure' && condition.status === 'True') {
+      failures.push({text:'ReplicaFailure '+(condition.message ?? condition.reason ?? '')});
+    } else if (condition.type!=='ReplicaFailure' && condition.status === 'False' && condition.message) {
       failures.push({ text: `Deployment condition ${condition.type} is False: ${condition.message}` });
     }
   }
@@ -73,6 +82,7 @@ export const DeploymentAnalyzer: Analyzer = {
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const deployments = await listDeployments(context);
     return deployments.flatMap((deployment) => {
+      if (deployment.spec?.paused || (deployment.metadata?.generation ?? 0) > (deployment.status?.observedGeneration ?? 0)) return [];
       const errors = getDeploymentFailures(deployment);
       if (!errors.length) return [];
       return [{

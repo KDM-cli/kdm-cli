@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import { getCacheConfig } from '../config/store';
 import { createCacheProvider } from '../cache';
 import { logger } from '../utils/logger';
+import { cachedExplanation } from '../cache/explanation';
 
 /**
  * Creates a cache provider instance from the current config.
@@ -47,7 +48,7 @@ async function handleCacheGet(key: string): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    console.log(data);
+    console.log(cachedExplanation(data) ?? data);
   } catch (error) {
     logger.error(`Failed to read cache: ${(error as Error).message}`);
     process.exitCode = 1;
@@ -61,6 +62,11 @@ async function handleCacheGet(key: string): Promise<void> {
 async function handleCacheRemove(key: string): Promise<void> {
   try {
     const cache = getCache();
+    if (!(await cache.exists(key))) {
+      logger.warn(`Cache entry not found: ${key}`);
+      process.exitCode = 1;
+      return;
+    }
     await cache.remove(key);
     logger.success(`Removed cache entry: ${key}`);
   } catch (error) {

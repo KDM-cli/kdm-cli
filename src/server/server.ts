@@ -1,7 +1,8 @@
 import { runAnalysis } from '../analysis/analysis';
 import { registry } from '../analyzers';
 import { getConfig } from '../config/store';
-import type { AnalysisOptions } from '../analysis/types';
+import { adapterOptions } from '../analysis/adapter';
+import { ZodError } from 'zod';
 
 /** Options for starting the HTTP server. */
 export interface ServerOptions {
@@ -13,14 +14,7 @@ export interface ServerOptions {
   onRequest?: (info: { timestamp: string; method: string; path: string; status: number; responseTimeMs: number }) => void;
 }
 
-/** Simplified request body for the /analyze endpoint. */
-interface AnalyzeRequestBody {
-  filters?: string[];
-  namespace?: string;
-  explain?: boolean;
-  backend?: string;
-  output?: 'text' | 'json';
-}
+const PAYLOAD_TOO_LARGE = 'Payload Too Large';
 
 /**
  * Creates a minimal HTTP server that reuses the CLI analysis engine.
@@ -43,7 +37,7 @@ export const readBody = (req: any): Promise<string> =>
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_SIZE) {
-        reject(new Error('Payload Too Large'));
+        reject(new Error(PAYLOAD_TOO_LARGE));
         // Let the request complete its stream but ignore the rest,
         // so we don't close the socket abruptly resulting in UND_ERR_SOCKET
         req.pause();
@@ -88,20 +82,19 @@ export const handleHealth = (res: any): void => {
  * @param options Server configuration options.
  */
 export const handleAnalyze = async (req: any, res: any, options: ServerOptions): Promise<void> => {
+  let analysisOpts: ReturnType<typeof adapterOptions>;
   try {
     const raw = await readBody(req);
-    const body: AnalyzeRequestBody = raw ? JSON.parse(raw) : {};
-    const analysisOpts: AnalysisOptions = {
-      filters: body.filters ?? options.filter,
-      namespace: body.namespace,
-      explain: body.explain,
-      backend: body.backend ?? options.backend,
-      output: 'json',
-    };
-    const result = await runAnalysis(analysisOpts);
-    sendJson(res, 200, result);
+    analysisOpts = adapterOptions(raw ? JSON.parse(raw) : {}, { filters: options.filter, backend: options.backend });
   } catch (error) {
-    sendJson(res, 500, { error: (error as Error).message });
+    const message = error instanceof SyntaxError ? 'Invalid JSON body: ' + error.message : (error as Error).message;
+    sendJson(res, message === PAYLOAD_TOO_LARGE ? 413 : 400, { error: message });
+    return;
+  }
+  try {
+    sendJson(res, 200, await runAnalysis(analysisOpts));
+  } catch (error) {
+    sendJson(res, error instanceof ZodError ? 400 : 500, { error: (error as Error).message });
   }
 };
 
@@ -241,7 +234,8 @@ export async function createServer(options: ServerOptions): Promise<{ close: () 
     routeRequest(req, res, options);
   });
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
     // Explicitly bind to 127.0.0.1 to prevent network exposure
     server.listen(options.port, '127.0.0.1', () => {
       const address = server.address();

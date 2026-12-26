@@ -1,0 +1,17 @@
+name: Verify PR Labeler
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test label rules and PR selection with mocked GitHub calls
+        run: node --test .github/scripts/verify-labeler.cjs

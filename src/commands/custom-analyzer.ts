@@ -16,6 +16,25 @@ const getCustomAnalyzers = (): CustomAnalyzerConfig[] =>
   (getConfig() as any).customAnalyzers ?? [];
 
 /**
+ * Loads saved custom analyzers into the registry. Each command runs in a new
+ * process, so without this `kdm analyze -f <name>` cannot find them.
+ */
+export function registerSavedAnalyzers(): void {
+  let saved: CustomAnalyzerConfig[];
+  try {
+    saved = getCustomAnalyzers();
+  } catch {
+    return; // Commands that need the configuration report why it cannot be read.
+  }
+  if (!Array.isArray(saved)) return;
+  for (const config of saved) {
+    if (typeof config?.name === 'string' && config.name && !registry.has(config.name)) {
+      registry.register(createCustomAnalyzer(config));
+    }
+  }
+}
+
+/**
  * Persists custom analyzer configurations to the store.
  * @param analyzers Array of custom analyzer configs.
  */
@@ -29,6 +48,11 @@ const saveCustomAnalyzers = (analyzers: CustomAnalyzerConfig[]): void => {
  * @param options CLI parsed options.
  */
 async function handleAdd(name: string, options: any): Promise<void> {
+  if (registry.isBuiltIn(name)) {
+    logger.error(`Custom analyzer '${name}' conflicts with a built-in analyzer`);
+    process.exitCode = 1;
+    return;
+  }
   const existing = getCustomAnalyzers();
   if (existing.find((a) => a.name === name)) {
     logger.error(`Custom analyzer '${name}' already exists`);
@@ -84,6 +108,7 @@ async function handleRemove(name: string): Promise<void> {
     return;
   }
   saveCustomAnalyzers(filtered);
+  registry.unregister(name);
   logger.success(`Custom analyzer '${name}' removed`);
 }
 
@@ -114,6 +139,7 @@ export const registerCustomAnalyzerCommand = (program: Command) => {
             },
             onRemove: (name) => {
               saveCustomAnalyzers(getCustomAnalyzers().filter((analyzer) => analyzer.name !== name));
+              registry.unregister(name);
             },
           }),
         );

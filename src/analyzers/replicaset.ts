@@ -25,8 +25,8 @@ const checkReplicaSetReplicas = (rs: k8s.V1ReplicaSet): Failure[] => {
 const checkReplicaSetConditions = (rs: k8s.V1ReplicaSet): Failure[] => {
   const failures: Failure[] = [];
   for (const cond of rs.status?.conditions ?? []) {
-    if (cond.status === 'False' && cond.message) {
-      failures.push({ text: `ReplicaSet condition ${cond.type} is False: ${cond.message}` });
+    if (cond.type === 'ReplicaFailure' && cond.status === 'True') {
+      failures.push({ text: `ReplicaSet condition ${cond.type} is True: ${cond.message ?? cond.reason ?? 'FailedCreate'}` });
     }
   }
   return failures;

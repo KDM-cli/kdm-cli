@@ -1,8 +1,14 @@
+import { DEFAULT_MODELS } from '../ai/models';
+import { listStart } from './list-window';
+import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
+import { withScreenRecovery } from './components/ScreenBoundary';
 import React, { useState } from 'react';
-import { Box, Text, useInput, useApp } from 'ink';
+import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import { getAIConfig, setAIConfig } from '../config/store';
 import { type AIProviderConfig } from '../config/schema';
 import { triggerBack, triggerExit } from './navigation-utils';
+import { Confirm } from './components/Confirm';
+import { KeyHint } from './components/KeyHint';
 
 const VALID_BACKENDS = [
   'openai',
@@ -21,20 +27,6 @@ const VALID_BACKENDS = [
   'oci-genai',
 ];
 
-const DEFAULT_MODELS: Record<string, string> = {
-  openai: 'gpt-4o',
-  anthropic: 'claude-3-5-sonnet-latest',
-  ollama: 'llama3.1',
-  'azure-openai': 'gpt-4',
-  cohere: 'command-r-plus',
-  'google-gemini': 'gemini-pro',
-  'google-vertex': 'gemini-pro',
-  'amazon-bedrock': 'anthropic.claude-v2',
-  huggingface: 'mistralai/Mixtral-8x7B-Instruct-v0.1',
-  groq: 'llama3-70b-8192',
-  'ibm-watsonx': 'ibm/granite-13b-instruct-v2',
-  'oci-genai': 'cohere.command-r-plus',
-};
 
 const PROVIDER_NAMES: Record<string, string> = {
   openai: 'OpenAI',
@@ -59,7 +51,7 @@ const parseTemperature = (value: string): number | null => {
   const trimmed = value.trim();
   if (!trimmed) return null;
   const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : null;
+  return parsed >= 0 && parsed <= 2 ? parsed : null;
 };
 
 // --- Child Components to Reduce Main Component Complexity ---
@@ -83,30 +75,28 @@ const ProviderList = ({
   successMsg,
   getStatusDisplay,
 }: ProviderListProps) => {
+  const { rows, columns } = useWindowSize();
+  const limit = Math.max(1, rows - 9);
+  const start = listStart(selectedIndex, VALID_BACKENDS.length, limit);
+  const showModel = columns >= 56;
+  const modelWidth = Math.min(40, columns - 42);
   return (
     <Box flexDirection="column">
-      <Text bold color="cyan">
-        AI Provider Manager
-      </Text>
-      <Text dimColor>
-        ─────────────────────────────────────────────────────────────
-      </Text>
-
+      <ScreenTitle title="AI Provider Manager" context={`${selectedIndex + 1}/${VALID_BACKENDS.length}`} />
       {/* Table Header */}
       <Box flexDirection="row" marginBottom={1}>
         <Box width={20}>
           <Text bold>Provider</Text>
         </Box>
-        <Box width={30}>
-          <Text bold>Model</Text>
-        </Box>
+        {showModel && <Box width={modelWidth}><Text bold>Model</Text></Box>}
         <Box width={20}>
           <Text bold>Status</Text>
         </Box>
       </Box>
 
       {/* Table Body */}
-      {VALID_BACKENDS.map((backend, index) => {
+      {VALID_BACKENDS.slice(start, start + limit).map((backend, offset) => {
+        const index = start + offset;
         const isSelected = index === selectedIndex;
         const provName = PROVIDER_NAMES[backend] || backend;
         const provConfig = currentProviders.find((p) => p.name.toLowerCase() === backend.toLowerCase());
@@ -115,41 +105,25 @@ const ProviderList = ({
         return (
           <Box key={backend} flexDirection="row">
             <Box width={20}>
-              <Text color={isSelected ? 'yellow' : undefined} bold={isSelected}>
+              <Text wrap="truncate-end" color={isSelected ? 'cyan' : undefined} bold={isSelected}>
                 {isSelected ? '> ' : '  '}
                 {provName}
               </Text>
             </Box>
-            <Box width={30}>
-              <Text color={isSelected ? 'yellow' : undefined}>{modelDisplay}</Text>
-            </Box>
+            {showModel && <Box width={modelWidth}>
+              <Text wrap="truncate-end" color={isSelected ? 'cyan' : undefined}>{modelDisplay}</Text>
+            </Box>}
             <Box width={20}>{getStatusDisplay(backend)}</Box>
           </Box>
         );
       })}
 
-      <Text dimColor>
-        ─────────────────────────────────────────────────────────────
-      </Text>
+
 
       {/* Footer / Shortcut Panel */}
       {mode === 'list' && (
         <Box flexDirection="column">
-          <Box flexDirection="row">
-            <Text bold>[A]</Text>
-            <Text> Add  </Text>
-            <Text bold>[E]</Text>
-            <Text> Edit  </Text>
-            <Text bold>[D]</Text>
-            <Text> Set Default  </Text>
-            <Text bold>[R]</Text>
-            <Text> Remove  </Text>
-            <Text bold>[Esc/B]</Text>
-            <Text> Back  </Text>
-            <Text bold>[Q]</Text>
-            <Text> Quit</Text>
-          </Box>
-
+          <Shortcuts items={['↑↓ Select', 'a Add', 'e Edit', 'd Set default', 'r Remove', 'Esc Back', 'q Quit']} />
           {/* Messages */}
           {errorMsg && (
             <Box marginTop={1}>
@@ -194,12 +168,13 @@ const WizardForm = ({ title, steps, activeStep, errorMsg }: WizardFormProps) => 
     >
       <Box marginBottom={1}>
         <Text bold color="yellow">
-          ┌─ {title} ────────────────────────────────────────┐
+          {title}
         </Text>
       </Box>
 
       {steps.map((step, idx) => {
         const isActive = idx === activeStep;
+        if (!isActive) return null;
         return (
           <Box key={idx} flexDirection="row" marginBottom={idx === steps.length - 1 ? 1 : 0}>
             <Text color={isActive ? 'cyan' : undefined} bold={isActive}>
@@ -218,35 +193,7 @@ const WizardForm = ({ title, steps, activeStep, errorMsg }: WizardFormProps) => 
         </Box>
       )}
 
-      <Text dimColor>
-        [ENTER] Next/Submit   [ESC] Back   [↑/↓] Change fields
-      </Text>
-    </Box>
-  );
-};
-
-interface RemoveConfirmProps {
-  selectedProviderName: string;
-}
-
-const RemoveConfirm = ({ selectedProviderName }: RemoveConfirmProps) => {
-  return (
-    <Box
-      borderStyle="round"
-      borderColor="red"
-      flexDirection="column"
-      padding={1}
-      marginTop={1}
-    >
-      <Box marginBottom={1}>
-        <Text bold color="red">
-          Are you sure you want to remove "{selectedProviderName}"?
-        </Text>
-      </Box>
-      <Text>
-        Press <Text bold color="green">[Y]</Text> to confirm, or{' '}
-        <Text bold color="red">[N]</Text> (or Esc) to go Back.
-      </Text>
+      <KeyHint keys={[{ key: 'Enter', label: 'Next/Submit' }, { key: 'Esc', label: 'Back' }, { key: '↑↓', label: 'Change fields' }]} />
     </Box>
   );
 };
@@ -258,7 +205,7 @@ export interface AuthDashboardProps {
   onExit?: () => void;
 }
 
-export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => {
+const AuthDashboardView: React.FC<AuthDashboardProps> = ({ onBack, onExit }) => {
   const { exit } = useApp();
   const [config, setConfig] = useState(() => getAIConfig());
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -273,6 +220,8 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
     model: '',
     apiKey: '',
     temp: '0.7',
+    baseUrl: '',
+    customHeaders: '{}',
   });
 
   const selectedBackend = VALID_BACKENDS[selectedIndex];
@@ -334,7 +283,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
   };
 
   const handleAddReturn = () => {
-    if (wizardStep < 3) {
+    if (wizardStep < 5) {
       if (wizardStep === 0) {
         const prov = wizardValues.provider.trim().toLowerCase();
         if (!VALID_BACKENDS.includes(prov)) {
@@ -361,9 +310,20 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       return;
     }
 
+    let customHeaders: Record<string, string>;
+    try {
+      const parsed: unknown = JSON.parse(wizardValues.customHeaders || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          Object.values(parsed).some((value) => typeof value !== 'string')) throw new Error();
+      customHeaders = parsed as Record<string, string>;
+    } catch {
+      setErrorMsg('Custom headers must be a JSON object with string values.');
+      return;
+    }
+
     const tempFloat = parseTemperature(wizardValues.temp);
     if (tempFloat === null) {
-      setErrorMsg('Temperature must be a valid number.');
+      setErrorMsg('Temperature must be a number from 0 to 2.');
       return;
     }
 
@@ -372,6 +332,8 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       model: wizardValues.model.trim() || DEFAULT_MODELS[prov] || 'default',
       password: wizardValues.apiKey.trim() || undefined,
       temperature: tempFloat,
+      baseUrl: wizardValues.baseUrl.trim() || undefined,
+      customHeaders,
     };
 
     const newProviders = [...currentProviders, newProvider];
@@ -380,21 +342,42 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       defaultProvider: config.defaultProvider || prov,
     };
 
-    setAIConfig(newConfig);
-    setConfig(newConfig);
+    if (!persist(newConfig)) return;
     setSuccessMsg(`Successfully added AI provider "${PROVIDER_NAMES[prov] || prov}".`);
     setMode('list');
   };
 
+  function persist(nextConfig: typeof config) {
+    try {
+      setAIConfig(nextConfig);
+      setConfig(nextConfig);
+      return true;
+    } catch {
+      setErrorMsg('Could not save provider settings. Check configuration permissions and retry.');
+      return false;
+    }
+  }
+
   const handleEditReturn = () => {
-    if (wizardStep < 2) {
+    if (wizardStep < 4) {
       setWizardStep((prev) => prev + 1);
       return;
     }
 
     const tempFloat = parseTemperature(wizardValues.temp);
     if (tempFloat === null) {
-      setErrorMsg('Temperature must be a valid number.');
+      setErrorMsg('Temperature must be a number from 0 to 2.');
+      return;
+    }
+
+    let customHeaders: Record<string, string> | undefined;
+    try {
+      const parsed: unknown = JSON.parse(wizardValues.customHeaders || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          Object.values(parsed).some((value) => typeof value !== 'string')) throw new Error();
+      customHeaders = parsed as Record<string, string>;
+    } catch {
+      setErrorMsg('Custom headers must be a JSON object with string values.');
       return;
     }
 
@@ -405,6 +388,8 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
           model: wizardValues.model.trim() || p.model,
           password: wizardValues.apiKey.trim() ? wizardValues.apiKey.trim() : p.password,
           temperature: tempFloat,
+          baseUrl: wizardValues.baseUrl.trim() || undefined,
+          customHeaders,
         };
       }
       return p;
@@ -415,19 +400,24 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       providers: updatedProviders,
     };
 
-    setAIConfig(newConfig);
-    setConfig(newConfig);
+    if (!persist(newConfig)) return;
     setSuccessMsg(`Successfully updated AI provider "${selectedProviderName}".`);
     setMode('list');
   };
 
   const selectAddProvider = () => {
+    if (selectedConfig) {
+      setErrorMsg(`Provider "${selectedProviderName}" is already configured. Use edit (E) instead.`);
+      return;
+    }
     const defaultModel = DEFAULT_MODELS[selectedBackend] || 'default';
     setWizardValues({
       provider: selectedBackend,
       model: defaultModel,
       apiKey: '',
       temp: '0.7',
+      baseUrl: '',
+      customHeaders: '{}',
     });
     setWizardStep(0);
     setMode('add');
@@ -443,6 +433,8 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       model: selectedConfig.model || '',
       apiKey: '',
       temp: selectedConfig.temperature !== undefined ? String(selectedConfig.temperature) : '0.7',
+      baseUrl: selectedConfig.baseUrl ?? '',
+      customHeaders: JSON.stringify(selectedConfig.customHeaders ?? {}),
     });
     setWizardStep(0);
     setMode('edit');
@@ -454,8 +446,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       return;
     }
     const newConfig = { ...config, defaultProvider: selectedBackend };
-    setAIConfig(newConfig);
-    setConfig(newConfig);
+    if (!persist(newConfig)) return;
     setSuccessMsg(`Successfully set default AI provider to "${selectedProviderName}".`);
   };
 
@@ -514,7 +505,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       return;
     }
     if (key.downArrow) {
-      setWizardStep((prev) => Math.min(3, prev + 1));
+      setWizardStep((prev) => Math.min(5, prev + 1));
       return;
     }
 
@@ -523,7 +514,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       return;
     }
 
-    handleTyping({ input, key, fields: ['provider', 'model', 'apiKey', 'temp'], activeStep: wizardStep });
+    handleTyping({ input, key, fields: ['provider', 'model', 'apiKey', 'temp', 'baseUrl', 'customHeaders'], activeStep: wizardStep });
   };
 
   const handleEditInput = ({ input, key }: { input: string; key: any }) => {
@@ -537,7 +528,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       return;
     }
     if (key.downArrow) {
-      setWizardStep((prev) => Math.min(2, prev + 1));
+      setWizardStep((prev) => Math.min(4, prev + 1));
       return;
     }
 
@@ -546,32 +537,26 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       return;
     }
 
-    handleTyping({ input, key, fields: ['model', 'apiKey', 'temp'], activeStep: wizardStep });
+    handleTyping({ input, key, fields: ['model', 'apiKey', 'temp', 'baseUrl', 'customHeaders'], activeStep: wizardStep });
   };
 
-  const handleRemoveConfirmInput = ({ input, key }: { input: string; key: any }) => {
-    const lowerInput = input.toLowerCase();
-    if (lowerInput === 'y') {
-      const newProviders = currentProviders.filter(
-        (p) => p.name.toLowerCase() !== selectedBackend.toLowerCase()
-      );
-      let newDefault = config.defaultProvider;
-      if (config.defaultProvider?.toLowerCase() === selectedBackend.toLowerCase()) {
-        newDefault = newProviders.length > 0 ? newProviders[0].name : undefined;
-      }
-
-      const newConfig = {
-        providers: newProviders,
-        defaultProvider: newDefault,
-      };
-
-      setAIConfig(newConfig);
-      setConfig(newConfig);
-      setSuccessMsg(`Successfully removed AI provider "${selectedProviderName}".`);
-      setMode('list');
-    } else if (lowerInput === 'n' || key.escape) {
-      setMode('list');
+  const removeProvider = () => {
+    const newProviders = currentProviders.filter(
+      (p) => p.name.toLowerCase() !== selectedBackend.toLowerCase()
+    );
+    let newDefault = config.defaultProvider;
+    if (config.defaultProvider?.toLowerCase() === selectedBackend.toLowerCase()) {
+      newDefault = newProviders.length > 0 ? newProviders[0].name : undefined;
     }
+
+    const newConfig = {
+      providers: newProviders,
+      defaultProvider: newDefault,
+    };
+
+    if (!persist(newConfig)) { setMode('list'); return; }
+    setSuccessMsg(`Successfully removed AI provider "${selectedProviderName}".`);
+    setMode('list');
   };
 
   useInput((input, key) => {
@@ -583,14 +568,12 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       handleAddInput(args);
     } else if (mode === 'edit') {
       handleEditInput(args);
-    } else if (mode === 'remove-confirm') {
-      handleRemoveConfirmInput(args);
     }
-  });
+  }, { isActive: mode !== 'remove-confirm' });
 
   return (
-    <Box flexDirection="column" padding={1} width={80}>
-      <ProviderList
+    <Box flexDirection="column" paddingX={1}>
+      {mode === 'list' && <ProviderList
         selectedIndex={selectedIndex}
         currentProviders={currentProviders}
         config={config}
@@ -598,7 +581,7 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
         errorMsg={errorMsg}
         successMsg={successMsg}
         getStatusDisplay={getStatusDisplay}
-      />
+      />}
 
       {/* Overlays */}
       {mode === 'add' && (
@@ -609,6 +592,8 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
             { label: 'Model:     ', value: wizardValues.model },
             { label: 'API Key:   ', value: '*'.repeat(wizardValues.apiKey.length) },
             { label: 'Temp:      ', value: wizardValues.temp },
+            { label: 'Base URL:  ', value: wizardValues.baseUrl || '(provider default)' },
+            { label: 'Headers:   ', value: wizardValues.customHeaders },
           ]}
           activeStep={wizardStep}
           errorMsg={errorMsg}
@@ -627,6 +612,8 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
                 : '(leave empty to keep existing)',
             },
             { label: 'Temp:      ', value: wizardValues.temp },
+            { label: 'Base URL:  ', value: wizardValues.baseUrl || '(provider default)' },
+            { label: 'Headers:   ', value: wizardValues.customHeaders },
           ]}
           activeStep={wizardStep}
           errorMsg={errorMsg}
@@ -634,8 +621,10 @@ export const AuthDashboard: React.FC<AuthDashboardProps> = ({ onBack, onExit }) 
       )}
 
       {mode === 'remove-confirm' && (
-        <RemoveConfirm selectedProviderName={selectedProviderName} />
+        <Confirm message={`Remove ${selectedProviderName}?`} onConfirm={removeProvider} onCancel={() => setMode('list')} />
       )}
     </Box>
   );
 };
+
+export const AuthDashboard = withScreenRecovery('provider settings', AuthDashboardView);

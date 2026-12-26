@@ -23,8 +23,8 @@ const readlineInput = (question: string): Promise<string> => {
       resolve('');
     });
     rl.question(question, (answer) => {
-      rl.close();
       resolve(answer.trim());
+      rl.close();
     });
   });
 };
@@ -245,6 +245,7 @@ const handleConfigSetup = async (): Promise<void> => {
     await handlers[choice]();
   } catch (error) {
     console.error(`✖ ${(error as Error).message}`);
+    process.exitCode = 1;
   }
 };
 
@@ -265,8 +266,8 @@ const registerConfigSetCommand = (config: Command) => {
     .description('Set a configuration value')
     .action((key, value) => {
       try {
-        checkDeprecation(key);
         const finalValue = parseConfigValue(key, value);
+        checkDeprecation(key);
         setConfig(key as any, finalValue);
         console.log(chalk.green(`✓ Set ${key} to ${finalValue}`));
       } catch (error) {
@@ -335,15 +336,53 @@ const checkDeprecation = (key: string) => {
   }
 };
 
-const parseConfigValue = (key: string, value: string): string | number => {
-  if (key === 'alert_cooldown' || key === 'email_port') {
-    const parsed = Number.parseInt(value, 10);
-    if (Number.isNaN(parsed)) {
-      throw new Error(`Invalid numeric value for "${key}"`);
-    }
-    return parsed;
+const parseNumericConfigValue = (key: string, value: string): number => {
+  // parseInt would accept "30s" or "5.9" and store something else.
+  const parsed = Number(value);
+  if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(parsed)) {
+    throw new Error(`Invalid numeric value for "${key}". Expected a whole number of 0 or more.`);
   }
-  return value;
+  return parsed;
+};
+
+const parsePortConfigValue = (key: string, value: string): number => {
+  const port = parseNumericConfigValue(key, value);
+  if (port < 1 || port > 65535) throw new Error(`Invalid value for "${key}". Expected a port from 1 to 65535.`);
+  return port;
+};
+
+const NOTIFICATION_SERVICES = ['discord', 'email', 'none'];
+const parseServiceConfigValue = (key: string, value: string): string => {
+  const service = value.trim().toLowerCase();
+  if (!NOTIFICATION_SERVICES.includes(service)) {
+    throw new Error(`Invalid value for "${key}". Expected one of: ${NOTIFICATION_SERVICES.join(', ')}.`);
+  }
+  return service;
+};
+
+const parseBooleanConfigValue = (key: string, value: string): boolean => {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  throw new Error(`Invalid boolean value for "${key}". Expected "true" or "false".`);
+};
+
+const VALUE_PARSERS: Record<string, (key: string, value: string) => string | number | boolean> = {
+  notification_service: parseServiceConfigValue,
+  discord_webhook: (_key, value) => value,
+  email_host: (_key, value) => value,
+  email_port: parsePortConfigValue,
+  email_user: (_key, value) => value,
+  email_to: (_key, value) => value,
+  alert_cooldown: parseNumericConfigValue,
+  multi_agent: parseBooleanConfigValue,
+};
+
+const parseConfigValue = (key: string, value: string): string | number | boolean => {
+  if (!Object.hasOwn(VALUE_PARSERS, key)) {
+    throw new Error(`Unknown configuration key "${key}". Valid keys: ${Object.keys(VALUE_PARSERS).join(', ')}.`);
+  }
+  return VALUE_PARSERS[key](key, value);
 };
 
 const printDiscordWebhookGuide = () => {

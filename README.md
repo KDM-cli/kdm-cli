@@ -43,19 +43,21 @@ Unlike tools that focus on a single runtime ([k9s] for Kubernetes or [lazydocker
 
 | Feature | Description |
 |---------|-------------|
-| **Auto-Detection** | Automatically discovers Docker containers and Kubernetes pods in your environment |
-| **Unified Runner View** | Combined table of Docker and Kubernetes workloads in a single command |
-| **Health Monitoring** | Color-coded health status with watch mode for continuous polling |
-| **Live Dashboard** | Real-time Ink-based TUI that refreshes every 3 seconds |
-| **Log Fetching** | Retrieve logs from containers or pods with automatic Docker-to-Kubernetes fallback |
-| **Alert Notifications** | Send alerts via Discord webhook or email SMTP on failures |
-| **Minikube Support** | Check Minikube profile status and connectivity |
-| **AI Diagnostics** | Scan cluster workload configuration errors (`kdm analyze`) with AI explanations (`--explain`) |
-| **AI Providers** | Multi-backend credentials (`kdm auth`) supporting OpenAI, Anthropic, Gemini, WatsonX, Ollama, etc. |
-| **Local Cache** | Cache system (`kdm cache`) to save AI explanation API tokens and reduce network latency |
-| **Dynamic Filters** | Customize default active analyzers list (`kdm filters`) |
-| **Custom Analyzers** | Run scripts or webhooks (`kdm custom-analyzer`) to analyze CustomResourceDefinitions (e.g. KEDA, Kyverno) |
-| **MCP & HTTP Server** | Run KDM as a REST API or Model Context Protocol (MCP) server (`kdm serve`) for agent integrations |
+| **Auto-Detection** | Automatically discovers Docker containers, Kubernetes pods, and Minikube status |
+| **Interactive AI Copilot** | 4-tab terminal shell (`kdm copilot`) with live `/pods`, `/containers`, `/analyze`, `/investigate`, `/diff`, and `/health` slash commands |
+| **Unified Runner View** | Combined table of Docker and Kubernetes workloads (`kdm show runners`) |
+| **Health Monitoring** | Color-coded CPU, memory, pod, and container health with continuous watch mode (`kdm health`) |
+| **Live Watch Dashboard** | Real-time Ink TUI (`kdm watch`) with log snapshots (`l`), Copilot launch (`t`), AI diagnosis (`a`), and safe restarts (`r`) |
+| **Log Fetching** | Searchable, live-streaming logs (`kdm logs`) with Docker-to-Kubernetes fallback |
+| **Multi-Agent SRE** | Optional Python + Ollama council (`kdm analyze --multi-agent`) backed by a 4-tier Graceful Degradation Ladder |
+| **AI Diagnostics** | Scan **24** built-in Kubernetes analyzers plus `KEDA`, `Kyverno`, and `Prometheus` integrations (`kdm analyze`) |
+| **Codebase Investigator** | Correlates live cluster symptoms (OOMs, JVM `-Xmx` heap limits, missing `secretKeyRef` keys) with local YAML manifests and code |
+| **Safe Remediation** | Declarative Zod-validated K8s/Docker tools guarded by explicit `[y/N]` confirmation (`SafetyPrompt`) and parameterized `execFile` auditing |
+| **AI Providers** | Configure **14** AI backends (`kdm auth`) including OpenAI, Anthropic, Google Gemini (`@google/genai`), Vertex, Ollama, Bedrock, Groq, WatsonX, and OCI GenAI |
+| **Local Cache** | SHA-256 local explanation cache (`kdm cache`) to save API tokens and reduce latency |
+| **Dynamic Filters & CRDs** | Customize active filters (`kdm filters`) or add external script/webhook analyzers (`kdm custom-analyzer`) |
+| **MCP & HTTP Server** | Localhost REST API or JSON-RPC 2.0 Model Context Protocol (MCP) stdio server (`kdm serve`) |
+| **Alert Notifications** | Send failure alerts via Discord webhook or email SMTP (`kdm config setup`) |
 
 ---
 
@@ -68,6 +70,10 @@ Unlike tools that focus on a single runtime ([k9s] for Kubernetes or [lazydocker
 ```bash
 npm install -g kdm-cli
 ```
+
+When a newer version is available, the `kdm` home screen offers it. Press `i` to review it and `y` to install it and restart. KDM can only update a global npm installation, and restores the previous version if the new one does not start.
+
+Set `KDM_NO_UPDATE=1` to disable version checks.
 
 ### Run Directly
 
@@ -91,7 +97,7 @@ npx kdm
 
 **Requirements:**
 
-- [Node.js](https://nodejs.org) >= 20
+- [Node.js](https://nodejs.org) 22.18+ within 22.x, or 24+
 - Docker daemon (for container features)
 - Kubernetes cluster or [Minikube](https://minikube.sigs.k8s.io) (for pod features)
 
@@ -113,6 +119,10 @@ Kubernetes:  ✔ CONNECTED  (5 running)
 Minikube:    ✔ RUNNING
 ```
 
+![KDM Quick Start Demo](docs/assets/demos/01-quickstart-home.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/01-quickstart-home.mp4)</sub>
+
 ---
 
 ## Usage
@@ -128,6 +138,10 @@ kdm show containers    # Docker containers only
 kdm show minikube      # Minikube profile status
 ```
 
+![KDM Show Workloads Demo](docs/assets/demos/02-show-workloads.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/02-show-workloads.mp4)</sub>
+
 ### Health Status
 
 Check and monitor the health of your workloads with color-coded output.
@@ -140,47 +154,158 @@ kdm health all -w       # Watch mode: auto-refresh every 5 seconds
 kdm health pods -w -i 2  # Watch mode: refresh every 2 seconds
 ```
 
+![KDM Health Status Demo](docs/assets/demos/03-health-status.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/03-health-status.mp4)</sub>
+
 ### Live Dashboard
 
 Monitor all workloads in real time with an interactive terminal dashboard.
 
 ```bash
-kdm watch               # Opens Ink-based live dashboard (Ctrl+C to exit)
+kdm watch               # Opens Ink-based live dashboard (t: Copilot, a: AI diagnose, l: logs, r: restart, Ctrl+C: exit)
 ```
+
+![KDM Live Watch Dashboard Demo](docs/assets/demos/04-live-watch.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/04-live-watch.mp4)</sub>
+
+### Interactive AI Copilot
+
+Launch a 4-tab terminal AI Copilot (`Monitor`, `Agents`, `Diffs`, `Settings`) wired directly to live cluster tools and codebase investigation.
+
+```bash
+kdm copilot                     # Opens Copilot shell on tab 1 (Monitor)
+kdm copilot checkout-api -t 2   # Pre-scope to a workload and open Agents tab
+```
+
+Inside Copilot, run live slash commands including `/pods [-n <namespace>]`, `/containers`, `/watch`, `/analyze [pod-name]`, `/investigate`, `/diff`, `/health`, `/help`, `/clear`, and `/quit`.
+
+![KDM Interactive AI Copilot Demo](docs/assets/demos/05-ai-copilot.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/05-ai-copilot.mp4)</sub>
 
 ### Log Fetching
 
-Retrieve the last 100 lines of logs from a container or pod. Docker is tried first; Kubernetes is used as a fallback.
+Retrieve and search live container or pod logs. Docker is tried first; Kubernetes is used as a fallback.
 
 ```bash
-kdm logs <name>         # Container name/ID prefix or pod name
+kdm logs                # Interactive searchable resource picker and log viewer
+kdm logs <name>         # Open logs directly for container or pod name
 ```
+
+![KDM Log Fetching Demo](docs/assets/demos/06-log-fetching.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/06-log-fetching.mp4)</sub>
 
 ### Diagnostics & AI Analysis
 
-Scan your Kubernetes cluster for common workload issues (mismatched replicas, crashing containers, invalid Gateway routes, etc.) and get AI-powered troubleshooting advice in plain English.
+Scan your Kubernetes cluster across **24 built-in analyzers** (plus `KEDA`, `Kyverno`, `Prometheus`, and custom analyzers) for workload issues and get AI-powered troubleshooting advice or multi-agent root-cause synthesis.
 
 ```bash
-kdm analyze                          # Run cluster diagnostics and output color-coded report
-kdm analyze -n default               # Analyze resources in the 'default' namespace only
-kdm analyze --explain                # Run diagnostics and fetch AI explanation
-kdm analyze --explain --backend ollama # Force specific active AI backend provider
-kdm analyze --explain --anonymize    # Anonymize resource names in prompt to protect sensitive data
-kdm analyze --output json            # Output results in structured JSON format
+kdm analyze                                            # Interactive AnalyzeDashboard in TTY / report in non-TTY
+kdm analyze -n default                                 # Analyze resources in the 'default' namespace only
+kdm analyze --multi-agent                              # Request council explanations for findings
+kdm analyze deployment/checkout-api --multi-agent      # Target specific workload for multi-agent root-cause triaging
+kdm analyze --multi-agent --council-timeout 180000     # Override Python council timeout (ms)
+kdm analyze --explain                                  # Explain findings using the configured engine
+kdm analyze --explain --backend google-gemini          # Force specific AI backend provider
+kdm analyze --explain --anonymize --export-audit report.md # Redacted incident report export
+kdm analyze --output json                              # Output results in structured JSON format
 ```
+
+![KDM Diagnostics & AI Analysis Demo](docs/assets/demos/07-diagnostics-ai.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/07-diagnostics-ai.mp4)</sub>
+
+### Multi-Agent SRE Architecture (`--multi-agent`)
+
+Use `kdm analyze --profile core` to select 14 core Kubernetes checks for one run. Use `--profile default` for the original five checks. The optional `optional-crds` and `integrations` profiles cover admission policy, DRA, Karpenter, OLM, KEDA, Kyverno and Prometheus. Omitting the flag restores the saved filter selection.
+
+Plain scans run the selected analyzers without starting AI or Python. A named workload scan resolves the root first and follows supported owner relationships by UID. For example, a Deployment scan can report failures on its differently named Pods.
+
+For namespace-wide workload diagnostics, run `kdm analyze -n demo --profile core`. KDM links Pods to observed controllers by namespace, kind, name and UID. If both Deployment and Pod checks find problems and the ownership link is missing, the default scan also reads ReplicaSets to connect them. The report shows one related symptom and includes up to three distinct visible examples in explanations. JSON `results[].relatedFindingIds` links these examples to individual findings without changing counts.
+
+Use `--explain` to request explanations. An explicit `--backend` selects that provider directly, including Ollama. The `--multi-agent` flag requests council explanations and takes precedence over the provider preference. Stored and environment council preferences only apply when explanation is requested. Council suggestions are advisory. KDM never runs model-generated commands. If a provider returns HTTP 429 during batch explanation, KDM checks the cache and falls back to local diagnostics for the rest of that scan. The next scan can contact the provider again.
+
+Run `kdm analyze --multi-agent` to watch the council in an interactive terminal. Press **c** on a finding to investigate just its resource with the local council. The live view shows specialist reports as they arrive, followed by the lead review. A conclusive local rule can finish the diagnosis before specialists start. Narrow terminals switch to a compact list. JSON output stays free of progress messages.
+
+### Review and apply a fix
+
+In the interactive analyzer, select a finding and press **a**. KDM checks the Pod and owner in the original context. For a supported issue, edit the proposed memory limit, enter a trusted image with a tag or digest, or supply the correct HTTP readiness path or port. The memory suggestion doubles the current limit. Check node capacity and application usage first. An image pull error may also mean the registry needs credentials.
+
+Press **Enter** for a Kubernetes server dry run. Review the context, namespace, target, container and exact field change. Press **y** to patch the live cluster or **n** or **Esc** to cancel. Template changes affect all replicas of a Deployment, StatefulSet or DaemonSet. Standalone Pods support image changes only. Other cases require manual review. Your Kubernetes identity needs read access to the resources and patch permission on the target.
+
+KDM rechecks the target and uses a conditional JSON Patch. It waits up to 90 seconds for rollout readiness, checks the workload and its Pods again, and refreshes the dashboard. A named Pod or ReplicaSet view follows its controller across replacement. **Resolved** requires a healthy rollout and complete checks. A timeout or failed check leaves the change in place and the outcome unverified. Press **r** to scan again.
+
+JSON reports include `findings`, `evidence` and the existing `results`. Match a finding's `evidenceIds` to evidence records to see the observed resource, source, time interval and collection outcome. Custom analyzer assertions are marked `analyzerReported`. A standalone scan without a resolved cluster uses `unverified` for its cluster identity.
+
+Scans check API discovery and share reads within one run. The defaults allow 1,000 API calls, 15 seconds per call, 120 seconds per scan, 64 KiB per container log, 16 MiB of report evidence and 256 MiB of resources held in memory. Denied reads and truncation reduce coverage.
+
+JSON reports include `mode` and `coverage.status`. Check coverage before interpreting the workload count. A partial, failed or cancelled scan can have zero findings and still return the legacy status `ProblemDetected`. Noninteractive scans exit with 0 for complete coverage, 1 for partial or failed collection and 130 for cancellation.
+
+#### CLI Flags & Configuration Options
+
+| Option | Method | Description |
+|--------|--------|-------------|
+| `--multi-agent` | CLI Flag | Enables Multi-Agent Council for `kdm analyze` |
+| `--model <model>` | CLI Flag | Overrides model (e.g. `llama3.1`, `qwen2.5-coder`, `gemini-3.8-flash`) |
+| `--council-timeout <ms>` | CLI Flag | Overrides Python council timeout in milliseconds (default `120000`) |
+| `--export-audit <path>` | CLI Flag | Exports redacted Markdown or JSON incident audit report |
+| `multi_agent: true` | Config Store | Prefer council when explaining findings |
+| `KDM_MULTI_AGENT=true` | Environment | Prefer council for explained scans in this environment |
+
+#### Council fallback
+
+For an explicit council scan, Node sends the visible findings and brokers reads of their retained evidence. Python evaluates structured rules before loading Ollama. Unresolved incidents use the selected Ollama endpoint, bounded specialist investigations and a validator. Reports cite the original observation IDs. If the council fails, the scan keeps its findings and labels the local heuristic or raw-summary fallback.
+
+### Reviewed fixes in Analyze
+
+In the `kdm analyze` dashboard, press `a` on a finding tied to a live Kubernetes resource. KDM suggests a value when it knows one and otherwise asks for it, checks the exact change with a server dry run, and writes only after you press `y`. It can correct images, memory limits, readiness probes, resource requests, commands and environment variables, create a missing Secret or ConfigMap, or change one field such as `spec.selector.app=web`.
+
+Standalone Pods cannot be edited in place for most fields. KDM warns you, then deletes and recreates the Pod.
+
+### Approved Deployment remediation
+
+`kdm remediate` is an opt-in terminal workflow requiring Python 3 and kubectl. Use it when a Deployment is deliberately paused, has pending replica updates, and the operator has decided to continue the rollout.
+
+```sh
+kdm remediate resume-deployment api --context staging -n demo
+```
+
+Review the context, API server, namespace, UID, resource version, replica evidence and JSON Patch. Type the displayed approval token within two minutes. Enter cancels. KDM checks permission and reads the target again before sending one patch. An atomic UID and resource-version check rejects concurrent changes.
+
+The command reads the Deployment once after the patch. A successful resume requires the controller to observe the new generation and all desired replicas to be updated and available. Partial means the spec changed and rollout convergence is pending. Failed indicates a contradictory pause state or an observed rollout deadline failure. Inconclusive means the write or its effect could not be established. For a pending rollout, inspect it with `kubectl --context staging -n demo rollout status deployment/api`.
+
+To stop further rollout progress, use the UID and generation returned by the resume and approve the inverse patch separately.
+
+```sh
+kdm remediate restore-pause api --context staging -n demo --after-uid <uid> --after-generation <generation>
+```
+
+Restoring the pause affects future rollout activity. Pods already replaced retain their new template. Each run prints the path of its private JSONL audit under `~/.kdm/remediation/`. The CLI is the only entry point for this workflow. Chat, HTTP and MCP continue to expose diagnostic operations.
+
+![KDM Approved Deployment Remediation Demo](docs/assets/demos/08-remediation.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/08-remediation.mp4)</sub>
 
 ### AI Providers (Auth)
 
-Manage AI backend settings and credentials. KDM supports **10+** AI providers including OpenAI, Anthropic, Gemini, Vertex, OCI GenAI, HuggingFace, Groq, WatsonX, and Ollama.
+Manage AI backend settings and credentials. KDM supports **14** configured AI backends (`openai`, `ollama`, `anthropic`, `noop`, `customrest`, `azure-openai`, `cohere`, `google-gemini`, `google-vertex`, `amazon-bedrock`, `huggingface`, `groq`, `ibm-watsonx`, `oci-genai`), plus modern Google GenAI (`@google/genai`, aliased as `google-genai` / `gemini`).
 
 ```bash
-kdm auth add -b openai -m gpt-4o -p <key> # Configure OpenAI gpt-4o with API key
-kdm auth add -b ollama -m llama3.1       # Configure local Ollama llama3.1
-kdm auth list                            # List configured AI backends and settings
-kdm auth default ollama                  # Set default active AI backend
-kdm auth remove openai                   # Remove backend credentials from config
-kdm auth update ollama -t 0.2            # Update settings (e.g. set temperature to 0.2)
+kdm auth add -b openai -m gpt-6-luna -p <key>         # Configure OpenAI gpt-6-luna with API key
+kdm auth add -b google-gemini -m gemini-2.5-flash -p <key> # Configure Gemini
+kdm auth add -b ollama -m llama3.1                   # Configure local Ollama llama3.1
+kdm auth list                                        # List configured AI backends and settings
+kdm auth default ollama                              # Set default active AI backend
+kdm auth remove openai                               # Remove backend credentials from config
+kdm auth update ollama -t 0.2                        # Update settings (e.g. set temperature to 0.2)
 ```
+
+![KDM AI Providers & Cache Demo](docs/assets/demos/09-auth-cache.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/09-auth-cache.mp4)</sub>
 
 ### Local Explanation Cache
 
@@ -204,13 +329,17 @@ kdm filters add Ingress     # Add Ingress analyzer to active default filters lis
 kdm filters remove Ingress  # Remove analyzer from active list (falls back to defaults)
 ```
 
+![KDM Analyzer Filters & Custom Analyzers Demo](docs/assets/demos/10-filters-custom.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/10-filters-custom.mp4)</sub>
+
 ### Custom Analyzers
 
-Register custom scripts/commands or HTTP webhooks to analyze arbitrary custom resources (CRDs) like Kyverno, KEDA, and Prometheus.
+Register custom commands or HTTP webhooks to analyze additional resources. Return a JSON object with `kind`, `name`, optional `namespace` and an `errors` array of objects with `text`, or an array of these results. Return `[]` for a clean scan. Empty or malformed output fails the check. Each transport has a 30-second timeout and a 1 MiB output limit.
 
 ```bash
 kdm custom-analyzer                                                        # Interactive rule manager (TTY required)
-kdm custom-analyzer add keda --command "kubectl get scaledobjects -A -o json" # Add custom analyzer command
+kdm custom-analyzer add my-check --command "./check-workloads" # Emit JSON analyzer results
 kdm custom-analyzer add my-webhook --url "https://api.my-org.internal/check"  # Add custom HTTP analyzer
 kdm custom-analyzer list                                                     # List all custom analyzers
 kdm custom-analyzer remove keda                                              # Remove custom analyzer
@@ -221,9 +350,15 @@ kdm custom-analyzer remove keda                                              # R
 Run KDM in server mode. KDM can run as a standard REST API or as a **Model Context Protocol (MCP)** server, enabling seamless integration with AI agents (like Claude Desktop).
 
 ```bash
-kdm serve --port 8080       # Start KDM HTTP REST server on port 8080
+kdm serve --port 8080       # In a terminal, press s to start the HTTP server
 kdm serve --mcp             # Start KDM JSON-RPC MCP server over stdio
 ```
+
+Without an interactive terminal, HTTP mode starts the loopback listener directly and prints the assigned address. Use port 0 to request a free port.
+
+![KDM HTTP & MCP Server Demo](docs/assets/demos/11-http-mcp-server.gif)
+
+<sub>📹 [Watch MP4](docs/assets/demos/11-http-mcp-server.mp4)</sub>
 
 ### Configuration
 
@@ -261,7 +396,12 @@ KDM stores configuration locally using the [`conf`](https://github.com/sindresor
 
 | Variable | Description |
 |----------|-------------|
-| `KDM_SMTP_PASSWORD` | SMTP password (overrides stored config for security) |
+| `GEMINI_API_KEY`, `GOOGLE_GENAI_API_KEY`, `GOOGLE_API_KEY` | API key lookup order for `GoogleGenAIClient` (`@google/genai`) |
+| `KDM_MULTI_AGENT` | Set `true` or `1` to prefer the council when requesting explanations without an explicit backend |
+| `KDM_COUNCIL_TIMEOUT_MS` | Override Python Multi-Agent Council timeout in milliseconds (default `120000`) |
+| `KDM_ALLOW_LOCAL_AGENTS` | Set `1` or `true` in local dev to allow CWD `agents/council.py` resolution |
+| `KDM_SMTP_PASSWORD` | SMTP password (must be set at runtime; never stored in config) |
+| `NODE_ENV` | Setting `development` enables local CWD agent script resolution |
 
 ### Notification Services
 
@@ -303,22 +443,30 @@ KDM automatically checks for failure conditions and sends notifications when con
 
 | Technology | Purpose |
 |------------|---------|
-| [TypeScript] + [Node.js] | Runtime and language |
+| [TypeScript] + [Node.js] | Runtime and language (`Node 22.18+ within 22.x, or 24+`) |
 | [Commander.js] | CLI framework and argument parsing |
+| [@google/genai] | Modern Google Gemini SDK, thought-preserving sessions, and function calling |
+| [Zod] | Runtime schema validation and OpenAPI tool schema conversion |
 | [dockerode] | Docker daemon API client |
 | [@kubernetes/client-node] | Kubernetes API client |
-| [Ink] + [React] | Interactive terminal UI (watch mode) |
+| [Python 3] + [Ollama] | Multi-agent SRE council and local LLM execution |
+| [Ink] + [React] | Interactive terminal UI (`CopilotShell`, dashboards, and `SafetyPrompt`) |
 | [chalk] | Terminal string coloring |
 | [cli-table3] | Table rendering |
 | [conf] | Persistent configuration |
 | [nodemailer] | Email alerts |
 | [tsup] | High-performance bundler |
+| [Vitest] | Unit and end-to-end integration test runner |
 
 [TypeScript]: https://www.typescriptlang.org
 [Node.js]: https://nodejs.org
 [Commander.js]: https://github.com/tj/commander.js
+[@google/genai]: https://github.com/googleapis/js-genai
+[Zod]: https://zod.dev
 [dockerode]: https://github.com/apocas/dockerode
 [@kubernetes/client-node]: https://github.com/kubernetes-client/javascript
+[Python 3]: https://www.python.org
+[Ollama]: https://ollama.com
 [Ink]: https://github.com/vadimdemedes/ink
 [React]: https://react.dev
 [chalk]: https://github.com/chalk/chalk
@@ -326,17 +474,59 @@ KDM automatically checks for failure conditions and sends notifications when con
 [conf]: https://github.com/sindresorhus/conf
 [nodemailer]: https://nodemailer.com
 [tsup]: https://tsup.egoist.dev
+[Vitest]: https://vitest.dev
 
 ---
 
 ## Documentation
 
-For detailed command reference, see:
-
+- [Command Reference](docs/guides/commands.md) — Complete CLI flags, Copilot slash commands, TUI shortcuts, HTTP/MCP endpoints, and env vars
+- [Architecture & Internals](docs/guides/architecture.md) — How KDM works end-to-end (analyzers, Multi-Agent Council, 4-tier ladder, declarative tools, and safety gate)
+- [What Is KDM?](docs/guides/what-is-kdm.md) — Introduction, core capabilities, setup, and concepts
+- [Coding Style Guide](docs/guides/coding-style.md) — Code health thresholds and style rules
+- [Documentation Index & Changelog](docs/README.md)
 - [Contribution Guide](CONTRIBUTING.md)
 - [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Security Policy](SECURITY.md)
-- [Changelog](docs/README.md)
+
+## Repository Structure
+
+```text
+.
+├── bin/                   # CLI executable entrypoint (kdm)
+├── config/                # Default specialist model routing (agents.yaml)
+├── src/
+│   ├── commands/          # Commander CLI command definitions
+│   ├── analyzers/         # 24 built-in Kubernetes & custom resource analyzers
+│   ├── integrations/      # Optional KEDA, Kyverno, and Prometheus analyzers
+│   ├── analysis/          # Core analysis pipeline, preflight probes, 4-tier fallback
+│   ├── rules/             # Deterministic offline Kubernetes rule engine
+│   ├── ai/                # 14 AI backends + GoogleGenAIClient / GeminiSession
+│   ├── agent/             # AgentRegistry, AgentTool, CodebaseInvestigator, Python bridge
+│   ├── tools/             # Declarative Zod-validated Kubernetes & Docker tools
+│   ├── remediation/       # SafetyPrompt [y/N] confirmation gate & parameterized executor
+│   ├── server/            # Localhost HTTP API & stdio MCP server
+│   ├── ui/                # React Ink TUI dashboards & CopilotShell
+│   ├── config/            # Persistent store, schema validation, legacy migration
+│   ├── cache/             # Local explanation file cache provider
+│   ├── monitor/           # Alert delivery (Discord webhooks / SMTP email)
+│   └── __tests__/         # Vitest unit, baseline, and e2e test suites
+├── agents/
+│   ├── council.py         # Python + Ollama multi-agent council entrypoint
+│   ├── core/              # Evidence model, event streaming, sanitization
+│   ├── specialists/       # Domain specialists (runtime, config, resource)
+│   ├── orchestration/     # Multi-agent orchestration and tool loop
+│   ├── synthesis/         # Consensus hypothesis formulation & investigation
+│   ├── validation/        # Cross-agent validation checks
+│   ├── remediation/       # Planner, safety policy, post-fix verification
+│   ├── rules/             # Python deterministic rule evaluators
+│   ├── tools/             # Python Kubernetes & Docker runtime tools
+│   └── tests/             # Pytest / unittest suite for Python agents
+└── docs/
+    ├── guides/            # Architecture, commands, coding style, intro guides
+    ├── releases/          # Versioned changelogs (v*.md)
+    └── plans/             # Architecture plans & design specifications
+```
 
 ---
 
@@ -355,7 +545,11 @@ npm install
 npm run dev        # Watch mode for development
 npm test           # Run test suite
 npm run build      # Production build
+npm run --silent kdm -- --version
+npm run --silent kdm -- analyze --profile core --multi-agent
 ```
+
+The `kdm` npm script runs the checkout's compiled CLI, even if a different version is installed globally. Rebuild after editing source files. For scripts, use `show runners` or `analyze --output json`. The dashboards for `show` without a target, `health`, `logs` and `watch` require interactive input and output. A failed resource read returns exit code 1. A partial `show runners` report still includes data from the reachable source.
 
 ---
 
@@ -400,7 +594,7 @@ This project follows the [All Contributors](https://github.com/all-contributors/
 
 ## License
 
-[GNU Affero General Public License v3.0](LICENSE) — See [LICENSE](LICENSE) for full terms.
+[MIT License](LICENSE) — See [LICENSE](LICENSE) for full terms.
 
 <div align="center">
 

@@ -94,7 +94,7 @@ describe('auth command & AI clients', () => {
     expect(config.providers[0]).toEqual(
       expect.objectContaining({
         name: 'openai',
-        model: 'gpt-4o',
+        model: 'gpt-6-luna',
         password: 'mykey',
         temperature: 0.7,
       }),
@@ -308,7 +308,7 @@ describe('auth command & AI clients', () => {
       backend: 'google-gemini',
       addArgs: ['-p', 'geminikey'],
       mockJson: { candidates: [{ content: { parts: [{ text: 'gemini response' }] } }] },
-      expectedUrl: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-pro:generateContent',
+      expectedUrl: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
       bodyExpectations: (body: any) => expect(body.contents[0].parts[0].text).toBe('test-prompt'),
       headersExpectations: (headers: any) => expect(headers['x-goog-api-key']).toBe('geminikey'),
     },
@@ -316,24 +316,24 @@ describe('auth command & AI clients', () => {
       backend: 'google-vertex',
       addArgs: ['-p', 'vertexkey', '-u', 'https://us-central1-aiplatform.googleapis.com'],
       mockJson: { candidates: [{ content: { parts: [{ text: 'vertex response' }] } }] },
-      expectedUrl: 'https://us-central1-aiplatform.googleapis.com/v1/projects/-/locations/-/publishers/google/models/gemini-pro:generateContent',
+      expectedUrl: 'https://us-central1-aiplatform.googleapis.com/v1/projects/-/locations/-/publishers/google/models/gemini-3.8-flash:generateContent',
       bodyExpectations: (body: any) => expect(body.contents[0].parts[0].text).toBe('test-prompt'),
       headersExpectations: (headers: any) => expect(headers['Authorization']).toBe('Bearer vertexkey'),
     },
     {
       backend: 'amazon-bedrock',
       addArgs: ['-p', 'bedrockkey', '-u', 'https://bedrock.us-east-1.amazonaws.com'],
-      mockJson: { results: [{ outputText: 'bedrock response' }] },
-      expectedUrl: 'https://bedrock.us-east-1.amazonaws.com/model/anthropic.claude-v2/invoke',
-      bodyExpectations: (body: any) => expect(body.inputText).toBe('test-prompt'),
+      mockJson: { output: { message: { content: [{ text: 'bedrock response' }] } } },
+      expectedUrl: 'https://bedrock.us-east-1.amazonaws.com/model/global.anthropic.claude-sonnet-5-6/converse',
+      bodyExpectations: (body: any) => expect(body.messages[0].content[0].text).toBe('test-prompt'),
       headersExpectations: (headers: any) => expect(headers['Authorization']).toBe('Bearer bedrockkey'),
     },
     {
       backend: 'huggingface',
       addArgs: ['-p', 'hfkey'],
-      mockJson: [{ generated_text: 'hf response' }],
-      expectedUrl: 'https://api-inference.huggingface.co/models/mistralai/Mixtral-8x7B-Instruct-v0.1',
-      bodyExpectations: (body: any) => expect(body.inputs).toBe('test-prompt'),
+      mockJson: { choices: [{ message: { content: 'hf response' } }] },
+      expectedUrl: 'https://router.huggingface.co/v1/chat/completions',
+      bodyExpectations: (body: any) => expect(body.messages[0].content).toBe('test-prompt'),
       headersExpectations: (headers: any) => expect(headers['Authorization']).toBe('Bearer hfkey'),
     },
     {
@@ -355,9 +355,9 @@ describe('auth command & AI clients', () => {
     {
       backend: 'oci-genai',
       addArgs: ['-p', 'ocikey', '-u', 'https://inference.generativeai.us-chicago-1.oci.oraclecloud.com', '--custom-header', 'X-Compartment-Id=ocicompartment'],
-      mockJson: { inferenceResponse: { generatedTexts: [{ text: 'oci response' }] } },
-      expectedUrl: 'https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/20231130/actions/generateText',
-      bodyExpectations: (body: any) => expect(body.inferenceRequest.prompt).toBe('test-prompt'),
+      mockJson: { chatResponse: { text: 'oci response' } },
+      expectedUrl: 'https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/20231130/actions/chat',
+      bodyExpectations: (body: any) => expect(body.chatRequest.message).toBe('test-prompt'),
       headersExpectations: (headers: any) => expect(headers['Authorization']).toBe('Bearer ocikey'),
     },
   ])(
@@ -385,12 +385,12 @@ describe('auth command & AI clients', () => {
     const openai = new OpenAIAIClient();
     await openai.configure({ name: 'openai', password: 'key' });
     expect((openai as any).config.baseUrl).toBe('https://api.openai.com/v1/chat/completions');
-    expect((openai as any).config.model).toBe('gpt-4o');
+    expect((openai as any).config.model).toBe('gpt-6-luna');
 
     const anthropic = new AnthropicAIClient();
     await anthropic.configure({ name: 'anthropic', password: 'key' });
     expect((anthropic as any).config.baseUrl).toBe('https://api.anthropic.com/v1/messages');
-    expect((anthropic as any).config.model).toBe('claude-3-5-sonnet-latest');
+    expect((anthropic as any).config.model).toBe('claude-sonnet-5-6');
 
     const azure = new AzureOpenAIClient();
     await azure.configure({ name: 'azure-openai', password: 'key', baseUrl: 'http://azure' });
@@ -398,37 +398,37 @@ describe('auth command & AI clients', () => {
 
     const cohere = new CohereAIClient();
     await cohere.configure({ name: 'cohere' });
-    expect((cohere as any).model).toBe('command-r-plus');
+    expect((cohere as any).model).toBe('command-a-03-2025');
 
     const gemini = new GoogleGeminiAIClient();
     await gemini.configure({ name: 'google-gemini', password: 'key' });
-    expect((gemini as any).model).toBe('gemini-pro');
+    expect((gemini as any).model).toBe('gemini-3.8-flash');
 
     const vertex = new GoogleVertexAIClient();
     await vertex.configure({ name: 'google-vertex' });
-    expect((vertex as any).model).toBe('gemini-pro');
+    expect((vertex as any).model).toBe('gemini-3.8-flash');
 
     const bedrock = new AmazonBedrockAIClient();
     await bedrock.configure({ name: 'amazon-bedrock' });
-    expect((bedrock as any).model).toBe('anthropic.claude-v2');
+    expect((bedrock as any).model).toBe('global.anthropic.claude-sonnet-5-6');
 
     const hf = new HuggingFaceAIClient();
     await hf.configure({ name: 'huggingface' });
-    expect((hf as any).model).toBe('mistralai/Mixtral-8x7B-Instruct-v0.1');
+    expect((hf as any).model).toBe('openai/gpt-oss-120b');
 
     const groq = new GroqAIClient();
     await groq.configure({ name: 'groq' });
-    expect((groq as any).model).toBe('llama3-70b-8192');
+    expect((groq as any).model).toBe('openai/gpt-oss-120b');
 
     const watson = new IBMWatsonxAIClient();
     await watson.configure({ name: 'ibm-watsonx' });
     expect((watson as any).baseUrl).toBe('https://us-south.ml.cloud.ibm.com');
-    expect((watson as any).model).toBe('ibm/granite-13b-instruct-v2');
+    expect((watson as any).model).toBe('ibm/granite-4-h-small');
 
     const oci = new OCIGenAIClient();
     await oci.configure({ name: 'oci-genai' });
     expect((oci as any).baseUrl).toBe('https://inference.generativeai.us-chicago-1.oci.oraclecloud.com');
-    expect((oci as any).model).toBe('cohere.command-r-plus');
+    expect((oci as any).model).toBe('cohere.command-a-03-2025');
   });
 
   // Testing failed completion scenarios
@@ -479,6 +479,21 @@ describe('auth command & AI clients', () => {
     await expect(gemini.configure({ name: 'google-gemini' })).rejects.toThrow(
       'API key (password) is required for google-gemini',
     );
+  });
+
+  it.each([
+    ['--temperature', 'abc'], ['--temperature', '3'], ['--topp', '0'], ['--topk', '1.5'], ['--maxtokens', '10x'], ['--maxtokens', ''],
+  ])('rejects %s "%s" without saving anything', async (flag, value) => {
+    await program.parseAsync(['node', 'test', 'auth', 'add', '-b', 'openai', '-p', 'key', flag, value]);
+    expect(getAIConfig().providers).toHaveLength(0);
+    expect(process.exitCode).toBe(1);
+
+    process.exitCode = undefined;
+    await program.parseAsync(['node', 'test', 'auth', 'add', '-b', 'openai', '-p', 'key']);
+    await program.parseAsync(['node', 'test', 'auth', 'update', 'openai', '-m', 'other', flag, value]);
+    expect(getAIConfig().providers[0].model).toBe('gpt-6-luna');
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Invalid ' + flag));
+    expect(process.exitCode).toBe(1);
   });
 
   it('handles client validation errors', async () => {

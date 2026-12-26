@@ -1,3 +1,5 @@
+import { inspect, warning } from './inspect';
+import { classStatus } from './network-checks';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listGatewayClasses } from '../kubernetes/resources';
 
@@ -9,6 +11,7 @@ import { listGatewayClasses } from '../kubernetes/resources';
 const checkGatewayClassConditions = (gc: any): Failure[] => {
   const failures: Failure[] = [];
   for (const cond of gc.status?.conditions ?? []) {
+    if (gc.metadata?.generation && cond.observedGeneration !== gc.metadata.generation) continue;
     if (cond.type === 'Accepted' && cond.status !== 'True') {
       failures.push({
         text: `GatewayClass not accepted${cond.reason ? `: ${cond.reason}` : ''}${cond.message ? ` - ${cond.message}` : ''}`,
@@ -25,14 +28,6 @@ export const GatewayClassAnalyzer: Analyzer = {
   name: 'GatewayClass',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const resources = await listGatewayClasses(context);
-    return resources.flatMap((gc: any) => {
-      const errors = checkGatewayClassConditions(gc);
-      if (!errors.length) return [];
-      return [{
-        kind: 'GatewayClass',
-        name: gc.metadata?.name ?? 'unknown-gatewayclass',
-        errors,
-      }];
-    });
+    return inspect(context,'GatewayClass',resources,(gc: any)=>checkGatewayClassConditions(gc),classStatus);
   },
 };

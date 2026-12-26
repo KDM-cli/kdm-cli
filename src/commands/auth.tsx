@@ -2,6 +2,7 @@ import React from 'react';
 import { render } from 'ink';
 import { AuthDashboard } from '../ui/AuthDashboard';
 import { Command } from 'commander';
+import { DEFAULT_MODELS, acceptsSampling } from '../ai/models';
 import chalk from 'chalk';
 import { getAIConfig, setAIConfig } from '../config/store';
 import { type AIProviderConfig } from '../config/schema';
@@ -22,21 +23,6 @@ const VALID_BACKENDS = new Set([
   'ibm-watsonx',
   'oci-genai',
 ]);
-
-const DEFAULT_MODELS: Record<string, string> = {
-  openai: 'gpt-4o',
-  anthropic: 'claude-3-5-sonnet-latest',
-  ollama: 'llama3.1',
-  'azure-openai': 'gpt-4',
-  cohere: 'command-r-plus',
-  'google-gemini': 'gemini-pro',
-  'google-vertex': 'gemini-pro',
-  'amazon-bedrock': 'anthropic.claude-v2',
-  huggingface: 'mistralai/Mixtral-8x7B-Instruct-v0.1',
-  groq: 'llama3-70b-8192',
-  'ibm-watsonx': 'ibm/granite-13b-instruct-v2',
-  'oci-genai': 'cohere.command-r-plus',
-};
 
 interface ProviderContext {
   backend: string;
@@ -163,36 +149,45 @@ const updateHeaders = (provider: AIProviderConfig, options: any): void => {
   }
 };
 
+const NUMERIC_OPTIONS = [
+  { flag: 'temperature', field: 'temperature', expected: 'a number from 0 to 2', valid: (n: number) => n >= 0 && n <= 2 },
+  { flag: 'topp', field: 'topP', expected: 'a number above 0, up to 1', valid: (n: number) => n > 0 && n <= 1 },
+  { flag: 'topk', field: 'topK', expected: 'a positive whole number', valid: (n: number) => Number.isSafeInteger(n) && n > 0 },
+  { flag: 'maxtokens', field: 'maxTokens', expected: 'a positive whole number', valid: (n: number) => Number.isSafeInteger(n) && n > 0 },
+] as const;
+
 /**
- * Parses numeric option fields and populates them on the provider configuration.
- * @param provider Configuration object.
+ * Reads the numeric options, reporting the first invalid one.
  * @param options User specified CLI options.
+ * @returns The given settings, or undefined when one is invalid.
  */
-const parseNumericFields = (provider: AIProviderConfig, options: any): void => {
-  if (options.temperature !== undefined) {
-    provider.temperature = Number.parseFloat(options.temperature);
+const parseNumericFields = (options: any): Partial<AIProviderConfig> | undefined => {
+  const fields: Partial<AIProviderConfig> = {};
+  for (const { flag, field, expected, valid } of NUMERIC_OPTIONS) {
+    const raw = options[flag];
+    if (raw === undefined) continue;
+    const value = String(raw).trim() === '' ? Number.NaN : Number(raw);
+    if (!valid(value)) {
+      console.error(chalk.red(`Invalid --${flag} "${raw}". Expected ${expected}.`));
+      process.exitCode = 1;
+      return undefined;
+    }
+    fields[field] = value;
   }
-  if (options.topp !== undefined) {
-    provider.topP = Number.parseFloat(options.topp);
-  }
-  if (options.topk !== undefined) {
-    provider.topK = Number.parseInt(options.topk, 10);
-  }
-  if (options.maxtokens !== undefined) {
-    provider.maxTokens = Number.parseInt(options.maxtokens, 10);
-  }
+  return fields;
 };
 
 /**
  * Assigns non-undefined CLI flags to a provider configuration.
  * @param provider Config to update.
  * @param options CLI flags.
+ * @param numeric Validated numeric settings.
  */
-const assignProviderUpdateOptions = (provider: AIProviderConfig, options: any): void => {
+const assignProviderUpdateOptions = (provider: AIProviderConfig, options: any, numeric: Partial<AIProviderConfig>): void => {
   if (options.model) provider.model = options.model;
   if (options.password !== undefined) provider.password = options.password;
   if (options.baseurl !== undefined) provider.baseUrl = options.baseurl;
-  parseNumericFields(provider, options);
+  Object.assign(provider, numeric);
   updateHeaders(provider, options);
 };
 
@@ -228,21 +223,19 @@ const resolveModel = (backend: string, modelOption?: string): string => {
 const buildProviderConfig = (params: {
   backend: string;
   options: any;
+  numeric: Partial<AIProviderConfig>;
 }): AIProviderConfig => {
-  const { backend, options } = params;
-  const provider: AIProviderConfig = {
+  const { backend, options, numeric } = params;
+  // Limits that were not given stay unset, so the provider's own defaults apply.
+  return {
     name: backend,
     model: resolveModel(backend, options.model),
     password: options.password,
     baseUrl: options.baseurl,
     temperature: 0.7,
-    topP: 1,
-    topK: 50,
-    maxTokens: 2048,
     customHeaders: parseHeadersOption(options.customHeader),
+    ...numeric,
   };
-  parseNumericFields(provider, options);
-  return provider;
 };
 
 /**
@@ -272,10 +265,13 @@ const handleAuthAdd = (options: any): void => {
   const backend = resolveNewBackend(options);
   if (!backend) return;
 
+  const numeric = parseNumericFields(options);
+  if (!numeric) return;
+
   const aiConfig = getAIConfig();
   if (!ensureProviderNotExists({ name: backend, providers: aiConfig.providers })) return;
 
-  aiConfig.providers.push(buildProviderConfig({ backend, options }));
+  aiConfig.providers.push(buildProviderConfig({ backend, options, numeric }));
   aiConfig.defaultProvider = aiConfig.defaultProvider || backend;
 
   setAIConfig(aiConfig);
@@ -288,9 +284,11 @@ const handleAuthAdd = (options: any): void => {
  * @param options CLI parsed option flags.
  */
 const handleAuthUpdate = (backend: string, options: any): void => {
+  const numeric = parseNumericFields(options);
+  if (!numeric) return;
   modifyProviderConfig({
     backend,
-    mutate: (config, idx) => assignProviderUpdateOptions(config.providers[idx], options),
+    mutate: (config, idx) => assignProviderUpdateOptions(config.providers[idx], options, numeric),
     message: 'Successfully updated AI provider "%s".',
   });
 };
@@ -313,10 +311,10 @@ const handleAuthList = (): void => {
     console.log(`    Model:       ${p.model}`);
     console.log(`    Password:    ${getMaskedSecret(p)}`);
     console.log(`    Base URL:    ${p.baseUrl || '(default)'}`);
-    console.log(`    Temperature: ${p.temperature ?? 0.7}`);
-    console.log(`    TopP:        ${p.topP ?? 1}`);
-    console.log(`    TopK:        ${p.topK ?? 50}`);
-    console.log(`    MaxTokens:   ${p.maxTokens ?? 2048}`);
+    console.log(`    Temperature: ${acceptsSampling(p.model) ? p.temperature ?? 0.7 : '(not supported by this model)'}`);
+    console.log(`    TopP:        ${p.topP ?? '(provider default)'}`);
+    console.log(`    TopK:        ${p.topK ?? '(provider default)'}`);
+    console.log(`    MaxTokens:   ${p.maxTokens ?? '(provider default)'}`);
   });
 };
 
@@ -382,7 +380,7 @@ export const registerAuthCommand = (program: Command): void => {
     )
     .option(
       '-m, --model <model>',
-      'AI model to use (defaults: openai=gpt-4o, anthropic=claude-3-5-sonnet-latest, ollama=llama3.1)',
+      `AI model to use (defaults: openai=${DEFAULT_MODELS.openai}, anthropic=${DEFAULT_MODELS.anthropic}, ollama=${DEFAULT_MODELS.ollama})`,
     )
     .option('-p, --password <password>', 'API Key or password for the provider')
     .option('-u, --baseurl <baseurl>', 'Custom API Base URL')

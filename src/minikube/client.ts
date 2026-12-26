@@ -1,68 +1,53 @@
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export const checkMinikubeConnection = async (): Promise<{ installed: boolean; running: boolean }> => {
+interface MinikubeStatus {
+  Name: string;
+  Host: string;
+  Kubelet?: string;
+  APIServer?: string;
+  Message?: string;
+}
+
+// Minikube can print one status per line and return a non-zero exit for a stopped profile.
+export function parseMinikubeStatus(stdout: string): MinikubeStatus[] {
+  const text = stdout.trim();
+  if (!text) throw new Error('Minikube returned no status');
+  let rows: unknown[];
   try {
-    // Check if minikube is installed
-    await execFileAsync('minikube', ['version']);
-    
-    try {
-      // Check if minikube is running
-      const { stdout } = await execFileAsync('minikube', ['status']);
-      const isRunning = stdout.includes('host: Running') || stdout.includes('apiserver: Running');
-      return {
-        installed: true,
-        running: isRunning,
-      };
-    } catch (e) {
-      // minikube status usually exits with non-zero when stopped
-      return {
-        installed: true,
-        running: false,
-      };
-    }
+    const parsed = JSON.parse(text);
+    rows = Array.isArray(parsed) ? parsed : [parsed];
+  } catch {
+    rows = text.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line));
+  }
+  const valid = (row: unknown): row is MinikubeStatus =>
+    !!row && typeof row === 'object' && 'Name' in row && typeof row.Name === 'string' &&
+    'Host' in row && typeof row.Host === 'string' && !!row.Name && !!row.Host;
+  if (!rows.length || !rows.every(valid)) throw new Error('Minikube status unavailable');
+  return rows;
+}
+
+export async function getMinikubeStatus(): Promise<MinikubeStatus[]> {
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync('minikube', ['status', '-o', 'json']));
   } catch (error) {
-    // minikube is not installed
-    return {
-      installed: false,
-      running: false,
-    };
+    const failure = error as NodeJS.ErrnoException & { stdout?: string };
+    if (!failure.stdout) throw error;
+    stdout = failure.stdout;
   }
-};
+  return parseMinikubeStatus(stdout);
+}
 
-export const getMinikubeStatus = async (): Promise<any[]> => {
+export async function checkMinikubeConnection() {
   try {
-    const { stdout } = await execFileAsync('minikube', ['status', '-o', 'json']);
-    const lines = stdout.split('\n').filter(Boolean);
-    const result = [];
-    for (const line of lines) {
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed.Name) {
-          result.push(parsed);
-        }
-      } catch (e) {
-        // ignore parsing errors
-      }
-    }
-    return result;
-  } catch (error: any) {
-    // If it fails (e.g. exit code 85), minikube might be stopped.
-    // We can try to parse the stdout to see if it returned JSON info
-    if (error.stdout) {
-       const lines = error.stdout.split('\n').filter(Boolean);
-       for (const line of lines) {
-         try {
-           const parsed = JSON.parse(line);
-           if (parsed.data && parsed.data.message) {
-             return [{ Name: 'minikube', Host: 'Stopped', Message: parsed.data.message }];
-           }
-         } catch(e) {}
-       }
-    }
-    return [{ Name: 'minikube', Host: 'Stopped', Message: 'Not running' }];
+    const profiles = await getMinikubeStatus();
+    const running = profiles.some(p => p.Host === 'Running' && p.APIServer === 'Running');
+    return { installed: true, running, unknown: !running && !profiles.every(p => p.Host === 'Stopped') };
+  } catch (error) {
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    return { installed: !missing, running: false, unknown: !missing };
   }
-};
-
+}

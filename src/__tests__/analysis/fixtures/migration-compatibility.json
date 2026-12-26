@@ -1,0 +1,160 @@
+{
+  "defaultFilters": [
+    "Pod",
+    "Deployment",
+    "Service",
+    "PersistentVolumeClaim",
+    "Node"
+  ],
+  "builtInNames": [
+    "Pod",
+    "Deployment",
+    "Service",
+    "PersistentVolumeClaim",
+    "Node",
+    "ReplicaSet",
+    "StatefulSet",
+    "DaemonSet",
+    "Job",
+    "CronJob",
+    "Ingress",
+    "ConfigMap",
+    "HorizontalPodAutoscaler",
+    "PodDisruptionBudget",
+    "NetworkPolicy",
+    "Events",
+    "Logs",
+    "Security",
+    "Storage",
+    "GatewayClass",
+    "Gateway",
+    "HTTPRoute"
+  ],
+  "storedConfig": {
+    "activeFilters": [
+      "Job",
+      "Events"
+    ],
+    "multi_agent": false,
+    "output": {
+      "format": "json",
+      "language": "english"
+    },
+    "cache": {
+      "type": "file",
+      "enabled": false
+    },
+    "kubernetes": {
+      "kubecontext": "fixture-context",
+      "namespace": "demo"
+    }
+  },
+  "legacyReport": {
+    "errors": [],
+    "status": "ProblemDetected",
+    "problems": 1,
+    "results": [
+      {
+        "kind": "Pod",
+        "name": "payment-api-abc",
+        "namespace": "demo",
+        "parentObject": "Deployment/payment-api",
+        "errors": [
+          {
+            "text": "CrashLoopBackOff"
+          }
+        ]
+      }
+    ]
+  },
+  "cli": {
+    "argv": [
+      "analyze",
+      "deployment/payment-api",
+      "--namespace",
+      "demo",
+      "--filter",
+      "Pod",
+      "--filter",
+      "Service",
+      "--selector",
+      "app=payment-api",
+      "--output",
+      "json",
+      "--kubecontext",
+      "fixture-context",
+      "--no-cache"
+    ],
+    "expected": {
+      "targetResource": "deployment/payment-api",
+      "resourceName": "payment-api",
+      "namespace": "demo",
+      "filters": [
+        "Pod",
+        "Service",
+        "Deployment"
+      ],
+      "labelSelector": "app=payment-api",
+      "output": "json",
+      "kubecontext": "fixture-context",
+      "noCache": true,
+      "interactive": false
+    }
+  },
+  "docker": {
+    "input": {
+      "Id": "0123456789abcdef",
+      "Names": [
+        "/worker"
+      ],
+      "Image": "worker:fixture",
+      "State": "running",
+      "Status": "Up 1 minute"
+    },
+    "expected": {
+      "id": "0123456789ab",
+      "name": "worker",
+      "image": "worker:fixture",
+      "state": "running",
+      "status": "Up 1 minute"
+    }
+  },
+  "bridge": {
+    "request": {
+      "failureText": "CrashLoopBackOff",
+      "context": {
+        "namespace": "demo",
+        "kind": "Pod",
+        "name": "payment-api-abc"
+      },
+      "model": "fixture-model",
+      "baseUrl": "http://127.0.0.1:11434"
+    },
+    "consensus": {
+      "rootCause": "Synthetic fixture diagnosis",
+      "confidence": "low",
+      "findings": [],
+      "bestSolution": {
+        "actionTitle": "Inspect evidence",
+        "steps": [
+          "Review collected evidence"
+        ],
+        "riskLevel": "low"
+      }
+    }
+  },
+  "knownChangesNotFrozen": {
+    "step2": [
+      "Stored council preference must not request AI on a plain scan",
+      "Coverage errors must not project healthy output",
+      "Named target selection must retain dependent resource evidence",
+      "Remove the generic mismatched Pod fix action"
+    ],
+    "step5": [
+      "--with-doc must perform actual lazy API reference lookup"
+    ],
+    "step6": [
+      "Add explicit report-grounded --interactive flag"
+    ]
+  }
+}

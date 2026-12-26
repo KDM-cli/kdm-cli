@@ -1,5 +1,7 @@
 import React from 'react';
-import { Box, Text } from 'ink';
+import { ScrollViewport } from '../components/ScrollViewport';
+import { ScreenTitle, Shortcuts } from '../components/ScreenChrome';
+import { Box, Text, useWindowSize } from 'ink';
 import { ResourceRow, TabType } from './types';
 
 interface DetailOverlayProps {
@@ -88,24 +90,20 @@ const getTitle = (resource: ResourceRow): string => {
   }
 };
 
-export const DetailOverlay: React.FC<DetailOverlayProps> = ({ resource, onClose }) => {
-  const details = buildDetails(resource);
-  const title = getTitle(resource);
-
+export const DetailOverlay: React.FC<DetailOverlayProps> = ({ resource }) => {
+  const { rows } = useWindowSize();
   return (
-    <Box flexDirection="column" width="100%" height="100%" alignItems="center" justifyContent="center">
-      <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={2} paddingY={1} minWidth={50}>
-        <Text bold color="cyan">{title}</Text>
-        <Box marginY={1} flexDirection="column">
-          {details.map((field, i) => (
-            <Box key={i} flexDirection="row" justifyContent="space-between" width="100%">
-              <Text bold>{field.label}:</Text>
-              <Text color={field.valueColor ?? 'white'}>{field.value}</Text>
-            </Box>
-          ))}
-        </Box>
-        <Text dimColor>  Press [ESC/B] Back</Text>
-      </Box>
+    <Box flexDirection="column" paddingX={1} height={Math.max(1, rows - 1)}>
+      <ScreenTitle title="Resources" context={getTitle(resource)} />
+      <ScrollViewport expanded>
+        {buildDetails(resource).map(field => (
+          <Text key={field.label}>
+            <Text dimColor>{field.label.padEnd(16)}</Text>
+            <Text color={field.valueColor}>{field.value}</Text>
+          </Text>
+        ))}
+      </ScrollViewport>
+      <Shortcuts items={['↑↓ Scroll', 'Esc Back']} />
     </Box>
   );
 };

@@ -1,8 +1,8 @@
-name: "Pull Request Labeler"
+name: Pull Request Labeler
 on:
-  # Safe to use pull_request_target: we only checkout the base branch and do not execute any PR code
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["Verify PR Labeler"]
+    types: [requested]
 
 permissions:
   contents: read
@@ -10,14 +10,19 @@ permissions:
 
 jobs:
   label:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/verify-labeler.yml'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
+      # Use only the default-branch revision that received the workflow_run event.
+      # Never check out a PR head or download artifacts from the triggering run.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Run JS Labeler Bot
+      - name: Label the matching open pull request
         uses: actions/github-script@v9
         with:
           script: |
-            const script = require('./.github/scripts/pr-labeler.cjs');
-            await script({ github, context });
+            const labelPR = require('./.github/scripts/pr-labeler.cjs');
+            await labelPR({ github, context });

@@ -114,7 +114,7 @@ describe('WatchDashboard', () => {
         vi.mocked(getDockerSystemStats).mockResolvedValue(null);
       },
       errorMsg: 'ERROR: K8S - K8s error',
-      outputMsg: 'k8s Stats: CPU: N/A | Mem: N/A',
+      outputMsg: 'Kubernetes metrics unavailable',
     },
     {
       description: 'handles Docker API errors gracefully',
@@ -125,7 +125,7 @@ describe('WatchDashboard', () => {
         vi.mocked(getDockerSystemStats).mockRejectedValue(new Error('Docker stats error'));
       },
       errorMsg: 'ERROR: DOCKER - Docker error',
-      outputMsg: 'Docker Stats: CPU: N/A | Mem: N/A',
+      outputMsg: 'Docker metrics unavailable',
     },
   ])('$description', async ({ mockSetup, errorMsg, outputMsg }) => {
     mockSetup();

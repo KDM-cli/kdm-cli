@@ -1,3 +1,5 @@
+import { inspect, warning } from './inspect';
+import { routeRefs } from './network-checks';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listHTTPRoutes } from '../kubernetes/resources';
 
@@ -10,6 +12,8 @@ const checkHTTPRouteParentStatus = (route: any): Failure[] => {
   const failures: Failure[] = [];
   for (const parent of route.status?.parents ?? []) {
     for (const cond of parent.conditions ?? []) {
+      if (route.metadata?.generation && cond.observedGeneration !== route.metadata.generation) continue;
+      if (cond.type==='ResolvedRefs' && cond.status==='False') failures.push({text:'Unresolved route references '+(cond.reason ?? '')});
       if (cond.type === 'Accepted' && cond.status !== 'True') {
         failures.push({
           text: `HTTPRoute not accepted by parent${cond.reason ? `: ${cond.reason}` : ''}`,
@@ -31,7 +35,7 @@ const checkHTTPRouteRules = (route: any): Failure[] => {
   }
   const failures: Failure[] = [];
   for (const rule of route.spec.rules) {
-    if (!rule.backendRefs?.length) {
+    if (!rule.backendRefs?.length && !rule.filters?.some((f:any)=>['RequestRedirect','ExtensionRef'].includes(f.type))) {
       failures.push({ text: 'HTTPRoute rule has no backend references' });
     }
   }
@@ -45,15 +49,6 @@ export const HTTPRouteAnalyzer: Analyzer = {
   name: 'HTTPRoute',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const resources = await listHTTPRoutes(context);
-    return resources.flatMap((route: any) => {
-      const errors = [...checkHTTPRouteParentStatus(route), ...checkHTTPRouteRules(route)];
-      if (!errors.length) return [];
-      return [{
-        kind: 'HTTPRoute',
-        name: route.metadata?.name ?? 'unknown-httproute',
-        namespace: route.metadata?.namespace ?? 'default',
-        errors,
-      }];
-    });
+    return inspect(context,'HTTPRoute',resources,(route: any)=>[...checkHTTPRouteParentStatus(route), ...checkHTTPRouteRules(route)],routeRefs);
   },
 };

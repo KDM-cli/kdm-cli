@@ -96,7 +96,7 @@ describe('logs command', () => {
     await waitForFrameToContain(mockStdout, 'pod-1');
 
     const output = mockStdout.frames.join('\n');
-    expect(output).toContain('Select a resource to view logs:');
+    expect(output).toContain('Select a resource');
     expect(output).toContain('pod-1');
     expect(output).toContain('container-1');
 

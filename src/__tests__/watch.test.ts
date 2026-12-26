@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Command } from 'commander';
 import { registerWatchCommand } from '../commands/watch';
 import { render } from 'ink';
@@ -23,12 +23,20 @@ describe('watch command', () => {
     registerWatchCommand(program);
   });
 
+  afterEach(() => {
+    vi.spyOn(process, 'stdin', 'get').mockRestore();
+    vi.spyOn(process, 'stdout', 'get').mockRestore();
+  });
+
   it('should register watch command', () => {
     const watchCmd = program.commands.find((c) => c.name() === 'watch');
     expect(watchCmd).toBeDefined();
   });
 
   it('should clear screen and render dashboard on watch', async () => {
+    const { stdin, stdout } = process;
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(Object.create(stdin, { isTTY: { value: true } }));
+    vi.spyOn(process, 'stdout', 'get').mockReturnValue(Object.create(stdout, { isTTY: { value: true } }));
     await program.parseAsync(['node', 'test', 'watch']);
     expect(stdoutWriteSpy).toHaveBeenCalledWith('\x1Bc');
     expect(render).toHaveBeenCalled();

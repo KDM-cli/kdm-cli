@@ -46,6 +46,7 @@ To set up your development environment:
    ```bash
    npm install
    ```
+   *(This automatically initializes Husky Git hooks to ensure code quality standards on commit and push)*
 3. To start the development watcher:
    ```bash
    npm run dev
@@ -76,4 +77,4 @@ For a list of valid contribution types, see the [Emoji Key](https://allcontribut
 
 ## Coding Style
 
-Please ensure your code is idiomatic and follows the existing TypeScript conventions in the codebase.
+Please ensure your code is idiomatic and follows the existing TypeScript conventions in the codebase as well as the [Coding Style Guide](docs/guides/coding-style.md).

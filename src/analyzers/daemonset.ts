@@ -1,3 +1,5 @@
+import { inspect, warning } from './inspect';
+import { daemon } from './workload-checks';
 import type * as k8s from '@kubernetes/client-node';
 import type { Analyzer, AnalyzerContext, AnalyzerResult, Failure } from './types';
 import { listDaemonSets } from '../kubernetes/resources';
@@ -44,15 +46,6 @@ export const DaemonSetAnalyzer: Analyzer = {
   name: 'DaemonSet',
   async analyze(context: AnalyzerContext): Promise<AnalyzerResult[]> {
     const resources = await listDaemonSets(context);
-    return resources.flatMap((ds) => {
-      const errors = [...checkDaemonSetScheduling(ds), ...checkDaemonSetConditions(ds)];
-      if (!errors.length) return [];
-      return [{
-        kind: 'DaemonSet',
-        name: ds.metadata?.name ?? 'unknown-daemonset',
-        namespace: ds.metadata?.namespace ?? 'default',
-        errors,
-      }];
-    });
+    return inspect(context,'DaemonSet',resources,(ds)=>[...checkDaemonSetScheduling(ds), ...checkDaemonSetConditions(ds)],daemon);
   },
 };

@@ -1,7 +1,12 @@
-import { getK8sApi, getCustomObjectsApi } from './client';
+import { getBatchApi, getK8sApi, getCustomObjectsApi } from './client';
+import { jobSucceeded } from '../analyzers/job';
 import type * as k8s from '@kubernetes/client-node';
 import { triggerAlert } from '../monitor/alerts';
 import { logger } from '../utils/logger';
+import { podRestarts, podStatus } from './pod-status';
+
+const ALERT_REASONS = new Set(['CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull', 'ErrImageNeverPull',
+  'InvalidImageName', 'CreateContainerConfigError', 'CreateContainerError', 'RunContainerError']);
 
 export interface PodData {
   name: string;
@@ -11,25 +16,43 @@ export interface PodData {
   node: string;
 }
 
+const owningJob = (pod: k8s.V1Pod): string | undefined => pod.status?.phase === 'Failed'
+  ? pod.metadata?.ownerReferences?.find(ref => ref.kind === 'Job' && ref.controller)?.uid : undefined;
+
+/** UIDs of the Jobs that succeeded after an attempt failed. Their failed Pods need no alert. */
+async function recoveredJobs(pods: k8s.V1Pod[]): Promise<Set<string>> {
+  if (!pods.some(owningJob)) return new Set();
+  try {
+    const jobs = (await getBatchApi().listJobForAllNamespaces()).items ?? [];
+    return new Set(jobs.filter(jobSucceeded).flatMap(job => job.metadata?.uid ?? []));
+  } catch {
+    // Without access to Jobs, alert as before.
+    return new Set();
+  }
+}
+
 export const getRunningPods = async (options?: { forceAlert?: boolean }): Promise<PodData[]> => {
   const api = getK8sApi();
   try {
     const res = await api.listPodForAllNamespaces();
+    const recovered = await recoveredJobs(res.items ?? []);
     return (res.items ?? []).map((pod: k8s.V1Pod) => {
       const name = pod.metadata?.name || 'Unknown';
       const phase = pod.status?.phase || 'Unknown';
-      const containerStatuses = pod.status?.containerStatuses || [];
-      const restarts = containerStatuses.reduce((acc: number, status: k8s.V1ContainerStatus) => acc + status.restartCount, 0);
+      const namespace = pod.metadata?.namespace || 'default';
+      const containerStatuses = [...(pod.status?.initContainerStatuses ?? []), ...(pod.status?.containerStatuses ?? [])];
 
       // Check for failures
       let failureReason = '';
-      if (phase === 'Failed') {
+      if (recovered.has(owningJob(pod) ?? '')) {
+        failureReason = '';
+      } else if (phase === 'Failed') {
         failureReason = 'Pod phase is FAILED';
       } else {
         for (const status of containerStatuses) {
           if (status.state?.waiting) {
             const reason = status.state.waiting.reason;
-            if (reason === 'CrashLoopBackOff' || reason === 'ImagePullBackOff' || reason === 'CreateContainerConfigError') {
+            if (reason && ALERT_REASONS.has(reason)) {
               failureReason = `Container ${status.name} is in ${reason}`;
               break;
             }
@@ -39,24 +62,22 @@ export const getRunningPods = async (options?: { forceAlert?: boolean }): Promis
 
       if (failureReason) {
         triggerAlert({
-          id: `pod:${name}:failure`,
+          id: `pod:${namespace}/${name}:failure`,
           type: 'pod',
           severity: 'critical',
-          message: `Pod ${name} in namespace ${pod.metadata?.namespace} failed: ${failureReason}`,
+          message: `Pod ${name} in namespace ${namespace} failed: ${failureReason}`,
         }, { force: options?.forceAlert });
       }
 
       return {
         name,
-        namespace: pod.metadata?.namespace || 'default',
-        status: phase,
-        restarts,
+        namespace,
+        status: podStatus(pod),
+        restarts: podRestarts(pod),
         node: pod.spec?.nodeName || 'Unknown',
       };
     });
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logger.error(`Failed to fetch Kubernetes pods: ${errorMessage}`);
     throw error;
   }
 };
@@ -70,73 +91,28 @@ export interface K8sClusterStats {
   source: 'metrics-server' | 'requests' | 'N/A';
 }
 
-/**
- * Parses a Kubernetes CPU quantity (e.g., "450m", "2", "125000000n") into millicores.
- * @param q The CPU quantity representation as a string or number.
- * @returns The parsed CPU value in millicores.
- */
-export function parseK8sCpuQuantity(q: string | number): number {
-  if (typeof q === 'number') return q * 1000;
-  if (!q) return 0;
-  const match = q.trim().match(/^([0-9.]+)([a-zA-Z]*)$/);
+// Monitoring displays use floating point. Do not use these rounded values for quota enforcement.
+const scales: Record<string,number> = {
+  '':1,n:1e-9,u:1e-6,m:1e-3,k:1e3,M:1e6,G:1e9,T:1e12,P:1e15,E:1e18,
+  Ki:2**10,Mi:2**20,Gi:2**30,Ti:2**40,Pi:2**50,Ei:2**60,
+};
+
+function quantity(q:string|number,unit:number) {
+  const match=String(q).trim().match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+))([eE][+-]?\d+|[a-zA-Z]*)$/);
   if (!match) return 0;
-  const val = parseFloat(match[1]);
-  const suffix = match[2];
-  switch (suffix) {
-    case 'n':
-      return val / 1000000; // nanocores to millicores
-    case 'u':
-      return val / 1000; // microcores to millicores
-    case 'm':
-      return val;
-    case '':
-      return val * 1000; // cores to millicores
-    default:
-      return 0;
+  const [,value,suffix]=match;
+  // Scale subunits by integer division to preserve exact whole millicores.
+  const divisor = ({ n: 1e9, u: 1e6, m: 1e3 } as Record<string, number>)[suffix];
+  if (divisor) {
+    const converted = Number(value) / (divisor / unit);
+    return Number.isFinite(converted) ? converted : 0;
   }
+  const result=/^[eE][+-]?\d+$/.test(suffix) ? Number(value+suffix)*unit : Number(value)*(scales[suffix]*unit);
+  return Number.isFinite(result) ? result : 0;
 }
 
-/**
- * Parses a Kubernetes memory quantity (e.g., "1Gi", "512Mi", "2k") into bytes.
- * @param q The memory quantity representation as a string or number.
- * @returns The parsed memory value in bytes.
- */
-export function parseK8sMemoryQuantity(q: string | number): number {
-  if (typeof q === 'number') return q;
-  if (!q) return 0;
-  const match = q.trim().match(/^([0-9.]+)([a-zA-Z]*)$/);
-  if (!match) return 0;
-  const val = parseFloat(match[1]);
-  const suffix = match[2];
-
-  if (suffix === '') {
-    return val;
-  }
-  
-  const binaryPower: Record<string, number> = {
-    Ki: 1024,
-    Mi: 1024 * 1024,
-    Gi: 1024 * 1024 * 1024,
-    Ti: 1024 * 1024 * 1024 * 1024,
-    Pi: 1024 * 1024 * 1024 * 1024 * 1024,
-  };
-  
-  const decimalPower: Record<string, number> = {
-    k: 1000,
-    M: 1000 * 1000,
-    G: 1000 * 1000 * 1000,
-    T: 1000 * 1000 * 1000 * 1000,
-    P: 1000 * 1000 * 1000 * 1000 * 1000,
-  };
-
-  if (suffix in binaryPower) {
-    return val * binaryPower[suffix];
-  }
-  if (suffix in decimalPower) {
-    return val * decimalPower[suffix];
-  }
-  return 0;
-}
+export function parseK8sCpuQuantity(q:string|number) { return quantity(q,1000); }
+export function parseK8sMemoryQuantity(q:string|number) { return quantity(q,1); }
 
 /**
  * Formats a byte number to binary-scaled string (e.g. "2GiB").
@@ -147,7 +123,7 @@ export const formatK8sBytes = (bytes: number): string => {
   if (bytes <= 0) return '0B';
   const k = 1024;
   const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  const i = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1));
   const num = bytes / Math.pow(k, i);
   return `${parseFloat(num.toFixed(1))}${sizes[i]}`;
 };

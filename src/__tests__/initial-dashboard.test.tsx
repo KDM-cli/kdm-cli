@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render } from 'ink';
+import { render, Text } from 'ink';
+import { ScreenBoundary } from '../ui/components/ScreenBoundary';
 import { Writable, Readable } from 'node:stream';
 import { Console } from 'node:console';
 import { InitialDashboard, SUB_SCREENS } from '../ui/InitialDashboard';
@@ -94,6 +95,81 @@ describe('InitialDashboard', () => {
     );
   };
 
+  it('recovers a failed screen without exiting the terminal app', async () => {
+    let broken = true;
+    function Child() {
+      if (broken) throw new Error('render failure');
+      return <Text>Recovered screen</Text>;
+    }
+    const app = render(<ScreenBoundary title="resources"><Child /></ScreenBoundary>,
+      { stdout: mockStdout as any, stdin: mockStdin as any, debug: true });
+    try {
+      await waitForFrame(mockStdout, 'Could not display resources');
+      broken = false;
+      mockStdin.sendChar('r');
+      await waitForFrame(mockStdout, 'Recovered screen');
+    } finally { app.unmount(); }
+  });
+
+  it('keeps menus and complete shortcuts visible in a narrow terminal', async () => {
+    mockStdout.columns = 40;
+    mockStdout.rows = 14;
+    const app = renderDashboard();
+    try {
+      await waitForFrame(mockStdout, 'Main actions');
+      mockStdin.sendChar('t');
+      await waitForFrame(mockStdout, 'More tools');
+      await vi.waitFor(() => expect(mockStdout.frames.at(-1)).toContain('AI Cache Manager'));
+      const frame = mockStdout.frames.at(-1)!;
+      expect(frame).toContain('q Quit');
+      expect(frame.trimEnd().split('\n').length).toBeLessThan(14);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it.each(['y', 'n', 'enter'])('only installs a dashboard update after confirmation (%s)', async key => {
+    const onUpdate = vi.fn();
+    const app = renderDashboard({
+      checkUpdate: async () => ({ version: '4.1.2', canInstall: true }),
+      onUpdate,
+    });
+    try {
+      await waitForFrame(mockStdout, 'v4.1.2 available');
+      mockStdin.sendChar('i');
+      await waitForFrame(mockStdout, 'Install and restart');
+      expect(onUpdate).not.toHaveBeenCalled();
+      if (key === 'enter') mockStdin.sendKey('enter');
+      else mockStdin.sendChar(key);
+      if (key === 'y') {
+        await vi.waitFor(() => expect(onUpdate).toHaveBeenCalledWith('4.1.2'));
+      } else {
+        await vi.waitFor(() => expect(mockStdout.frames.at(-1)).toContain('Main actions'));
+        expect(mockStdout.frames.at(-1)).not.toContain('v4.1.2 available');
+        expect(onUpdate).not.toHaveBeenCalled();
+      }
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('explains how to update a copy that KDM cannot replace', async () => {
+    const onUpdate = vi.fn();
+    const app = renderDashboard({ checkUpdate: async () => ({ version: '4.1.2', canInstall: false }), onUpdate });
+    try {
+      await waitForFrame(mockStdout, 'v4.1.2 available');
+      mockStdin.sendChar('i');
+      await waitForFrame(mockStdout, 'npx kdm-cli@4.1.2');
+      mockStdin.sendChar('y');
+      await sleep(50);
+      mockStdin.sendKey('enter');
+      await vi.waitFor(() => expect(mockStdout.frames.at(-1)).toContain('Main actions'));
+      expect(onUpdate).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
   it('renders banner, version, connection status, and command list', async () => {
     const { unmount } = renderDashboard();
 
@@ -103,14 +179,14 @@ describe('InitialDashboard', () => {
     expect(output).toContain('5 containers');
     expect(output).toContain('Kubernetes:');
     expect(output).toContain('12 pods');
-    expect(output).toContain('Minikube:');
-    expect(output).toContain('RUNNING');
+    expect(output).not.toContain('Minikube:');
+    expect(output).not.toContain('AI Cache Manager');
     expect(output).toContain('Analyze Cluster');
     expect(output).toContain('Show Resources');
     unmount();
   });
 
-  it('navigates through menu items with arrow keys and updates preview', async () => {
+  it('navigates through menu items with arrow keys and highlights the selected action', async () => {
     const { unmount } = renderDashboard();
 
     await waitForFrame(mockStdout, '> Analyze Cluster');
@@ -118,8 +194,21 @@ describe('InitialDashboard', () => {
     await waitForFrame(mockStdout, '> Show Resources');
 
     const output = mockStdout.frames.join('\n');
-    expect(output).toContain('Command: kdm show runners');
+    expect(output).toContain('[t] More tools');
     unmount();
+  });
+
+  it('opens secondary tools and returns to the primary menu', async () => {
+    const { unmount } = renderDashboard();
+    try {
+      await waitForFrame(mockStdout, '> Analyze Cluster');
+      mockStdin.sendChar('t');
+      await waitForFrame(mockStdout, '> AI Agent Council');
+      expect(mockStdout.frames.at(-1)).toContain('AI Cache Manager');
+      mockStdin.sendKey('escape');
+      await waitForFrame(mockStdout, 'Main actions');
+      await vi.waitFor(() => expect(mockStdout.frames.at(-1)).toContain('> Analyze Cluster'));
+    } finally { unmount(); }
   });
 
   it('launches selected action on Enter', async () => {
@@ -198,11 +287,11 @@ describe('InitialDashboard', () => {
 
     await waitForFrame(mockStdout, 'Kubernetes & Docker Monitor');
     mockStdin.sendChar('?');
-    await waitForFrame(mockStdout, 'KDM - Kubernetes & Docker Monitoring CLI Help');
+    await waitForFrame(mockStdout, 'KDM Help');
 
     // Press 'b' to go back
     mockStdin.sendChar('b');
-    await waitForFrame(mockStdout, 'Select an Action to Launch:');
+    await waitForFrame(mockStdout, 'Main actions');
 
     unmount();
   });
@@ -212,11 +301,11 @@ describe('InitialDashboard', () => {
 
     await waitForFrame(mockStdout, 'Kubernetes & Docker Monitor');
     mockStdin.sendChar('a');
-    await waitForFrame(mockStdout, 'KDM Analyze Dashboard');
+    await waitForFrame(mockStdout, 'KDM Analyze');
 
     // Press Escape to go back
     mockStdin.sendKey('escape');
-    await waitForFrame(mockStdout, 'Select an Action to Launch:');
+    await waitForFrame(mockStdout, 'Main actions');
 
     unmount();
   });
