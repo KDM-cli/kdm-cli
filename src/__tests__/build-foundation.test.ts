@@ -20,7 +20,7 @@ describe('Milestone 1: Build & Foundation (F-01)', () => {
       expect(pkg.dependencies).toBeDefined();
       expect(pkg.dependencies['@google/genai']).toBe('^1.30.0');
       expect(pkg.dependencies['zod']).toBe('^3.25.76');
-      expect(pkg.dependencies['diff']).toBe('^8.0.3');
+      expect(pkg.dependencies['diff']).toBe('^9.0.0');
 
       expect(pkg.devDependencies).toBeDefined();
       expect(pkg.devDependencies['@types/diff']).toBe('^8.0.0');
