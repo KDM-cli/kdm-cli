@@ -65,7 +65,7 @@ export const diagnosticRequestSchema = z.object({
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 const jsonValue: z.ZodType<JsonValue> = z.lazy(() => z.union([
   z.string(), z.number().finite(), z.boolean(), z.null(),
-  z.array(jsonValue), z.record(jsonValue),
+  z.array(jsonValue), z.record(z.string(), jsonValue),
 ]));
 
 export const collectionOutcomeSchema = z.enum([
@@ -78,7 +78,7 @@ export const evidenceItemSchema = z.object({
   }).strict(),
   startedAt: timestamp, finishedAt: timestamp, outcome: collectionOutcomeSchema,
   // This marker is a boundary promise; actual redaction is implemented in step 5.
-  redaction: z.literal('sanitized'), value: z.record(jsonValue).optional(),
+  redaction: z.literal('sanitized'), value: z.record(z.string(), jsonValue).optional(),
   error: z.object({ code: id, message: id }).strict().optional(),
 }).strict().superRefine((evidence, ctx) => {
   if (Date.parse(evidence.finishedAt) < Date.parse(evidence.startedAt)) {

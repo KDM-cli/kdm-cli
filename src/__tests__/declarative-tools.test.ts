@@ -128,6 +128,8 @@ describe('Feature F-03: Declarative Cluster Tools', () => {
       enabled: z.boolean().describe('Feature status'),
       tags: z.array(z.string()).describe('Workload tags'),
       environment: z.enum(['dev', 'staging', 'production']).describe('Deployment env'),
+      transformedValue: z.string().transform((value) => value.trim()),
+      preprocessedValue: z.preprocess((value) => value, z.string()),
       optionalNote: z.string().optional().describe('Optional note'),
       timeoutSeconds: z.number().int().default(30).describe('Timeout with default'),
     });
@@ -149,6 +151,8 @@ describe('Feature F-03: Declarative Cluster Tools', () => {
 
     expect(props.environment.type).toBe(Type.STRING);
     expect(props.environment.enum).toEqual(['dev', 'staging', 'production']);
+    expect(props.transformedValue.type).toBe(Type.STRING);
+    expect(props.preprocessedValue.type).toBe(Type.STRING);
 
     expect(props.timeoutSeconds.default).toBe(30);
 

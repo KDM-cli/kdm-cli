@@ -22,7 +22,7 @@ export const CodebaseInvestigatorInputSchema = z.object({
   prompt: z.string().optional().describe('Delegation prompt string'),
   workspaceRoot: z.string().optional().describe('Directory path of local workspace root'),
   workspaceFiles: z
-    .record(z.string())
+    .record(z.string(), z.string())
     .optional()
     .describe('In-memory virtual file map for testing or isolated executions'),
   liveClusterState: z
@@ -32,7 +32,7 @@ export const CodebaseInvestigatorInputSchema = z.object({
       namespace: z.string().optional(),
       memoryLimit: z.string().optional(),
       containerName: z.string().optional(),
-      secretKeys: z.record(z.array(z.string())).optional().describe('Observed key names by Secret name in the supplied namespace'),
+      secretKeys: z.record(z.string(), z.array(z.string())).optional().describe('Observed key names by Secret name in the supplied namespace'),
       cpuLimit: z.string().optional(),
       exitCode: z.number().optional(),
       errorLog: z.string().optional(),
