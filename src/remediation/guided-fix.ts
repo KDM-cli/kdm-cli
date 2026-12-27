@@ -6,6 +6,7 @@ import type { AnalysisOptions, AnalysisOutput } from '../analysis/types';
 import { getK8sApi, type KubernetesClientOptions } from '../kubernetes/client';
 import { statusCode } from '../kubernetes/discovery';
 import { parseK8sCpuQuantity, parseK8sMemoryQuantity } from '../kubernetes/pods';
+import { crashLogs, leakWarning, raisedFrom, rememberLimit } from './evidence';
 import { fixClient, FixError } from './workload-fix';
 
 /**
@@ -22,7 +23,7 @@ type Change = { field: string; old?: string; value: string } & (
 );
 type Plan = {
   target: Resource; container?: string; summary: string; prompt: string; note: string; warning: string;
-  current: string; suggested: string; secret?: boolean; build: (input: string) => Change;
+  current: string; suggested: string; secret?: boolean; logs?: string[]; history?: string; build: (input: string) => Change;
 };
 export interface GuidedDraft extends Omit<Plan, 'build' | 'target'> {
   context: string;
@@ -193,6 +194,7 @@ function containerChange(target: Resource, name: string, patch: Dict, shown: { f
   if (target.kind === 'Pod' && !inPlace) {
     const object = podCopy(target);
     const c = (object.spec![list] as Dict[]).find(x => x.name === name)!;
+    if (patch.resources?.limits?.memory) rememberLimit(object.metadata!, c as V1Container);
     for (const [key, value] of Object.entries(patch)) {
       if (key === 'env') c.env = [...(c.env ?? []).filter((e: Dict) => e.name !== value[0].name), { name: value[0].name, value: value[0].value }];
       else if (key === 'resources') for (const [k, v] of Object.entries(value as Dict)) c.resources = { ...c.resources, [k]: { ...c.resources?.[k], ...v } };
@@ -231,7 +233,7 @@ function schedulingPlan(target: Resource, pod: Resource): Plan | undefined {
   };
 }
 
-function containerPlan(target: Resource, pod: Resource, wanted?: string): Plan | undefined {
+async function containerPlan(client: KubernetesClientOptions, target: Resource, pod: Resource, wanted?: string): Promise<Plan | undefined> {
   const statuses = [...(pod as V1Pod).status?.initContainerStatuses ?? [], ...(pod as V1Pod).status?.containerStatuses ?? []];
   const failing = statuses.filter(s => !s.ready && (s.state?.waiting || (s.state?.terminated && s.state.terminated.exitCode !== 0)));
   const status = failing.find(s => s.name === wanted) ?? (wanted ? undefined : failing[0]);
@@ -253,13 +255,18 @@ function containerPlan(target: Resource, pod: Resource, wanted?: string): Plan |
     },
   };
 
+  const { name, namespace } = pod.metadata!;
+  const logs = await crashLogs(client, { name: name!, namespace: namespace! }, status);
+
   if (last?.reason === 'OOMKilled') {
+    const from = await raisedFrom(client, target, container);
     const old = container.resources?.limits?.memory;
     const bytes = old ? parseK8sMemoryQuantity(old) : 0;
     return {
-      ...base, summary: 'OOMKilled. The container ran out of memory.', prompt: 'New memory limit (Mi or Gi)', current: old ?? '(no limit)',
-      suggested: bytes ? Math.ceil(bytes * 2 / 2 ** 20) + 'Mi' : '',
-      note: 'The suggestion is twice the current limit. An app that leaks memory will still run out.',
+      ...base, logs, history: from && leakWarning(from, container.resources?.limits?.memory), summary: 'OOMKilled. The container ran out of memory.', prompt: 'New memory limit (Mi or Gi)', current: old ?? '(no limit)',
+      // Repeating the same guess is not advice. After one raise the user has to choose.
+      suggested: bytes && !from ? Math.ceil(bytes * 2 / 2 ** 20) + 'Mi' : '',
+      note: from ? 'Check actual usage before raising it again.' : 'The suggestion is twice the current limit. An app that leaks memory will still run out.',
       build(input) {
         if (!/^[1-9]\d{0,6}(Mi|Gi)$/.test(input) || parseK8sMemoryQuantity(input) <= bytes) throw new FixError('Enter a larger limit such as 256Mi or 1Gi.');
         return containerChange(target, container.name, { resources: { limits: { memory: input } } }, { field: 'resources/limits/memory', old, value: input });
@@ -270,7 +277,7 @@ function containerPlan(target: Resource, pod: Resource, wanted?: string): Plan |
   if (last && last.exitCode !== 0) {
     const command = [...container.command ?? [], ...container.args ?? []];
     return {
-      ...base, summary: 'The app itself exits with code ' + last.exitCode + '. Check its logs for the reason.',
+      ...base, logs, summary: 'The app itself exits with code ' + last.exitCode + '. ' + (logs.length ? 'Its last output is below.' : 'Check its logs for the reason.'),
       prompt: 'Set an environment variable (NAME=value), or a new command as a JSON array (["app","--flag"])',
       current: 'command ' + (command.length ? JSON.stringify(command) : '(image default)'), suggested: '',
       note: 'If the bug is in the app, fix and rebuild the image instead. Do not type passwords here. Use a Secret.',
@@ -349,7 +356,7 @@ export async function prepareGuidedFix(output: AnalysisOutput, options: Analysis
       const wanted = failure.container ?? (live.kind === 'Pod' ? ref.container : undefined);
       plan = schedulingPlan(target, pod) ?? await missingConfig(api, target, pod);
       // The template of a Job cannot change, and a ReplicaSet does not replace its Pods.
-      if (!plan && !['Job', 'ReplicaSet'].includes(target.kind!)) plan = containerPlan(target, pod, wanted);
+      if (!plan && !['Job', 'ReplicaSet'].includes(target.kind!)) plan = await containerPlan(client, target, pod, wanted);
       else if (plan && ['Job', 'ReplicaSet'].includes(target.kind!) && plan.container) plan = undefined;
     }
   }
@@ -363,7 +370,7 @@ export async function prepareGuidedFix(output: AnalysisOutput, options: Analysis
   const draft: GuidedDraft = {
     context: scope.context!, target: { kind: target.kind!, name: meta.name!, namespace: meta.namespace ?? '', uid: meta.uid! },
     container: plan.container, summary: plan.summary, prompt: plan.prompt, note: plan.note, warning: plan.warning,
-    current: plan.current, suggested: plan.suggested, secret: plan.secret,
+    current: plan.current, suggested: plan.suggested, secret: plan.secret, logs: plan.logs, history: plan.history,
   };
   sessions.set(draft, { client, api, subject, plan });
   return draft;

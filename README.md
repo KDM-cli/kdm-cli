@@ -267,6 +267,8 @@ In the `kdm analyze` dashboard, press `a` on a finding tied to a live Kubernetes
 
 Standalone Pods cannot be edited in place for most fields. KDM warns you, then deletes and recreates the Pod.
 
+For a crashing container the dialog shows its last log lines. If a memory limit was already raised and the container still runs out of memory, KDM says that it may be a leak and stops suggesting a higher limit. It sees earlier limits of Deployments, and of standalone Pods that KDM recreated.
+
 ### Approved Deployment remediation
 
 `kdm remediate` is an opt-in terminal workflow requiring Python 3 and kubectl. Use it when a Deployment is deliberately paused, has pending replica updates, and the operator has decided to continue the rollout.

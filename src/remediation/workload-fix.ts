@@ -1,5 +1,6 @@
 import { PatchStrategy, setHeaderOptions, type V1Pod, type V1Container, type V1ObjectMeta } from '@kubernetes/client-node';
 import { setTimeout as delay } from 'node:timers/promises';
+import { crashLogs, leakWarning, raisedFrom } from './evidence';
 import { activeFault, type PodCause } from '../analysis/pod-cause';
 import type { AnalysisOptions, AnalysisOutput } from '../analysis/types';
 import type { KubernetesResourceOptions } from '../kubernetes/resources';
@@ -82,7 +83,7 @@ async function inspect(session: Session) {
   if (!owner) {
     if (fault !== 'image') throw new UnsupportedFixError('This standalone Pod cannot be patched in place for that field. Update its source manifest.');
     const target: Target = { kind: 'Pod', name, uid, namespace };
-    return { target, version: podVersion, containers: pod.spec!.containers, running };
+    return { target, version: podVersion, containers: pod.spec!.containers, running, status };
   }
   const kind = owner.kind;
   if (kind !== 'Deployment' && kind !== 'StatefulSet' && kind !== 'DaemonSet') {
@@ -104,7 +105,7 @@ async function inspect(session: Session) {
       ('updateStrategy' in workload.spec && workload.spec.updateStrategy?.type === 'OnDelete')) {
     throw new FixError('This workload requires a change through its managing controller or rollout policy.');
   }
-  return { target, version, containers: workload.spec.template.spec?.containers ?? [], running };
+  return { target, version, containers: workload.spec.template.spec?.containers ?? [], running, status };
 }
 
 function fieldValue(container: V1Container, field: Field) {
@@ -151,12 +152,15 @@ export async function prepareFix(output: AnalysisOutput, options: AnalysisOption
   const bytes = memory && parseK8sMemoryQuantity(memory);
   if (cause.fault === 'memory' && !bytes) throw new UnsupportedFixError('No existing memory limit to raise. Check node pressure and application usage first.');
   if (cause.fault === 'readiness' && !template.readinessProbe?.httpGet) throw new UnsupportedFixError('Only HTTP readiness probes support an in-place correction.');
-  const suggested = cause.fault === 'memory' && bytes ? Math.ceil(bytes * 2 / 2 ** 20) + 'Mi' : '';
+  const { kind, name, namespace } = live.target;
+  const from = cause.fault === 'memory' ? await raisedFrom(client, { kind, metadata: { name, namespace, uid: live.target.uid } }, template) : undefined;
+  const logs = cause.fault === 'memory' ? await crashLogs(client, { name: cause.name, namespace: cause.namespace }, live.status) : [];
+  const suggested = cause.fault === 'memory' && bytes && !from ? Math.ceil(bytes * 2 / 2 ** 20) + 'Mi' : '';
   const prompt = cause.fault === 'memory' ? 'New memory limit (Mi or Gi)' :
     cause.fault === 'image' ? 'Correct image including tag or digest' : 'Correct HTTP readiness path or numeric port';
   const current = cause.fault === 'memory' ? memory : cause.fault === 'image' ? template.image :
     String(template.readinessProbe!.httpGet!.port) + (template.readinessProbe!.httpGet!.path ?? '/');
-  return { session, target: live.target, version: live.version, index, template, running: live.running, suggested, prompt, current };
+  return { session, target: live.target, version: live.version, index, template, running: live.running, suggested, prompt, current, logs, history: from && leakWarning(from, memory) };
 }
 
 export type FixDraft = Awaited<ReturnType<typeof prepareFix>>;
