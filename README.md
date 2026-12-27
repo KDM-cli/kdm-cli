@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![All Contributors](https://img.shields.io/github/all-contributors/KDM-cli/kdm-cli?color=ee8449&style=flat-square)](#contributors)
 [![GitHub stars](https://img.shields.io/github/stars/KDM-cli/kdm-cli?style=flat-square&logo=github)](https://github.com/KDM-cli/kdm-cli)
-[![Node](https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square&logo=node.js)](https://nodejs.org)
+[![Node](https://img.shields.io/badge/node-22.18%2B%20%7C%2024%2B-339933?style=flat-square&logo=node.js)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?style=flat-square&logo=typescript)](https://www.typescriptlang.org)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square)](CONTRIBUTING.md)
 
@@ -51,6 +51,7 @@ Unlike tools that focus on a single runtime ([k9s] for Kubernetes or [lazydocker
 | **Log Fetching** | Searchable, live-streaming logs (`kdm logs`) with Docker-to-Kubernetes fallback |
 | **Multi-Agent SRE** | Optional Python + Ollama council (`kdm analyze --multi-agent`) backed by a 4-tier Graceful Degradation Ladder |
 | **AI Diagnostics** | Scan **24** built-in Kubernetes analyzers plus `KEDA`, `Kyverno`, and `Prometheus` integrations (`kdm analyze`) |
+| **Crash Cause Hints** | Reads a crashed container's last log lines and names the likely cause in the fix dialog (`kdm analyze`, then `a`). Works offline, without an AI provider |
 | **Codebase Investigator** | Correlates live cluster symptoms (OOMs, JVM `-Xmx` heap limits, missing `secretKeyRef` keys) with local YAML manifests and code |
 | **Safe Remediation** | Declarative Zod-validated K8s/Docker tools guarded by explicit `[y/N]` confirmation (`SafetyPrompt`) and parameterized `execFile` auditing |
 | **AI Providers** | Configure **14** AI backends (`kdm auth`) including OpenAI, Anthropic, Google Gemini (`@google/genai`), Vertex, Ollama, Bedrock, Groq, WatsonX, and OCI GenAI |
@@ -236,7 +237,7 @@ Run `kdm analyze --multi-agent` to watch the council in an interactive terminal.
 
 In the interactive analyzer, select a finding and press **a**. KDM checks the Pod and owner in the original context. For a supported issue, edit the proposed memory limit, enter a trusted image with a tag or digest, or supply the correct HTTP readiness path or port. The memory suggestion doubles the current limit. Check node capacity and application usage first. An image pull error may also mean the registry needs credentials.
 
-Press **Enter** for a Kubernetes server dry run. Review the context, namespace, target, container and exact field change. Press **y** to patch the live cluster or **n** or **Esc** to cancel. Template changes affect all replicas of a Deployment, StatefulSet or DaemonSet. Standalone Pods support image changes only. Other cases require manual review. Your Kubernetes identity needs read access to the resources and patch permission on the target.
+Press **Enter** for a Kubernetes server dry run. Review the context, namespace, target, container and exact field change. Press **y** to patch the live cluster or **n** or **Esc** to cancel. Template changes affect all replicas of a Deployment, StatefulSet or DaemonSet. For other findings, and for standalone Pods, see [Reviewed fixes in Analyze](#reviewed-fixes-in-analyze). Your Kubernetes identity needs read access to the resources and patch permission on the target.
 
 KDM rechecks the target and uses a conditional JSON Patch. It waits up to 90 seconds for rollout readiness, checks the workload and its Pods again, and refreshes the dashboard. A named Pod or ReplicaSet view follows its controller across replacement. **Resolved** requires a healthy rollout and complete checks. A timeout or failed check leaves the change in place and the outcome unverified. Press **r** to scan again.
 
@@ -267,7 +268,29 @@ In the `kdm analyze` dashboard, press `a` on a finding tied to a live Kubernetes
 
 Standalone Pods cannot be edited in place for most fields. KDM warns you, then deletes and recreates the Pod.
 
-For a crashing container the dialog shows its last log lines. When the app itself exits and the log is clear enough, it also names a likely cause, such as a refused connection or a missing setting. A small model bundled with KDM reads up to 100 log lines on your computer and sends them nowhere. It can be wrong, so it never fills in or applies a fix. If a memory limit was already raised and the container still runs out of memory, KDM says that it may be a leak and stops suggesting a higher limit. It sees earlier limits of Deployments, and of standalone Pods that KDM recreated.
+For a crashing container the dialog shows its last log lines. If a memory limit was already raised and the container still runs out of memory, KDM says that it may be a leak and stops suggesting a higher limit. It sees earlier limits of Deployments, and of standalone Pods that KDM recreated.
+
+#### Likely crash cause
+
+When the app itself exits, the dialog also names the likely cause if the log is clear enough:
+
+```
+Likely cause the app cannot reach another service (100% sure, from the log). Check that it is running and that the host and port are correct.
+Last log lines before the crash
+  Error: connect ECONNREFUSED 10.0.0.5:5432
+```
+
+| Area | Causes KDM can name |
+|------|---------------------|
+| **Network** | Another service cannot be reached, port already in use, TLS certificate problem |
+| **Configuration** | Missing setting, invalid setting or config file, failed login or access check |
+| **Files and image** | Missing file, permission denied, missing package or library, start command that cannot run |
+| **Resources** | Out of memory, disk or volume full |
+| **App and data** | Bug in the app code, missing database table or column |
+
+- KDM reads up to 100 log lines for this and shows the last 5. It works offline with a small built-in model, so the lines are not sent anywhere.
+- The hint is a guess and can be wrong. It appears only when KDM is at least 60% sure, and it never fills in or applies a fix.
+- There is no hint when Kubernetes already reports `OOMKilled`, because the cause is known.
 
 ### Approved Deployment remediation
 
