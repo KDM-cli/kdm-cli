@@ -5,6 +5,7 @@ import type { AnalysisOptions, AnalysisOutput } from '../../analysis/types';
 import type { PodCause } from '../../analysis/pod-cause';
 import type { Failure } from '../../analyzers/types';
 import { applyAndVerify, fixMessage, prepareFix, previewFix, UnsupportedFixError } from '../../remediation/workload-fix';
+import type { CrashCause } from '../../remediation/crash-cause';
 import { applyGuidedFix, prepareGuidedFix, previewGuidedFix } from '../../remediation/guided-fix';
 import { Spinner } from './Spinner';
 import { KeyHint } from './KeyHint';
@@ -30,7 +31,7 @@ export type FixTarget = { kind: string; name: string; namespace: string; uid: st
 type Review = { input: string; field: string; old?: string | number; value: string | number; destructive?: boolean };
 type Fix = {
   summary: string; context: string; target: FixTarget; container?: string; warning: string; note: string;
-  current?: string; suggested: string; prompt: string; secret?: boolean; logs?: string[]; history?: string;
+  current?: string; suggested: string; prompt: string; secret?: boolean; logs?: string[]; likely?: CrashCause; history?: string;
   preview: (input: string) => Promise<Review>;
   apply: (input: string, progress: (message: string, stage: 'apply' | 'verify') => void) => Promise<{ verified: boolean; target: FixTarget }>;
 };
@@ -135,6 +136,7 @@ export function ApplyFix(props: Props) {
         <Text color="yellow">{draft.warning}</Text>
         {draft.history && <Text bold color="red">{draft.history}</Text>}
         <Text dimColor>{draft.note}</Text>
+        {!review && draft.likely && <Text>Likely cause <Text bold color="magenta">{draft.likely.title}</Text> ({Math.round(draft.likely.confidence * 100)}% sure, from the log). {draft.likely.hint}</Text>}
         {!review && Boolean(draft.logs?.length) && <Box flexDirection="column">
           <Text bold>Last log lines before the crash</Text>
           {draft.logs!.map((line, i) => <Text key={i} wrap="truncate-end">  {line}</Text>)}

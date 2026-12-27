@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KubernetesObjectApi } from '@kubernetes/client-node';
 import { applyGuidedFix, fieldPatch, prepareGuidedFix, previewGuidedFix } from '../remediation/guided-fix';
+import * as client from '../kubernetes/client';
 import * as workload from '../remediation/workload-fix';
 
 const service = () => ({ apiVersion: 'v1', kind: 'Service', metadata: { name: 'web', namespace: 'demo', uid: 'u1', resourceVersion: '5' },
@@ -66,6 +67,24 @@ describe('guided fix review', () => {
     live = { ...service(), metadata: { ...service().metadata, uid: 'u2' } };
     await expect(previewGuidedFix(draft, 'spec.selector.app=web')).rejects.toThrow(/replaced/);
     expect(api.patch).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the likely cause when the app exits, but not when Kubernetes already knows it', async () => {
+    const read = vi.fn().mockResolvedValue('starting\nError: connect ECONNREFUSED 10.0.0.5:5432\n');
+    vi.spyOn(client, 'getK8sApi').mockReturnValue({ readNamespacedPodLog: read } as never);
+    const crashed = (terminated: object) => {
+      const object: any = pod();
+      // A missing Secret would be reported first.
+      delete object.spec.containers[0].env;
+      object.status.containerStatuses[0] = { name: 'app', ready: false, state: { waiting: { reason: 'CrashLoopBackOff' } }, lastState: { terminated } };
+      return draftFor(object);
+    };
+    const draft = await crashed({ reason: 'Error', exitCode: 1 });
+    expect(draft.likely).toMatchObject({ label: 'dependency_unreachable' });
+    expect(draft.suggested).toBe('');
+    expect((await crashed({ reason: 'OOMKilled', exitCode: 137 })).likely).toBeUndefined();
+    read.mockResolvedValue('bye\n');
+    expect((await crashed({ reason: 'Error', exitCode: 1 })).likely).toBeUndefined();
   });
 
   it('refuses a dry run that Kubernetes accepted without changing anything', async () => {

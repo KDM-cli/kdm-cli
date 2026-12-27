@@ -1,0 +1,26 @@
+{
+ "rules_only": {
+  "synthetic_f1": 0.5317641817507723,
+  "github": 0.7415730337078652,
+  "programs": 0.8055555555555556
+ },
+ "chosen": {
+  "chars": true,
+  "rules": true,
+  "size": 4096,
+  "C": 10,
+  "real_weight": 3
+ },
+ "cross_validated": {
+  "synthetic_f1": 0.7621664553056425,
+  "github": 0.8876404494382022,
+  "programs": 0.9444444444444444
+ },
+ "final_on_local_programs": 0.9444444444444444,
+ "cutoff": 0.49999999999999994,
+ "size_kb": 33,
+ "ms_per_log": 0.8,
+ "int8_agrees": 1.0,
+ "cpu_cores": 4,
+ "seconds": 41
+}

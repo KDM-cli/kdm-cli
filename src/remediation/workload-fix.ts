@@ -154,7 +154,7 @@ export async function prepareFix(output: AnalysisOutput, options: AnalysisOption
   if (cause.fault === 'readiness' && !template.readinessProbe?.httpGet) throw new UnsupportedFixError('Only HTTP readiness probes support an in-place correction.');
   const { kind, name, namespace } = live.target;
   const from = cause.fault === 'memory' ? await raisedFrom(client, { kind, metadata: { name, namespace, uid: live.target.uid } }, template) : undefined;
-  const logs = cause.fault === 'memory' ? await crashLogs(client, { name: cause.name, namespace: cause.namespace }, live.status) : [];
+  const logs = cause.fault === 'memory' ? (await crashLogs(client, { name: cause.name, namespace: cause.namespace }, live.status)).logs : [];
   const suggested = cause.fault === 'memory' && bytes && !from ? Math.ceil(bytes * 2 / 2 ** 20) + 'Mi' : '';
   const prompt = cause.fault === 'memory' ? 'New memory limit (Mi or Gi)' :
     cause.fault === 'image' ? 'Correct image including tag or digest' : 'Correct HTTP readiness path or numeric port';

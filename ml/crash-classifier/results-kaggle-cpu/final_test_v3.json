@@ -1,0 +1,30 @@
+{
+ "rules, 40 lines": {
+  "accuracy": 0.702,
+  "hints_shown": 46,
+  "hints_right": 0.826,
+  "causes_found": 0.603,
+  "false_hints_no_cause": 3
+ },
+ "new, 40 lines": {
+  "accuracy": 0.809,
+  "hints_shown": 56,
+  "hints_right": 0.893,
+  "causes_found": 0.794,
+  "false_hints_no_cause": 4
+ },
+ "rules, 5 lines": {
+  "accuracy": 0.66,
+  "hints_shown": 36,
+  "hints_right": 0.889,
+  "causes_found": 0.508,
+  "false_hints_no_cause": 1
+ },
+ "new, 5 lines": {
+  "accuracy": 0.734,
+  "hints_shown": 45,
+  "hints_right": 0.911,
+  "causes_found": 0.651,
+  "false_hints_no_cause": 2
+ }
+}
