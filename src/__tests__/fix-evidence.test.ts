@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as client from '../kubernetes/client';
-import { crashLogs, raisedFrom, rememberLimit } from '../remediation/evidence';
+import { crashLogs, pickLogs, raisedFrom, rememberLimit } from '../remediation/evidence';
 
 afterEach(() => vi.restoreAllMocks());
 const pod = { name: 'web', namespace: 'demo' };
@@ -34,6 +34,40 @@ describe('crash logs', () => {
     expect(read).not.toHaveBeenCalled();
     vi.spyOn(client, 'getK8sApi').mockReturnValue({ readNamespacedPodLog: vi.fn().mockRejectedValue({ code: 403 }) } as never);
     expect(await crashLogs({}, pod, { name: 'app', state: { terminated: {} } } as never)).toEqual({ logs: [], lines: [] });
+  });
+});
+
+describe('log lines to show', () => {
+  const frames = (n: number) => Array.from({ length: n }, (_, i) => `    at step${i} (/app/index.js:${i}:1)`);
+  it('starts at the message when Node.js prints details after it', () => {
+    expect(pickLogs(['starting api', 'node:events:498', '      throw er;', '      ^', 'Error: connect ECONNREFUSED 10.0.0.5:5432', ...frames(1),
+      "Emitted 'error' event on Socket instance at:", ...frames(3), '  errno: -111,', "  code: 'ECONNREFUSED',", "  syscall: 'connect',", "  address: '10.0.0.5',", '  port: 5432', '}', 'Node.js v22.24.0']))
+      .toEqual(['Error: connect ECONNREFUSED 10.0.0.5:5432', "Emitted 'error' event on Socket instance at:", '  errno: -111,', "  code: 'ECONNREFUSED',", "  syscall: 'connect',"]);
+  });
+  it('fills up with the first stack frames, in order', () => {
+    expect(pickLogs(['SyntaxError: Unexpected token', ...frames(9), 'Node.js v22.24.0'])).toEqual(['SyntaxError: Unexpected token', ...frames(4)]);
+  });
+  it.each([
+    ['the cause inside a Node.js error', '  [cause]: Error: connect ECONNREFUSED 127.0.0.1:80', 'TypeError: fetch failed'],
+    ['the last cause in Java', 'Caused by: java.net.ConnectException: Connection refused', 'Exception in thread "main" java.lang.IllegalStateException: failed'],
+    ['a Java exception without a message', 'Exception in thread "main" java.lang.NullPointerException', 'starting'],
+    ['a Node.js error with a code', 'TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be a string', 'starting'],
+    ['a Go panic', 'panic: assignment to entry in nil map', 'starting'],
+    ['a Ruby error', "app.rb:1:in `read': No such file or directory (Errno::ENOENT)", 'starting'],
+  ])('finds %s', (_, message, before) => {
+    expect(pickLogs([before, ...frames(2), message, ...frames(8)])[0]).toBe(message);
+  });
+  it('keeps the last lines when the app went on after an error, or when there is no message', () => {
+    const later = ['listening', 'request 1', 'request 2', 'request 3', 'request 4', 'request 5'];
+    expect(pickLogs(['Error: cache miss', ...later])).toEqual(later.slice(-5));
+    expect(pickLogs(later)).toEqual(later.slice(-5));
+    expect(pickLogs(['one', 'KeyError: x'])).toEqual(['one', 'KeyError: x']);
+    expect(pickLogs([])).toEqual([]);
+  });
+  it('stays fast on very long lines', () => {
+    const start = performance.now();
+    pickLogs(Array(100).fill('a'.repeat(100000)));
+    expect(performance.now() - start).toBeLessThan(500);
   });
 });
 
