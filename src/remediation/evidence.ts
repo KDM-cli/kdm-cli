@@ -9,6 +9,28 @@ const READ_LINES = 100;
 const MAX_LINE = 200;
 const LIMITS_ANNOTATION = 'kdm-cli/previous-memory-limits';
 
+/** The line that says what went wrong, such as "TypeError: x is not a function" or "panic: ...". */
+const MESSAGE = /(?:^|[\s.$:"])(?:\w*(?:Error|Exception)(?: \[\w+\])?(?::\s|$)|(?:panic|fatal error|FATAL ERROR): )|\((?:\w+::)*(?:\w+Error|Errno::\w+)\)$/;
+const FRAME = /^\s*(?:at |from |File "|\.\.\. \d+ |\d+: 0x)/;
+const FILLER = /^(?:[\s{}()[\],;^~]*|Node\.js v.*)$/;
+
+/**
+ * The lines to show. Usually the last ones, but Node.js, Java and Go print a stack or details after the message.
+ * In that case start at the message, and prefer details over stack frames.
+ */
+export function pickLogs(lines: string[]): string[] {
+  const text = lines.map(line => line.slice(0, 500));
+  const last = lines.slice(-LOG_LINES);
+  const at = text.map(line => MESSAGE.test(line) && !FRAME.test(line)).lastIndexOf(true);
+  if (at < 0 || at >= lines.length - LOG_LINES) return last;
+  const after = text.map((_, i) => i).slice(at + 1);
+  // Normal output after the message means that the app survived that error.
+  if (after.filter(i => /^\w/.test(text[i]) && !FRAME.test(text[i]) && !FILLER.test(text[i])).length >= LOG_LINES) return last;
+  const useful = after.filter(i => !FILLER.test(text[i]));
+  const ranked = [...useful.filter(i => !FRAME.test(text[i])), ...useful.filter(i => FRAME.test(text[i]))];
+  return [at, ...ranked.slice(0, LOG_LINES - 1).sort((a, b) => a - b)].map(i => lines[i]);
+}
+
 /** Last output of the run that crashed: a few lines to show and more to look for the cause.
  * Terminal control sequences in it must not reach the screen. */
 export async function crashLogs(client: KubernetesClientOptions, pod: { name: string; namespace: string }, status?: V1ContainerStatus): Promise<{ logs: string[]; lines: string[] }> {
@@ -21,7 +43,7 @@ export async function crashLogs(client: KubernetesClientOptions, pod: { name: st
     const lines = String(text ?? '').split(/\r?\n/)
       .map(line => line.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trimEnd())
       .filter(Boolean);
-    return { lines, logs: lines.slice(-LOG_LINES).map(line => line.length > MAX_LINE ? line.slice(0, MAX_LINE) + '…' : line) };
+    return { lines, logs: pickLogs(lines).map(line => line.length > MAX_LINE ? line.slice(0, MAX_LINE) + '…' : line) };
   } catch {
     return { logs: [], lines: [] };
   }
