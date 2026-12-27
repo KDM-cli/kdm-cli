@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { classifyCrash, likelyCause } from '../remediation/crash-cause';
 
-/** Expected values come from ml/crash-classifier/crashlog.py. */
+/** Expected values come from the original model, before it was packed. */
 const PARITY = { label: 'dependency_unreachable', confidence: 0.999331, lines: ['web-1  | INFO starting', 'web-1  | Error: getaddrinfo ENOTFOUND orders-db', 'web-1  | startup failed'] };
 const nodeStack = Array.from({ length: 45 }, (_, i) => `${i}: 0x10${i}a node::Start(int, char**) [/usr/local/bin/node]`);
 
@@ -32,7 +32,7 @@ describe('likely crash cause', () => {
     expect(likelyCause(lines)).toBeUndefined();
   });
 
-  it('gives the same probability as the Python model', () => {
+  it('gives the same probability as the original model', () => {
     const { label, confidence } = classifyCrash(PARITY.lines);
     expect(label).toBe(PARITY.label);
     expect(confidence).toBeCloseTo(PARITY.confidence, 4);
