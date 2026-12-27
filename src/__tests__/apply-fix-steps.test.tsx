@@ -79,3 +79,17 @@ it('shows only the position in a narrow terminal', async () => {
     app.unmount();
   }
 });
+
+it('shows the likely cause above the log lines', async () => {
+  mockFix();
+  vi.mocked(fix.prepareFix).mockResolvedValue({ target: { kind: 'Pod', name: 'web', namespace: 'demo' }, session: { context: 'local' },
+    current: '64Mi', suggested: '', prompt: 'New limit', logs: ['connect ECONNREFUSED'],
+    likely: { label: 'x', confidence: 0.94, title: 'the app cannot reach another service', hint: 'Check the host.' } } as never);
+  const { app, shows } = open(120);
+  try {
+    await shows('Likely cause the app cannot reach another service (94% sure, from the log). Check the host.');
+    await shows('Last log lines before the crash');
+  } finally {
+    app.unmount();
+  }
+});

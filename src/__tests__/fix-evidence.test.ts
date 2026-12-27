@@ -14,21 +14,26 @@ describe('crash logs', () => {
     return crashLogs({}, pod, status as never);
   };
   it('reads the run that crashed', async () => {
-    expect(await logs('one\n\ntwo\n')).toEqual(['one', 'two']);
-    expect(read).toHaveBeenCalledWith(expect.objectContaining({ container: 'app', previous: true, tailLines: 5 }));
+    expect(await logs('one\n\ntwo\n')).toEqual({ logs: ['one', 'two'], lines: ['one', 'two'] });
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ container: 'app', previous: true, tailLines: 100 }));
     await logs('x', { name: 'app', state: { terminated: { exitCode: 1 } } });
     expect(read).toHaveBeenCalledWith(expect.objectContaining({ previous: false }));
   });
+  it('shows only the end but keeps earlier lines for finding the cause', async () => {
+    const { logs: shown, lines } = await logs(Array.from({ length: 60 }, (_, i) => 'line ' + i).join('\n'));
+    expect(shown).toEqual(['line 55', 'line 56', 'line 57', 'line 58', 'line 59']);
+    expect(lines).toHaveLength(60);
+  });
   it('removes terminal control sequences and shortens long lines', async () => {
-    const [first, second] = await logs('\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b[2J end\r\n' + 'a'.repeat(500));
+    const { logs: [first, second] } = await logs('\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b[2J end\r\n' + 'a'.repeat(500));
     expect(first).toBe('red end');
     expect(second).toHaveLength(201);
   });
   it('reads nothing for a container that never ran and tolerates a refused read', async () => {
-    expect(await logs('x', { name: 'app', state: { waiting: {} } })).toEqual([]);
+    expect(await logs('x', { name: 'app', state: { waiting: {} } })).toEqual({ logs: [], lines: [] });
     expect(read).not.toHaveBeenCalled();
     vi.spyOn(client, 'getK8sApi').mockReturnValue({ readNamespacedPodLog: vi.fn().mockRejectedValue({ code: 403 }) } as never);
-    expect(await crashLogs({}, pod, { name: 'app', state: { terminated: {} } } as never)).toEqual([]);
+    expect(await crashLogs({}, pod, { name: 'app', state: { terminated: {} } } as never)).toEqual({ logs: [], lines: [] });
   });
 });
 

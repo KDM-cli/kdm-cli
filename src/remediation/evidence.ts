@@ -4,21 +4,26 @@ import { parseK8sMemoryQuantity } from '../kubernetes/pods';
 
 /** Context that helps the user choose a value. None of it is required, so a refused read only hides it. */
 const LOG_LINES = 5;
+/** The cause is often far above the end, for example before a native stack trace. */
+const READ_LINES = 100;
 const MAX_LINE = 200;
 const LIMITS_ANNOTATION = 'kdm-cli/previous-memory-limits';
 
-/** Last output of the run that crashed. Terminal control sequences in it must not reach the screen. */
-export async function crashLogs(client: KubernetesClientOptions, pod: { name: string; namespace: string }, status?: V1ContainerStatus): Promise<string[]> {
-  if (!status || (!status.state?.terminated && !status.lastState?.terminated)) return [];
+/** Last output of the run that crashed: a few lines to show and more to look for the cause.
+ * Terminal control sequences in it must not reach the screen. */
+export async function crashLogs(client: KubernetesClientOptions, pod: { name: string; namespace: string }, status?: V1ContainerStatus): Promise<{ logs: string[]; lines: string[] }> {
+  if (!status || (!status.state?.terminated && !status.lastState?.terminated)) return { logs: [], lines: [] };
   try {
     const text = await getK8sApi(client).readNamespacedPodLog({ ...pod, container: status.name,
       // While it waits or runs again, the crash is in the previous run.
-      previous: !status.state?.terminated, tailLines: LOG_LINES, limitBytes: 16384 });
-    return String(text ?? '').split(/\r?\n/)
+      previous: !status.state?.terminated, // The byte limit drops the newest output first, so leave room for long lines.
+      tailLines: READ_LINES, limitBytes: 262144 });
+    const lines = String(text ?? '').split(/\r?\n/)
       .map(line => line.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trimEnd())
-      .filter(Boolean).slice(-LOG_LINES).map(line => line.length > MAX_LINE ? line.slice(0, MAX_LINE) + '…' : line);
+      .filter(Boolean);
+    return { lines, logs: lines.slice(-LOG_LINES).map(line => line.length > MAX_LINE ? line.slice(0, MAX_LINE) + '…' : line) };
   } catch {
-    return [];
+    return { logs: [], lines: [] };
   }
 }
 

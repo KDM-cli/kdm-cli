@@ -6,6 +6,7 @@ import type { AnalysisOptions, AnalysisOutput } from '../analysis/types';
 import { getK8sApi, type KubernetesClientOptions } from '../kubernetes/client';
 import { statusCode } from '../kubernetes/discovery';
 import { parseK8sCpuQuantity, parseK8sMemoryQuantity } from '../kubernetes/pods';
+import { likelyCause, type CrashCause } from './crash-cause';
 import { crashLogs, leakWarning, raisedFrom, rememberLimit } from './evidence';
 import { fixClient, FixError } from './workload-fix';
 
@@ -23,7 +24,7 @@ type Change = { field: string; old?: string; value: string } & (
 );
 type Plan = {
   target: Resource; container?: string; summary: string; prompt: string; note: string; warning: string;
-  current: string; suggested: string; secret?: boolean; logs?: string[]; history?: string; build: (input: string) => Change;
+  current: string; suggested: string; secret?: boolean; logs?: string[]; likely?: CrashCause; history?: string; build: (input: string) => Change;
 };
 export interface GuidedDraft extends Omit<Plan, 'build' | 'target'> {
   context: string;
@@ -256,7 +257,7 @@ async function containerPlan(client: KubernetesClientOptions, target: Resource, 
   };
 
   const { name, namespace } = pod.metadata!;
-  const logs = await crashLogs(client, { name: name!, namespace: namespace! }, status);
+  const { logs, lines } = await crashLogs(client, { name: name!, namespace: namespace! }, status);
 
   if (last?.reason === 'OOMKilled') {
     const from = await raisedFrom(client, target, container);
@@ -277,7 +278,7 @@ async function containerPlan(client: KubernetesClientOptions, target: Resource, 
   if (last && last.exitCode !== 0) {
     const command = [...container.command ?? [], ...container.args ?? []];
     return {
-      ...base, logs, summary: 'The app itself exits with code ' + last.exitCode + '. ' + (logs.length ? 'Its last output is below.' : 'Check its logs for the reason.'),
+      ...base, logs, likely: likelyCause(lines), summary: 'The app itself exits with code ' + last.exitCode + '. ' + (logs.length ? 'Its last output is below.' : 'Check its logs for the reason.'),
       prompt: 'Set an environment variable (NAME=value), or a new command as a JSON array (["app","--flag"])',
       current: 'command ' + (command.length ? JSON.stringify(command) : '(image default)'), suggested: '',
       note: 'If the bug is in the app, fix and rebuild the image instead. Do not type passwords here. Use a Secret.',
@@ -370,7 +371,7 @@ export async function prepareGuidedFix(output: AnalysisOutput, options: Analysis
   const draft: GuidedDraft = {
     context: scope.context!, target: { kind: target.kind!, name: meta.name!, namespace: meta.namespace ?? '', uid: meta.uid! },
     container: plan.container, summary: plan.summary, prompt: plan.prompt, note: plan.note, warning: plan.warning,
-    current: plan.current, suggested: plan.suggested, secret: plan.secret, logs: plan.logs, history: plan.history,
+    current: plan.current, suggested: plan.suggested, secret: plan.secret, logs: plan.logs, likely: plan.likely, history: plan.history,
   };
   sessions.set(draft, { client, api, subject, plan });
   return draft;

@@ -267,7 +267,7 @@ In the `kdm analyze` dashboard, press `a` on a finding tied to a live Kubernetes
 
 Standalone Pods cannot be edited in place for most fields. KDM warns you, then deletes and recreates the Pod.
 
-For a crashing container the dialog shows its last log lines. If a memory limit was already raised and the container still runs out of memory, KDM says that it may be a leak and stops suggesting a higher limit. It sees earlier limits of Deployments, and of standalone Pods that KDM recreated.
+For a crashing container the dialog shows its last log lines. When the app itself exits and the log is clear enough, it also names a likely cause, such as a refused connection or a missing setting. A small model bundled with KDM reads up to 100 log lines on your computer and sends them nowhere. It can be wrong, so it never fills in or applies a fix. If a memory limit was already raised and the container still runs out of memory, KDM says that it may be a leak and stops suggesting a higher limit. It sees earlier limits of Deployments, and of standalone Pods that KDM recreated.
 
 ### Approved Deployment remediation
 
