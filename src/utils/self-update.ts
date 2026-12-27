@@ -33,8 +33,12 @@ async function globalPackage() {
 export async function checkDashboardUpdate(installed: string, signal: AbortSignal): Promise<UpdateOffer | undefined> {
   const version = await findUpdate(installed, signal);
   if (!version || signal.aborted) return;
-  const pkg = await globalPackage().catch(() => undefined);
-  return { version, canInstall: Boolean(pkg) };
+  return { version, canInstall: await canSelfUpdate() };
+}
+
+/** Only the global npm copy that is running now can be replaced. */
+export async function canSelfUpdate() {
+  return Boolean(await globalPackage().catch(() => undefined));
 }
 
 async function packageVersion(pkg: string) {

@@ -40,6 +40,7 @@ kdm [options] [command]
 | `cache` | — | Inspect, inspect by key, remove, or purge cached AI diagnosis entries |
 | `config` | — | Configure alerts (Discord / Email SMTP), `multi_agent`, and CLI settings |
 | `serve` | — | Launch the interactive HTTP dashboard, headless `--http` API, or `--mcp` stdio server |
+| `update` | — | Update a global npm installation of KDM to the latest version |
 
 ---
 
@@ -411,6 +412,20 @@ When invoked in interactive mode without `--http` or `--mcp`:
 - `list_filters`: Return configured `active` and `available` analyzer names.
 - `get_cluster_health`: Check live Kubernetes API connectivity (`clusterConnected`) plus active/available filter summary.
 - `get_resource_issues`: Filter analysis findings to a specific Kubernetes `kind` (`name` and `namespace` optional).
+
+---
+
+## `kdm update`
+
+Install the latest `kdm-cli` from npm. KDM asks first, checks that the new version starts, and restores the previous one if it does not. Only a global npm installation can update itself.
+
+```bash
+kdm update            # Ask, then install
+kdm update --check    # Only report whether a newer version exists
+kdm update --yes      # Install without asking, for scripts
+```
+
+The command exits with 1 when npm cannot be reached or the update fails.
 
 ---
 

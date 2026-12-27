@@ -1,4 +1,5 @@
-import { checkDashboardUpdate, installUpdate, restartDashboard, UpdateRolledBack } from '../utils/self-update';
+import { checkDashboardUpdate, restartDashboard } from '../utils/self-update';
+import { installWithMessages, registerUpdateCommand } from './update';
 import { program } from 'commander';
 import chalk from 'chalk';
 import { checkDockerConnection } from '../docker/client';
@@ -43,6 +44,7 @@ registerCacheCommand(program);
 registerServeCommand(program);
 registerCustomAnalyzerCommand(program);
 registerCopilotCommand(program);
+registerUpdateCommand(program);
 
 // Register integration analyzers
 registerIntegrations();
@@ -142,18 +144,8 @@ async function launchInteractiveDashboard(): Promise<void> {
   );
   await instance.waitUntilExit();
   if (!requestedVersion) return;
-  console.log(`Installing KDM v${requestedVersion} from npm…`);
-  let entry: string;
-  try {
-    entry = await installUpdate(requestedVersion);
-  } catch (error) {
-    const { code, path } = error as NodeJS.ErrnoException;
-    if (error instanceof UpdateRolledBack) console.error(error.message);
-    else if (code === 'EEXIST') console.error('Another KDM update may be running. If not, delete ' + path + ' and try again.');
-    else console.error(`Update failed. Check npm access, permissions and Node compatibility. Retry with npm install -g kdm-cli@${requestedVersion}`);
-    process.exitCode = 1;
-    return;
-  }
+  const entry = await installWithMessages(requestedVersion);
+  if (!entry) return;
   console.log('Update verified. Restarting KDM…');
   try {
     process.exitCode = await restartDashboard(entry);
@@ -176,7 +168,7 @@ const run = async () => {
   await program.parseAsync(process.argv);
 
   // Non-blocking version check (fires after command execution)
-  if (updatesEnabled() && process.stdout.isTTY && process.stdin.isTTY) void checkForUpdates();
+  if (process.argv[2] !== 'update' && updatesEnabled() && process.stdout.isTTY && process.stdin.isTTY) void checkForUpdates();
 };
 
 run();

@@ -56,23 +56,29 @@ export function updatesEnabled() {
     && /^(?:false|0)?$/i.test(process.env.CI ?? '');
 }
 
+class InvalidRegistryResponse extends Error {}
+
+/** Read the latest stable version from npm. Rejects when it cannot be determined. */
+export async function latestVersion(signal: AbortSignal): Promise<string> {
+  const response = await fetch('https://registry.npmjs.org/kdm-cli/latest', { signal });
+  if (!response.ok) throw new Error('The npm registry returned an error.');
+  const data = await response.json() as { version?: unknown; name?: unknown };
+  if (typeof data?.version !== 'string' || !isStableVersion(data.version)
+    || (data.name !== undefined && data.name !== 'kdm-cli')) {
+    throw new InvalidRegistryResponse('Invalid registry response: expected a stable kdm-cli version');
+  }
+  return data.version;
+}
+
 export async function findUpdate(installed: string, signal?: AbortSignal): Promise<string | undefined> {
   if (!isStableVersion(installed) || installed === '0.0.0') return;
   const timeout = AbortSignal.timeout(3000);
   try {
-    const response = await fetch('https://registry.npmjs.org/kdm-cli/latest', {
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-    if (!response.ok) return;
-    const data = await response.json() as { version?: unknown; name?: unknown };
-    if (typeof data?.version !== 'string' || !isStableVersion(data.version)
-      || (data.name !== undefined && data.name !== 'kdm-cli')) {
-      if (!signal) logger.error('Invalid registry response: expected a stable kdm-cli version');
-      return;
-    }
-    if (compareSemver(installed, data.version) === 'lt') return data.version;
-  } catch {
+    const latest = await latestVersion(signal ? AbortSignal.any([signal, timeout]) : timeout);
+    if (compareSemver(installed, latest) === 'lt') return latest;
+  } catch (error) {
     // An offline registry must never block local diagnostics.
+    if (error instanceof InvalidRegistryResponse && !signal) logger.error(error.message);
   }
 }
 
@@ -84,5 +90,5 @@ export async function checkForUpdates(): Promise<void> {
   );
   if (process.stdout.isTTY === false || jsonOutput || args.includes('--mcp')) return;
   const latest = await findUpdate(getInstalledVersion());
-  if (latest) console.log(chalk.yellow(`KDM update available! v${latest} · Run npm install -g kdm-cli@latest to update.`));
+  if (latest) console.log(chalk.yellow(`KDM update available! v${latest} · Run kdm update to install it.`));
 }

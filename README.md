@@ -71,7 +71,9 @@ Unlike tools that focus on a single runtime ([k9s] for Kubernetes or [lazydocker
 npm install -g kdm-cli
 ```
 
-When a newer version is available, the `kdm` home screen offers it. Press `i` to review it and `y` to install it and restart. KDM can only update a global npm installation, and restores the previous version if the new one does not start.
+Update a global installation with `kdm update`, or check first with `kdm update --check`.
+
+When a newer version is available, the `kdm` home screen also offers it. Press `i` to review it and `y` to install it and restart. KDM can only update a global npm installation, and restores the previous version if the new one does not start.
 
 Set `KDM_NO_UPDATE=1` to disable version checks.
 
