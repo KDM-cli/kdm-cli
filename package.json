@@ -29,7 +29,9 @@
   "scripts": {
     "kdm": "node bin/kdm.js",
     "prebuild": "rm -rf dist",
-    "build": "rm -rf dist && tsup src/index.ts --format esm && tsc --emitDeclarationOnly --declaration --outDir dist",
+    "build": "rm -rf dist && tsup src/index.ts --format esm && npm run build:web && tsc --emitDeclarationOnly --declaration --outDir dist",
+    "build:web": "tsup --config tsup.web.config.ts",
+    "dev:web": "tsup --config tsup.web.config.ts --watch",
     "dev": "tsup src/index.ts --format esm --watch",
     "pretest": "npm run build",
     "test": "vitest run --pool=forks --maxWorkers=1",
@@ -67,14 +69,17 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "^6.0.1",
     "@types/diff": "^8.0.0",
     "@types/dockerode": "^4.0.2",
     "@types/node": "^26.0.1",
     "@types/nodemailer": "^8.0.0",
     "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.3.0",
     "@vitest/coverage-v8": "^5.1.2",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.0",
+    "react-dom": "^19.3.1",
     "tsup": "^9.0.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

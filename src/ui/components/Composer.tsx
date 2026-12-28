@@ -1,27 +1,8 @@
 import React, { useState, useRef, useEffect, type FC } from 'react';
 import { Box, Text, useInput, type Key } from 'ink';
+import { DEFAULT_SLASH_COMMANDS, type SlashCommandDefinition } from '../../agent/slash-commands';
 
-export interface SlashCommandDefinition {
-  command: string;
-  description: string;
-  usage?: string;
-}
-
-export const DEFAULT_SLASH_COMMANDS: SlashCommandDefinition[] = [
-  { command: '/pods', description: 'Inspect Kubernetes pods in namespace', usage: '/pods [-n <namespace>]' },
-  { command: '/containers', description: 'Inspect Docker containers', usage: '/containers [--all]' },
-  { command: '/watch', description: 'Launch live cluster monitoring dashboard', usage: '/watch' },
-  { command: '/analyze', description: 'Scan Kubernetes resources', usage: '/analyze [pod-name]' },
-  { command: '/ask', description: 'Ask about the retained diagnostic report' },
-  { command: '/rescan', description: 'Refresh the current diagnostic report' },
-  { command: '/investigate', description: 'Inspect local workspace manifests' },
-  { command: '/diff', description: 'View pending remediation changes' },
-  { command: '/health', description: 'Check Docker and Kubernetes connectivity', usage: '/health' },
-  { command: '/help', description: 'Display available slash commands', usage: '/help' },
-  { command: '/clear', description: 'Clear terminal screen', usage: '/clear' },
-  { command: '/quit', description: 'Exit shell', usage: '/quit' },
-  { command: '/exit', description: 'Exit shell', usage: '/exit' },
-];
+export { DEFAULT_SLASH_COMMANDS, type SlashCommandDefinition };
 
 /**
  * Parses slash command string into command name and arguments.

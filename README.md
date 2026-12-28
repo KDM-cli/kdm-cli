@@ -58,6 +58,7 @@ Unlike tools that focus on a single runtime ([k9s] for Kubernetes or [lazydocker
 | **AI Providers** | Configure **14** AI backends (`kdm auth`) including OpenAI, Anthropic, Google Gemini (`@google/genai`), Vertex, Ollama, Bedrock, Groq, WatsonX, and OCI GenAI |
 | **Local Cache** | SHA-256 local explanation cache (`kdm cache`) to save API tokens and reduce latency |
 | **Dynamic Filters & CRDs** | Customize active filters (`kdm filters`) or add external script/webhook analyzers (`kdm custom-analyzer`) |
+| **Web App** | Everything the terminal dashboards do, in your browser: workloads, logs, analysis, guided fixes, Copilot and settings (`kdm web`) |
 | **MCP & HTTP Server** | Localhost REST API or JSON-RPC 2.0 Model Context Protocol (MCP) stdio server (`kdm serve`) |
 | **Alert Notifications** | Send failure alerts via Discord webhook or email SMTP (`kdm config setup`) |
 
@@ -161,6 +162,26 @@ kdm health pods -w -i 2  # Watch mode: refresh every 2 seconds
 ![KDM Health Status Demo](docs/assets/demos/03-health-status.gif)
 
 <sub>📹 [Watch MP4](docs/assets/demos/03-health-status.mp4)</sub>
+
+### Web App
+
+Use KDM in your browser instead of the terminal.
+
+```bash
+kdm web                 # Starts KDM on this machine and opens your browser
+kdm web --port 9000     # Use a specific port
+kdm web --no-open       # Print the link without opening a browser
+```
+
+The web app uses the kubeconfig, Docker connection and AI providers that KDM already uses in your terminal. You can:
+
+- see what needs attention, every Pod and container, and live logs
+- restart a container or delete a Pod
+- scan the cluster, with optional AI explanations, and ask Copilot about a workload or report
+- fix a finding. KDM checks the change with a server dry run, shows it, and applies it only after you approve. Then it scans again
+- change AI providers, checks, custom checks, alerts and saved explanations. The terminal uses the same settings
+
+The server listens on `127.0.0.1` only. Each start creates a new private link, and requests without it are refused. While KDM is running, anyone with the link can read and change your workloads, and can run commands as you through custom checks. Do not share it. Saved API keys and webhook addresses are never sent to the browser. Press `Ctrl+C` to stop.
 
 ### Live Dashboard
 

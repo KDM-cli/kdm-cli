@@ -1,19 +1,12 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import { getConfig, setConfigValue } from '../config/store';
 import { createCustomAnalyzer, type CustomAnalyzerConfig } from '../analyzers/custom';
+import { addCustomAnalyzer, customNameProblem, getCustomAnalyzers, removeCustomAnalyzer } from '../analyzers/custom-store';
 import { registry } from '../analyzers';
 import { logger } from '../utils/logger';
 import React from 'react';
 import { render } from 'ink';
 import { CustomAnalyzerDashboard } from '../ui/CustomAnalyzerDashboard';
-
-/**
- * Retrieves the current custom analyzer configurations from the store.
- * @returns Array of custom analyzer configs.
- */
-const getCustomAnalyzers = (): CustomAnalyzerConfig[] =>
-  (getConfig() as any).customAnalyzers ?? [];
 
 /**
  * Loads saved custom analyzers into the registry. Each command runs in a new
@@ -35,27 +28,14 @@ export function registerSavedAnalyzers(): void {
 }
 
 /**
- * Persists custom analyzer configurations to the store.
- * @param analyzers Array of custom analyzer configs.
- */
-const saveCustomAnalyzers = (analyzers: CustomAnalyzerConfig[]): void => {
-  setConfigValue('customAnalyzers' as any, analyzers as any);
-};
-
-/**
  * Handles the `kdm custom-analyzer add` command.
  * @param name Analyzer name.
  * @param options CLI parsed options.
  */
 async function handleAdd(name: string, options: any): Promise<void> {
-  if (registry.isBuiltIn(name)) {
-    logger.error(`Custom analyzer '${name}' conflicts with a built-in analyzer`);
-    process.exitCode = 1;
-    return;
-  }
-  const existing = getCustomAnalyzers();
-  if (existing.find((a) => a.name === name)) {
-    logger.error(`Custom analyzer '${name}' already exists`);
+  const problem = customNameProblem(name);
+  if (problem) {
+    logger.error(problem);
     process.exitCode = 1;
     return;
   }
@@ -72,9 +52,7 @@ async function handleAdd(name: string, options: any): Promise<void> {
     return;
   }
 
-  existing.push(config);
-  saveCustomAnalyzers(existing);
-  registry.register(createCustomAnalyzer(config));
+  addCustomAnalyzer(config);
   logger.success(`Custom analyzer '${name}' added`);
 }
 
@@ -100,15 +78,11 @@ async function handleList(): Promise<void> {
  * @param name Analyzer name to remove.
  */
 async function handleRemove(name: string): Promise<void> {
-  const existing = getCustomAnalyzers();
-  const filtered = existing.filter((a) => a.name !== name);
-  if (filtered.length === existing.length) {
+  if (!removeCustomAnalyzer(name)) {
     logger.warn(`Custom analyzer '${name}' not found`);
     process.exitCode = 1;
     return;
   }
-  saveCustomAnalyzers(filtered);
-  registry.unregister(name);
   logger.success(`Custom analyzer '${name}' removed`);
 }
 
@@ -131,16 +105,8 @@ export const registerCustomAnalyzerCommand = (program: Command) => {
         const instance = render(
           React.createElement(CustomAnalyzerDashboard, {
             analyzers: getCustomAnalyzers(),
-            onAdd: (config) => {
-              const analyzers = getCustomAnalyzers();
-              analyzers.push(config);
-              saveCustomAnalyzers(analyzers);
-              registry.register(createCustomAnalyzer(config));
-            },
-            onRemove: (name) => {
-              saveCustomAnalyzers(getCustomAnalyzers().filter((analyzer) => analyzer.name !== name));
-              registry.unregister(name);
-            },
+            onAdd: addCustomAnalyzer,
+            onRemove: removeCustomAnalyzer,
           }),
         );
         await instance.waitUntilExit();

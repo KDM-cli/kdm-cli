@@ -60,6 +60,9 @@ function clients(options: KubernetesClientOptions): Clients {
   return entry;
 }
 
+/** Drops the shared clients, so the next request reads the kubeconfig again. */
+export const forgetKubeConfig = () => { last = undefined; };
+
 export const getKubeConfig = (options: KubernetesClientOptions = {}) => clients(options).config;
 
 function api<T extends Parameters<k8s.KubeConfig['makeApiClient']>[0]>(type: T, options: KubernetesClientOptions): InstanceType<T> {

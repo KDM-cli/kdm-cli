@@ -1,12 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, useInput, useWindowSize } from 'ink';
 import TextInput from 'ink-text-input';
-import type { AnalysisOptions, AnalysisOutput } from '../../analysis/types';
-import type { PodCause } from '../../analysis/pod-cause';
-import type { Failure } from '../../analyzers/types';
-import { applyAndVerify, fixMessage, prepareFix, previewFix, UnsupportedFixError } from '../../remediation/workload-fix';
-import type { CrashCause } from '../../remediation/crash-cause';
-import { applyGuidedFix, prepareGuidedFix, previewGuidedFix } from '../../remediation/guided-fix';
+import { applyFix, FIX_TIMEOUT_MS, loadFix, type AppliedFix, type Fix, type FixRequest, type FixReview } from '../../remediation/fix';
+import { fixMessage } from '../../remediation/workload-fix';
 import { Spinner } from './Spinner';
 import { KeyHint } from './KeyHint';
 import { Stepper } from './Stepper';
@@ -27,62 +23,23 @@ function FixSteps({ current, failed }: { current: string; failed: boolean }) {
     errorSteps={failed ? [current] : []} />;
 }
 
-export type FixTarget = { kind: string; name: string; namespace: string; uid: string };
-type Review = { input: string; field: string; old?: string | number; value: string | number; destructive?: boolean };
-type Fix = {
-  summary: string; context: string; target: FixTarget; container?: string; warning: string; note: string;
-  current?: string; suggested: string; prompt: string; secret?: boolean; logs?: string[]; likely?: CrashCause; history?: string;
-  preview: (input: string) => Promise<Review>;
-  apply: (input: string, progress: (message: string, stage: 'apply' | 'verify') => void) => Promise<{ verified: boolean; target: FixTarget }>;
-};
-
-interface Props {
-  output: AnalysisOutput;
-  options: AnalysisOptions;
-  cause?: PodCause;
-  failure: Failure;
+interface Props extends FixRequest {
   close: () => void;
-  finish: (verified: boolean, message: string, target: FixTarget) => void;
-}
-
-const NOTES = {
-  memory: 'Suggested limit is twice the current limit. Check capacity and usage before applying.',
-  image: 'Use a trusted image. A registry access failure may need credentials instead.',
-  readiness: 'Confirm the app serves this health endpoint before changing the probe.',
-};
-
-async function loadFix({ output, options, cause, failure }: Props, signal: AbortSignal): Promise<Fix> {
-  if (cause) {
-    try {
-      const draft = await prepareFix(output, options, cause, signal);
-      return {
-        ...draft, context: draft.session.context, summary: cause.summary, container: cause.container,
-        note: draft.history ? 'Check actual usage before raising it again.' : NOTES[cause.fault],
-        warning: draft.target.kind === 'Pod' ? 'Changing the image restarts this container.'
-          : 'This updates the Pod template for all replicas and can trigger a rollout.',
-        preview: input => previewFix(draft, input),
-        apply: async (input, progress) => ({ verified: await applyAndVerify(draft, input, progress), target: draft.target }),
-      };
-    } catch (error) {
-      if (!(error instanceof UnsupportedFixError)) throw error;
-    }
-  }
-  const draft = await prepareGuidedFix(output, options, failure, signal);
-  return { ...draft, preview: input => previewGuidedFix(draft, input), apply: (input, progress) => applyGuidedFix(draft, input, progress) };
+  finish: (applied: AppliedFix) => void;
 }
 
 export function ApplyFix(props: Props) {
   const { options, cause, failure, close, finish } = props;
   const [draft, setDraft] = useState<Fix>();
   const [value, setValue] = useState('');
-  const [review, setReview] = useState<Review>();
+  const [review, setReview] = useState<FixReview>();
   const [busy, setBusy] = useState('Checking live resource and owner…');
   const [error, setError] = useState('');
   const [step, setStep] = useState('check');
   const locked = useRef(false);
   const [session] = useState(() => new AbortController());
   useEffect(() => {
-    const signal = AbortSignal.any([session.signal, AbortSignal.timeout(300000), ...(options.signal ? [options.signal] : [])]);
+    const signal = AbortSignal.any([session.signal, AbortSignal.timeout(FIX_TIMEOUT_MS), ...(options.signal ? [options.signal] : [])]);
     loadFix(props, signal).then(result => {
       setDraft(result);
       setValue(result.suggested);
@@ -115,14 +72,10 @@ export function ApplyFix(props: Props) {
     locked.current = true;
     setStep('apply');
     setBusy('Rechecking resource identity…');
-    draft.apply(review.input, (message, stage) => {
+    void applyFix(draft, review.input, (message, stage) => {
       setBusy(message);
       setStep(stage);
-    }).then(({ verified, target: applied }) => {
-      const target = applied.kind + '/' + applied.name;
-      finish(verified, verified ? 'Resolved · ' + target + ' passed the rescan.'
-        : 'Patch accepted · ' + target + ' has not passed verification. Check the refreshed findings.', applied);
-    }).catch(e => finish(false, 'Resolution unverified. ' + fixMessage(e), draft.target));
+    }).then(finish);
   });
 
   return (

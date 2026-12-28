@@ -1,3 +1,4 @@
+import { BACKENDS as PROVIDER_NAMES } from '../ai/backends';
 import { DEFAULT_MODELS } from '../ai/models';
 import { listStart } from './list-window';
 import { ScreenTitle, Shortcuts } from './components/ScreenChrome';
@@ -10,40 +11,7 @@ import { triggerBack, triggerExit } from './navigation-utils';
 import { Confirm } from './components/Confirm';
 import { KeyHint } from './components/KeyHint';
 
-const VALID_BACKENDS = [
-  'openai',
-  'ollama',
-  'anthropic',
-  'noop',
-  'customrest',
-  'azure-openai',
-  'cohere',
-  'google-gemini',
-  'google-vertex',
-  'amazon-bedrock',
-  'huggingface',
-  'groq',
-  'ibm-watsonx',
-  'oci-genai',
-];
-
-
-const PROVIDER_NAMES: Record<string, string> = {
-  openai: 'OpenAI',
-  ollama: 'Ollama',
-  anthropic: 'Anthropic',
-  noop: 'Noop',
-  customrest: 'Custom REST',
-  'azure-openai': 'Azure OpenAI',
-  cohere: 'Cohere',
-  'google-gemini': 'Gemini',
-  'google-vertex': 'Google Vertex',
-  'amazon-bedrock': 'Amazon Bedrock',
-  huggingface: 'HuggingFace',
-  groq: 'Groq',
-  'ibm-watsonx': 'IBM WatsonX',
-  'oci-genai': 'OCI GenAI',
-};
+const VALID_BACKENDS = Object.keys(PROVIDER_NAMES);
 
 type Mode = 'list' | 'add' | 'edit' | 'remove-confirm';
 

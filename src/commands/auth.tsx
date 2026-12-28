@@ -2,27 +2,13 @@ import React from 'react';
 import { render } from 'ink';
 import { AuthDashboard } from '../ui/AuthDashboard';
 import { Command } from 'commander';
+import { BACKENDS } from '../ai/backends';
 import { DEFAULT_MODELS, acceptsSampling } from '../ai/models';
 import chalk from 'chalk';
 import { getAIConfig, setAIConfig } from '../config/store';
 import { type AIProviderConfig } from '../config/schema';
 
-const VALID_BACKENDS = new Set([
-  'openai',
-  'ollama',
-  'anthropic',
-  'noop',
-  'customrest',
-  'azure-openai',
-  'cohere',
-  'google-gemini',
-  'google-vertex',
-  'amazon-bedrock',
-  'huggingface',
-  'groq',
-  'ibm-watsonx',
-  'oci-genai',
-]);
+const VALID_BACKENDS = new Set(Object.keys(BACKENDS));
 
 interface ProviderContext {
   backend: string;

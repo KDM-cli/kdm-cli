@@ -375,6 +375,36 @@ kdm config clear
 
 ---
 
+## `kdm web`
+
+Open KDM as a web app in your browser. It runs on your machine until you press `Ctrl+C`.
+
+```bash
+kdm web [options]
+```
+
+| Flag | Description | Default |
+| :--- | :--- | :--- |
+| `-p, --port <port>` | Port to use. `0` picks a free one | `4848`, or a free port if it is taken |
+| `--no-open` | Print the link without opening a browser | `false` |
+
+| Page | What it does |
+| :--- | :--- |
+| Overview | Failing workloads first, then connection, health, CPU and memory of Kubernetes and Docker |
+| Workloads | Every Pod and container, with search and filters. Restarts a container or deletes a Pod after you confirm |
+| Logs | Recent logs of a Pod or container, with search. Follows new lines |
+| Analyze | Runs the same scan as `kdm analyze`, with live progress, cancel and a JSON download. **Fix** opens a guided fix for a finding |
+| Copilot | The chat of `kdm copilot`, for the whole cluster, one workload or the last report. Type `/help` for the commands |
+| Settings | AI providers (`kdm auth`), checks (`kdm filters`), custom checks (`kdm custom-analyzer`), alerts and council (`kdm config`), saved explanations (`kdm cache`) |
+
+A guided fix follows the same steps as in the terminal: KDM checks the live resource, you enter a value, the Kubernetes API validates it with a dry run, and you approve the exact change. Each approval works once. KDM then waits until the workload is healthy and scans again. An approved change runs to its end even if you close the tab.
+
+These still need the terminal: `kdm remediate`, `kdm update` and `kdm serve`.
+
+The server binds to `127.0.0.1` and creates a new access token on each start. The browser receives it in the link and sends it with every request. Requests with another host name or origin are refused. Treat the link like a password: it can change your cluster, and custom checks run commands with your user account. Saved API keys, header values and webhook addresses are never sent to the browser.
+
+---
+
 ## `kdm serve`
 
 Run KDM as an interactive HTTP dashboard, a headless localhost HTTP API, or a Model Context Protocol (MCP) stdio server.

@@ -4,7 +4,8 @@ import { AnalyzerResult, Failure } from '../analyzers/types';
 import chalk from 'chalk';
 import { tokenMeter } from './token-usage';
 
-function redactSensitive(value: string, sensitive?: { unmasked: string; masked: string }[]): string {
+/** Replaces values marked sensitive with their masked form. */
+export function redactSensitive(value: string, sensitive?: { unmasked: string; masked: string }[]): string {
   if (!sensitive?.length) return value;
   return sensitive.reduce(
     (acc, pair) => (pair.unmasked ? acc.split(pair.unmasked).join(pair.masked) : acc),
