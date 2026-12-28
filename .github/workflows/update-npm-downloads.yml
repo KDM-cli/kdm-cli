@@ -1,0 +1,35 @@
+name: Update npm downloads badge
+
+on:
+  push:
+    paths:
+      - .github/scripts/update-npm-downloads.mjs
+      - .github/workflows/update-npm-downloads.yml
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-badge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch cumulative npm downloads
+        run: node .github/scripts/update-npm-downloads.mjs
+      - name: Commit updated badge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md docs/npm-downloads.svg
+          if git diff --cached --quiet; then
+            echo "The npm downloads badge is already current."
+            exit 0
+          fi
+          git commit -m "chore: update npm downloads badge"
+          git push
