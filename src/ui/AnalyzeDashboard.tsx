@@ -1,5 +1,6 @@
 import { KeyHint } from './components/KeyHint';
-import { ApplyFix, type FixTarget } from './components/ApplyFix';
+import { ApplyFix } from './components/ApplyFix';
+import { confirmFix, followFix, rescanFix, type AppliedFix } from '../remediation/fix';
 import { podCause } from '../analysis/pod-cause';
 import { ScrollViewport } from './components/ScrollViewport';
 import { Shortcuts } from './components/ScreenChrome';
@@ -592,9 +593,8 @@ function AnalyzeDashboardView({
   const backendIndexRef = React.useRef(backendIndex);
   backendIndexRef.current = backendIndex;
 
-  async function refreshAfterFix(verified: boolean, message: string, target: FixTarget) {
-    const scope = result?.scope;
-    if (scope?.runtime !== 'kubernetes') return;
+  async function refreshAfterFix(applied: AppliedFix) {
+    if (result?.scope?.runtime !== 'kubernetes') return;
     setModalMode('none');
     autoExplainedRef.current = true;
     setActionMessage({ text: 'Refreshing cluster findings…', type: 'info' });
@@ -604,35 +604,13 @@ function AnalyzeDashboardView({
     setResult(null);
     clearExplainError();
     try {
-      // A rollout can replace the selected Pod or ReplicaSet. Follow its verified controller.
-      const original = result?.target;
-      const named = original?.runtime === 'kubernetes';
-      const followOwner = named && original.uid !== target.uid &&
-        (original.kind === 'Pod' || original.kind === 'ReplicaSet');
-      const refreshedOptions = named ? { ...options, namespace: target.namespace, expectedTargetUid: target.uid,
-        ...(followOwner && { targetResource: target.kind + '/' + target.name, resourceName: target.name, filters: [target.kind] }),
-      } : options;
-      if (named) setOptions(refreshedOptions);
-      const fresh = await runAnalysis({
-        ...refreshedOptions, kubecontext: scope.context, expectedClusterId: scope.clusterId,
-        namespace: named ? target.namespace : scope.namespace ?? '', explain: false, multiAgent: false, followUp: false,
-        onProgress: setScanProgress,
-      });
+      const refreshedOptions = followFix(result, options, applied.target);
+      if (refreshedOptions !== options) setOptions(refreshedOptions);
+      const fresh = await rescanFix(result, { ...refreshedOptions, onProgress: setScanProgress });
       setResult(fresh);
       setSelectedIndex(0);
-      const complete = fresh.coverage?.status === 'complete' && fresh.scope?.runtime === 'kubernetes' &&
-        fresh.scope.clusterId === scope.clusterId && (!named || (fresh.target?.runtime === 'kubernetes' &&
-          fresh.target.uid === target.uid && fresh.target.namespace === target.namespace &&
-          fresh.target.kind === target.kind && fresh.target.name === target.name));
-      const remaining = fresh.findings?.some(f => f.severity !== 'info' &&
-        [f.subject, ...f.relatedResources].some(ref => ref.runtime === 'kubernetes' &&
-          ref.namespace === target.namespace && ref.kind === target.kind && ref.name === target.name));
-      if (verified && (!complete || !fresh.findings || remaining)) {
-        setActionMessage({ text: remaining ? 'The refreshed scan still reports a workload issue.'
-          : 'Refresh incomplete. Resolution unverified. Press r to recheck.', type: 'error' });
-      } else {
-        setActionMessage({ text: message, type: verified ? 'success' : 'error' });
-      }
+      const { status, text } = confirmFix(result, fresh, applied);
+      setActionMessage({ text: status === 'incomplete' ? text + ' Press r to recheck.' : text, type: status === 'resolved' ? 'success' : 'error' });
     } catch {
       setActionMessage({ text: 'Refresh failed. Resolution unverified. Press r to retry.', type: 'error' });
     } finally {

@@ -14,8 +14,7 @@ import React, { useState, useEffect } from 'react';
 import { Box, Text, useInput, useApp, useWindowSize } from 'ink';
 import { getRunningPods, PodData, getK8sClusterStats, K8sClusterStats } from '../kubernetes/pods';
 import { getRunningContainers, ContainerData, getDockerSystemStats, DockerSystemStats, formatDockerBytes } from '../docker/containers';
-import { getK8sApi } from '../kubernetes/client';
-import { getDockerClient } from '../docker/client';
+import { restartWorkload } from '../monitor/restart';
 import { createAIClient } from '../ai/factory';
 import { getAIConfig } from '../config/store';
 import { statusTone } from '../kubernetes/pod-status';
@@ -185,18 +184,7 @@ const WatchDashboardView: React.FC<WatchDashboardProps> = ({ onBack, onExit }) =
   const restartResource = async (res: PodData | ContainerData) => {
     setActionMessage(`Restarting ${res.name}...`);
     try {
-      if ('namespace' in res) {
-        const api = getK8sApi();
-        await api.deleteNamespacedPod({
-          name: res.name,
-          namespace: res.namespace,
-        });
-        setActionMessage(`Pod ${res.name} deleted. A controller may recreate it.`);
-      } else {
-        const docker = getDockerClient();
-        await docker.getContainer(res.id).restart();
-        setActionMessage(`Container ${res.name} restarted successfully.`);
-      }
+      setActionMessage(await restartWorkload(res));
       setTimeout(() => setActionMessage(null), 3000);
       void fetchData();
     } catch (err) {

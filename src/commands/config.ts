@@ -1,7 +1,8 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import * as readline from 'readline';
-import { setConfig, getConfig, clearConfig, clearNotificationCredentials } from '../utils/config';
+import { setConfig, getConfig, clearConfig } from '../utils/config';
+import { DISCORD_WEBHOOK, disableNotifications, saveDiscord, saveEmail } from '../config/notifications';
 import { select, input } from '@vr_patel/tui';
 
 /**
@@ -144,15 +145,13 @@ const promptReconfigurationIfNeeded = async (): Promise<boolean> => {
 };
 
 const handleNoneSetup = async () => {
-  clearNotificationCredentials();
-  setConfig('notification_service', 'none');
+  disableNotifications();
   console.log(chalk.green('\n✓ Notifications disabled.'));
 };
 
 const handleDiscordSetup = async () => {
   printDiscordWebhookGuide();
 
-  const discordWebhookRegex = /^https:\/\/(?:ptb\.|canary\.)?discord\.com\/api\/webhooks\/\d+\/[\w-]+$/;
   const question = chalk.bold.green('? ') + chalk.bold('Discord Webhook URL: ');
 
   // Use readline instead of @vr_patel/tui `input` to support pasting.
@@ -165,13 +164,11 @@ const handleDiscordSetup = async () => {
     if (!webhook) {
       throw new Error('Setup cancelled: no input received (EOF).');
     }
-    if (discordWebhookRegex.test(webhook)) break;
+    if (DISCORD_WEBHOOK.test(webhook)) break;
     console.log(chalk.red('  ✖ Must be a valid Discord webhook URL (including ID and Token)'));
   }
 
-  clearNotificationCredentials();
-  setConfig('discord_webhook', webhook);
-  setConfig('notification_service', 'discord');
+  saveDiscord(webhook);
 
   console.log(chalk.green('\n✓ Discord Webhook configured.'));
 };
@@ -204,12 +201,7 @@ const handleEmailSetup = async () => {
     validate: (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) || 'Must be a valid email address',
   });
 
-  clearNotificationCredentials();
-  setConfig('email_host', host);
-  setConfig('email_port', parseInt(portStr, 10));
-  setConfig('email_user', user);
-  setConfig('email_to', to);
-  setConfig('notification_service', 'email');
+  saveEmail({ host, port: parseInt(portStr, 10), user, to });
 
   console.log(chalk.dim('  Set the SMTP password via the KDM_SMTP_PASSWORD environment variable.'));
   console.log(chalk.green('\n✓ Email SMTP configured.'));

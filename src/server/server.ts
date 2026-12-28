@@ -14,7 +14,8 @@ export interface ServerOptions {
   onRequest?: (info: { timestamp: string; method: string; path: string; status: number; responseTimeMs: number }) => void;
 }
 
-const PAYLOAD_TOO_LARGE = 'Payload Too Large';
+/** Error message of a request body over the limit. */
+export const PAYLOAD_TOO_LARGE = 'Payload Too Large';
 
 /**
  * Creates a minimal HTTP server that reuses the CLI analysis engine.
