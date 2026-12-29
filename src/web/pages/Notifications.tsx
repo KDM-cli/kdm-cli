@@ -21,9 +21,9 @@ export function Notifications({ settings: { notifications: saved }, busy, save }
             {Object.entries(SERVICES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>
           {service !== 'none' && <label>Seconds before the same alert repeats<input type="number" min="0" step="1" required value={cooldown} onChange={event => setCooldown(event.target.value)} /></label>}
-          {service === 'discord' && <label>Webhook address<input type="password" value={webhook} onChange={event => setWebhook(event.target.value)} required={!saved.hasWebhook} autoComplete="off" placeholder={saved.hasWebhook ? 'Saved. Leave empty to keep it' : 'https://discord.com/api/webhooks/…'} /></label>}
+          {service === 'discord' && <label>Webhook address<input type="password" value={webhook} onChange={event => setWebhook(event.target.value)} required={!saved.hasWebhook} autoComplete="off" placeholder={saved.hasWebhook ? 'Saved. Leave empty to keep it' : 'Discord webhook URL'} /></label>}
           {service === 'email' && <>
-            <label>SMTP server<input value={email.host} onChange={set('host')} required placeholder="smtp.gmail.com" autoCapitalize="off" /></label>
+            <label>SMTP server<input value={email.host} onChange={set('host')} required autoCapitalize="off" /></label>
             <label>Port<input type="number" min="1" max="65535" value={email.port} onChange={set('port')} required /></label>
             <label>SMTP user<input type="email" value={email.user} onChange={set('user')} required /></label>
             <label>Send to<input type="email" value={email.to} onChange={set('to')} required /></label>

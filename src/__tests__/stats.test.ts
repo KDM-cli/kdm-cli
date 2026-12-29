@@ -255,6 +255,12 @@ describe('getDockerSystemStats', () => {
     expect(stats?.memoryLimit).toBe(expectedLimit);
   });
 
+  it('does not publish zero usage on the dashboard when a container could not be measured', async () => {
+    mockContainersList.mockResolvedValueOnce([{ Id: 'cont1' }]);
+    mockContainerStats.mockRejectedValueOnce(new Error('Stats failed'));
+    expect(await getDockerSystemStats({ requireComplete: true })).toBeNull();
+  });
+
   it('returns 0 CPU percent when cpuDelta or systemCpuDelta is zero or negative', async () => {
     mockContainersList.mockResolvedValueOnce([
       { Id: 'cont1', Names: ['/c1'] },

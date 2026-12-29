@@ -61,7 +61,7 @@ function Editor({ backend, saved, busy, error, save, close }: EditorProps) {
           ))}</div>
           {saved && !saved.sampling && <p className="quiet">This model does not support temperature, Top P or Top K. KDM leaves them out.</p>}
           <label>Request headers, one Name=value per line<textarea rows={3} value={form.headers} onChange={set('headers')} spellCheck={false}
-            placeholder={saved?.headers.length ? 'Saved: ' + saved.headers.join(', ') + '. Leave empty to keep them' : 'X-Team=platform'} /></label>
+            placeholder={saved?.headers.length ? 'Saved: ' + saved.headers.join(', ') + '. Leave empty to keep them' : 'Name=value'} /></label>
         </details>
         <div className="toolbar"><button type="submit" className="primary" disabled={busy}>Save</button><button type="button" onClick={close}>Cancel</button></div>
       </form>
@@ -99,7 +99,7 @@ export function Providers(props: SettingsProps) {
           <li key={backend.name}>
             <span className="name">{backend.label}{same(defaultProvider, backend.name) && <em className="badge">Default</em>}<small>{provider.model} · {provider.hasKey ? 'key saved' : 'no key'}</small></span>
             <span className="actions">
-              {!same(defaultProvider, backend.name) && <button type="button" className="link" disabled={busy} onClick={() => void save('provider/default', { name: backend.name }, backend.label + ' is now the default.')}>Make default</button>}
+              {backend.name !== 'noop' && !same(defaultProvider, backend.name) && <button type="button" className="link" disabled={busy} onClick={() => void save('provider/default', { name: backend.name }, backend.label + ' is now the default.')}>Make default</button>}
               <button type="button" className="link" onClick={() => setOpen({ backend })} aria-label={'Edit ' + backend.label}>Edit</button>
               <button type="button" className="link" onClick={() => setOpen({ backend, remove: true })} aria-label={'Remove ' + backend.label}>Remove</button>
             </span>
@@ -108,7 +108,7 @@ export function Providers(props: SettingsProps) {
       })}</ul>
       <div className="toolbar"><label>Add a provider<select value="" onChange={event => setOpen({ backend: backends.find(({ name }) => name === event.target.value)! })}>
         <option value="" disabled>Choose a provider</option>
-        {backends.filter(({ name }) => !find(name)).map(({ name, label }) => <option key={name} value={name}>{label}</option>)}
+        {backends.filter(({ name }) => name !== 'noop' && !find(name)).map(({ name, label }) => <option key={name} value={name}>{label}</option>)}
       </select></label></div>
       <label className="check"><input type="checkbox" checked={multiAgent} disabled={busy} onChange={event => void save('council', { enabled: event.target.checked }, event.target.checked ? 'The council is on.' : 'The council is off.')} />
         Let the multi-agent council explain findings by default (needs Ollama)</label>

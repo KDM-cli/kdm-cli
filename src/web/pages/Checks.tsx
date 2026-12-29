@@ -16,7 +16,7 @@ function CustomForm({ busy, save }: SettingsProps) {
       <div className="fields">
         <label>Name<input value={name} onChange={event => setName(event.target.value)} required autoCapitalize="off" spellCheck={false} /></label>
         <label>Type<select value={type} onChange={event => setType(event.target.value as 'command' | 'url')}><option value="command">Command on this computer</option><option value="url">Web address</option></select></label>
-        <label>{type === 'command' ? 'Command' : 'Address'}<input value={value} onChange={event => setValue(event.target.value)} required autoCapitalize="off" spellCheck={false} placeholder={type === 'command' ? './checks/certificates.sh' : 'https://checks.example.com/run'} /></label>
+        <label>{type === 'command' ? 'Command' : 'Address'}<input value={value} onChange={event => setValue(event.target.value)} required autoCapitalize="off" spellCheck={false} placeholder={type === 'command' ? 'Path to executable' : 'HTTPS endpoint'} /></label>
       </div>
       {type === 'command' && <p className="quiet">KDM runs this command with your user account during each scan that uses it.</p>}
       <div className="toolbar"><button type="submit" disabled={busy || !name.trim() || !value.trim()}>Add custom check</button></div>

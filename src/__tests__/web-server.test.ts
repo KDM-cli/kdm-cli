@@ -11,7 +11,12 @@ import { getRunningPods } from '../kubernetes/pods';
 import { createWebServer, type WebServer } from '../server/web-server';
 import { readContainerLogs, readPodLogs } from '../ui/workload-logs';
 
-vi.mock('../analysis/analysis', () => ({ runAnalysis: vi.fn() }));
+vi.mock('../analysis/analysis', () => ({ runAnalysis: vi.fn(), resolveBackend: () => 'openai', reportIdentities: () => [] }));
+const completion = vi.hoisted(() => vi.fn(async (_prompt: string) => 'A deployment manages replicas.'));
+vi.mock('../ai/factory', () => ({ createAIClient: async () => ({ getCompletion: completion }) }));
+vi.mock('../tools/docker-tools', () => ({
+  dockerInspectContainerTool: { execute: async () => ({ state: 'exited', exitCode: 137, oomKilled: true, env: ['PRIVATE_VALUE'] }) },
+}));
 vi.mock('../kubernetes/client', () => ({
   checkK8sConnection: vi.fn(async () => ({ connected: true, podCount: 2 })),
   forgetKubeConfig: vi.fn(),
@@ -23,7 +28,7 @@ vi.mock('../docker/containers', () => ({ getRunningContainers: vi.fn(async () =>
 vi.mock('../minikube/client', () => ({ checkMinikubeConnection: async () => ({ installed: false, running: false, unknown: false }) }));
 vi.mock('../ui/workload-logs', () => ({ readPodLogs: vi.fn(async () => 'pod log'), readContainerLogs: vi.fn(async () => 'container log') }));
 vi.mock('../config/store', () => ({
-  getConfig: () => ({ ai: { defaultProvider: 'openai', providers: [{ name: 'openai', model: 'gpt', password: 'secret-key', customHeaders: { a: 'secret-header' } }] } }),
+  getConfig: () => ({ ai: { defaultProvider: 'openai', providers: [{ name: 'noop', model: 'test' }, { name: 'openai', model: 'gpt', password: 'secret-key', customHeaders: { a: 'secret-header' } }] } }),
   getActiveFilters: () => [], getAIConfig: () => ({ providers: [] }), getCacheConfig: () => ({ type: 'file', enabled: false }),
 }));
 
@@ -137,9 +142,51 @@ describe('data', () => {
   });
 });
 
-describe('analyze', () => {
-  const lines = async (response: Response) => (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+const lines = async (response: Response) => (await response.text()).trim().split('\n').map(line => JSON.parse(line));
 
+describe('Copilot conversations', () => {
+  const ask = async (prompt: string, options: object = {}) => lines(await call('/api/copilot', {
+    method: 'POST', body: JSON.stringify({ prompt, ...options }), headers: { 'Content-Type': 'application/json' },
+  }));
+
+  it('remembers successful turns within a chat, excluding local command results and failures', async () => {
+    const [first] = await ask('Explain a deployment');
+    const { chatId } = first;
+    expect(first.type).toBe('chat');
+    await ask('/health', { chatId });
+    completion.mockRejectedValueOnce(new Error('provider offline'));
+    expect((await ask('failed question', { chatId })).at(-1).type).toBe('error');
+    await ask('Give an example', { chatId });
+    const followUp = completion.mock.lastCall![0];
+    expect(followUp).toContain('Explain a deployment');
+    expect(followUp).toContain('A deployment manages replicas.');
+    expect(followUp).toContain('Give an example');
+    expect(followUp).not.toMatch(/failed question|Docker connected/);
+    await ask('Why do pods restart?');
+    expect(completion.mock.lastCall![0]).toBe('Why do pods restart?');
+    expect(runAnalysis).not.toHaveBeenCalled();
+  });
+
+  it('keeps only the six most recent exchanges', async () => {
+    const [{ chatId }] = await ask('oldest question');
+    for (let i = 1; i <= 7; i++) await ask('next question ' + i, { chatId });
+    expect(completion.mock.lastCall![0]).not.toContain('oldest question');
+    expect(completion.mock.lastCall![0]).toContain('next question 1');
+  });
+
+  it('sends the question with selected Docker facts and masks the resource across turns', async () => {
+    const target = { kind: 'container', name: 'cache-private' };
+    const [{ chatId }] = await ask('Why did cache-private restart?', { start: { target, anonymize: true } });
+    expect(completion.mock.lastCall![0]).toContain('"exitCode":137');
+    expect(completion.mock.lastCall![0]).toContain('Why did MASKED_0 restart?');
+    expect(completion.mock.lastCall![0]).not.toMatch(/cache-private|PRIVATE_VALUE/);
+    await ask('Can you clarify?', { chatId });
+    expect(completion.mock.lastCall![0]).toContain('Why did MASKED_0 restart?');
+    expect(completion.mock.lastCall![0]).not.toContain('cache-private');
+  });
+});
+
+describe('analyze', () => {
   it('streams progress, then the report with sensitive values masked', async () => {
     vi.mocked(runAnalysis).mockImplementationOnce(async (options: AnalysisOptions) => {
       options.onProgress?.('Reading');
@@ -174,6 +221,7 @@ describe('analyze', () => {
   });
 
   it.each([
+    { name: 'test provider', body: '{"explain":true,"backend":"noop"}', status: 400 },
     { name: 'unknown options', body: '{"kubeconfig":"/etc/passwd"}', status: 400 },
     { name: 'an invalid target', body: '{"targetResource":"a/b/c"}', status: 400 },
     { name: 'broken JSON', body: '{', status: 400 },

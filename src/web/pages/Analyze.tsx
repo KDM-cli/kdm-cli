@@ -9,7 +9,7 @@ import { Report } from './Report';
 
 const COUNCIL = 'council';
 const PROFILE_NAMES: Record<string, string> = {
-  default: 'Basic (5 checks)', core: 'Core workloads', 'optional-crds': 'Optional cluster add-ons', integrations: 'KEDA, Kyverno, Prometheus',
+  default: 'Basic', core: 'Core workloads', 'optional-crds': 'Optional cluster add-ons', integrations: 'KEDA, Kyverno, Prometheus',
 };
 
 /** Values of the Analyze form. */
@@ -97,14 +97,14 @@ function Form({ options, query, scan, run, runOnce, cancel }: FormProps) {
   return (
     <form className="panel" onSubmit={submit}>
       <div className="fields">
-        <label>Resource<input value={form.target} onChange={event => set({ target: event.target.value })} placeholder="Everything, or deployment/checkout-api" autoCapitalize="off" spellCheck={false} /></label>
+        <label>Resource<input value={form.target} onChange={event => set({ target: event.target.value })} placeholder="All resources or kind/name" autoCapitalize="off" spellCheck={false} /></label>
         <label>Namespace<input value={form.namespace} onChange={event => set({ namespace: event.target.value })} placeholder="All namespaces" autoCapitalize="off" spellCheck={false} /></label>
         <label>Checks<select value={form.checks} disabled={Boolean(form.target.trim())} onChange={event => set({ checks: event.target.value })}>
           <option value="">Saved filters</option>
           <optgroup label="Profiles">{options.profiles.map(name => <option key={name} value={'profile:' + name}>{PROFILE_NAMES[name] ?? name}</option>)}</optgroup>
           <optgroup label="One check">{options.filters.map(name => <option key={name} value={'filter:' + name}>{name}</option>)}</optgroup>
         </select></label>
-        <label>Label selector<input value={form.selector} onChange={event => set({ selector: event.target.value })} placeholder="app=checkout" autoCapitalize="off" spellCheck={false} /></label>
+        <label>Label selector<input value={form.selector} onChange={event => set({ selector: event.target.value })} placeholder="key=value" autoCapitalize="off" spellCheck={false} /></label>
         <label>Explain with<select value={form.explain} onChange={event => set({ explain: event.target.value })}>
           {engines(options).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>

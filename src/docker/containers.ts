@@ -150,7 +150,7 @@ const fetchContainerStats = async (docker: any, containerId: string) => {
     } else {
       console.debug(msg);
     }
-    return { cpuPercent: 0, memoryUsage: 0, limit: 0 };
+    return null;
   }
 };
 
@@ -158,7 +158,7 @@ const fetchContainerStats = async (docker: any, containerId: string) => {
  * Aggregates CPU and Memory resource usage stats for all running Docker containers.
  * @returns The aggregated Docker stats, or null if the client fails to connect.
  */
-export const getDockerSystemStats = async (): Promise<DockerSystemStats | null> => {
+export const getDockerSystemStats = async (options?: { requireComplete?: boolean }): Promise<DockerSystemStats | null> => {
   const docker = getDockerClient();
   try {
     const containers = await docker.listContainers({ filters: { status: ['running'] } });
@@ -178,6 +178,10 @@ export const getDockerSystemStats = async (): Promise<DockerSystemStats | null> 
     let totalMemory = 0;
     
     for (const res of results) {
+      if (!res) {
+        if (options?.requireComplete) return null;
+        continue;
+      }
       totalCpu += res.cpuPercent;
       totalMemory += res.memoryUsage;
     }

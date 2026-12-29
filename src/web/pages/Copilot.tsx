@@ -15,7 +15,7 @@ const LINE_TONES: Record<string, string> = { '+': 'added', '-': 'removed' };
 function suggestions(query: URLSearchParams): string[] {
   if (query.get('scan')) return ['What should I fix first?', 'What evidence is missing?', '/rescan'];
   if (query.get('kind') === 'container') return ['Why did this container stop or restart?'];
-  return query.get('name') ? ['/analyze', 'Why is this Pod failing?'] : ['/health', '/analyze', '/pods', '/containers', '/investigate'];
+  return query.get('name') ? ['/analyze', 'Why is this Pod failing?'] : ['How do Pods differ from containers?', '/health', '/analyze', '/pods', '/containers', '/investigate'];
 }
 
 /** Turns the address into the scope of a new chat. */
@@ -42,12 +42,14 @@ const Entry = ({ entry: { from, text, diff } }: { entry: ChatEntry }) => (
 
 /** Text box. Enter sends and Shift+Enter starts a new line. */
 function Composer({ busy, send, stop }: { busy: boolean; send: (prompt: string) => void; stop: () => void }) {
+  const input = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (busy || !draft.trim()) return;
     send(draft.trim());
     setDraft('');
+    input.current?.focus();
   };
   const press = (event: KeyboardEvent) => {
     // Enter also confirms a word in Japanese, Chinese and Korean input. That must not send the message.
@@ -57,7 +59,7 @@ function Composer({ busy, send, stop }: { busy: boolean; send: (prompt: string) 
   };
   return (
     <form className="composer" onSubmit={submit}>
-      <label>Message<textarea rows={2} value={draft} maxLength={8192} onChange={event => setDraft(event.target.value)} onKeyDown={press} placeholder="Ask a question, or type /help" autoFocus /></label>
+      <textarea ref={input} aria-label="Message" rows={2} value={draft} maxLength={8192} onChange={event => setDraft(event.target.value)} onKeyDown={press} placeholder="Ask Copilot anything or type /help" autoFocus />
       {busy ? <button type="button" onClick={stop}>Stop</button> : <button type="submit" className="primary" disabled={!draft.trim()}>Send</button>}
     </form>
   );
@@ -68,14 +70,18 @@ interface SetupProps { options?: WebOptions; backend: string; anonymize: boolean
 /** Choices for a new chat. They are fixed once it has started. */
 const Setup = ({ options, backend, anonymize, locked, setBackend, setAnonymize }: SetupProps) => {
   const { providers = [], defaultProvider } = options ?? {};
+  const providerLabel = (name: string) => {
+    const model = providers.find(provider => provider.name === name)?.model;
+    return model ? name + ' · ' + model : name;
+  };
   return (
     <>
       <label>AI provider<select value={backend} disabled={locked} onChange={event => setBackend(event.target.value)}>
-        <option value="">Default{defaultProvider && ' (' + defaultProvider + ')'}</option>
-        {providers.map(({ name }) => <option key={name} value={name}>{name}</option>)}
+        <option value="">Default{defaultProvider && ' · ' + providerLabel(defaultProvider)}</option>
+        {providers.map(({ name }) => <option key={name} value={name}>{providerLabel(name)}</option>)}
         {!providers.some(({ name }) => name === 'ollama') && <option value="ollama">Ollama on this computer</option>}
       </select></label>
-      <label className="check"><input type="checkbox" checked={anonymize} disabled={locked} onChange={event => setAnonymize(event.target.checked)} />Hide resource names in reports from the AI</label>
+      <label className="check"><input type="checkbox" checked={anonymize} disabled={locked} onChange={event => setAnonymize(event.target.checked)} />Hide resource names in reports</label>
     </>
   );
 };
@@ -86,28 +92,28 @@ function Opening({ about, started, send }: { about: URLSearchParams; started: bo
   const subject = topic && <p>This chat is about <strong>{topic}</strong>.</p>;
   if (started) return subject;
   return (
-    <section className="starters pastel lavender">
-      <h2>What do you want to know?</h2>
+    <div className="starters">
       {subject}
       <div className="toolbar">{suggestions(about).map(text => <button key={text} type="button" onClick={() => send(text)}>{text}</button>)}</div>
-    </section>
+    </div>
   );
 }
 
 interface Props extends ReturnType<typeof useCopilot> { query: URLSearchParams }
 
 /** Chat about the cluster, a workload or a report. */
-export function Copilot({ query, chat, ask, stop, reset, note }: Props) {
-  const { data: options } = usePoll<WebOptions>('/api/options', 60);
-  const [backend, setBackend] = useState('');
-  const [anonymize, setAnonymize] = useState(true);
-  const end = useRef<HTMLDivElement>(null);
+export function Copilot({ query, chat, ask, stop, reset, note, backend, setBackend, anonymize, setAnonymize }: Props) {
+  const { data: options, error } = usePoll<WebOptions>('/api/options', 60);
+  const messages = useRef<HTMLDivElement>(null);
   const subject = query.toString();
   const about = new URLSearchParams(chat.subject);
   const started = chat.entries.length > 0;
   // An address without a subject returns to the open chat.
   useEffect(() => { if (subject && subject !== chat.subject) reset(subject); }, [subject]);
-  useEffect(() => { if (started) end.current?.scrollIntoView({ block: 'end' }); }, [chat.entries.length]);
+  useEffect(() => {
+    const view = messages.current;
+    if (view) view.scrollTop = view.scrollHeight;
+  }, [chat.entries.length, chat.working]);
   const startOver = () => {
     reset('');
     location.hash = linkTo('copilot');
@@ -123,17 +129,23 @@ export function Copilot({ query, chat, ask, stop, reset, note }: Props) {
   };
   return (
     <div className="chat">
-      <h1>Copilot</h1>
-      <div className="toolbar">
-        <Setup options={options} backend={backend} anonymize={anonymize} locked={started} setBackend={setBackend} setAnonymize={setAnonymize} />
+      <header className="page-heading">
+        <h1>Copilot</h1>
         {(started || chat.subject) && <button type="button" onClick={startOver}>New chat</button>}
+      </header>
+      <div className="toolbar">
+        <Setup options={options} backend={backend} anonymize={anonymize} locked={Boolean(chat.id || chat.working)} setBackend={setBackend} setAnonymize={setAnonymize} />
       </div>
-      {options?.providers.length === 0 && <p className="quiet">Questions need an AI provider. <a href={linkTo('settings')}>Add one in Settings</a>. Commands such as /pods work without one.</p>}
-      <Opening about={about} started={started} send={send} />
-      <ol className="entries" aria-live="polite">{chat.entries.map((entry, index) => <Entry key={index} entry={entry} />)}</ol>
-      {chat.working && <p role="status"><span className="spinner" aria-hidden="true" /> Running {chat.working}…</p>}
-      <Composer busy={Boolean(chat.working)} send={send} stop={stop} />
-      <div ref={end} />
+      {error && <p role="alert">Could not load AI providers. {error.message}</p>}
+      {options?.providers.length === 0 && backend !== 'ollama' && (
+        <p className="quiet">Select local Ollama or <a href={linkTo('settings')}>add an AI provider</a> to chat. You can run /pods and /health without AI.</p>
+      )}
+      <div className="conversation" ref={messages}>
+        <Opening about={about} started={started} send={send} />
+        <ol className="entries" aria-live="polite">{chat.entries.map((entry, index) => <Entry key={index} entry={entry} />)}</ol>
+        {chat.working && <p role="status"><span className="spinner" aria-hidden="true" /> Running {chat.working}…</p>}
+      </div>
+      <Composer key={chat.subject + (started ? 'active' : 'empty')} busy={Boolean(chat.working)} send={send} stop={stop} />
     </div>
   );
 }
