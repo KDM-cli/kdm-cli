@@ -170,6 +170,8 @@ export function chatReducer(chat: Chat, message: StreamMessage): Chat {
 
 /** Runs the Copilot chat. Kept above the pages, so changing page does not lose it. */
 export function useCopilot() {
+  const [backend, setBackend] = useState('');
+  const [anonymize, setAnonymize] = useState(true);
   const [chat, setChat] = useState<Chat>({ subject: '', entries: [] });
   const active = useRef<AbortController>(undefined);
   const stop = useCallback(() => {
@@ -203,5 +205,5 @@ export function useCopilot() {
     }
     if (active.current === abort) active.current = undefined;
   }, []);
-  return { chat, ask, stop, reset, note };
+  return { chat, ask, stop, reset, note, backend, setBackend, anonymize, setAnonymize };
 }

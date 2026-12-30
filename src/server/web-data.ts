@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { adapterSchema } from '../analysis/adapter';
 import { describeError } from '../analysis/evidence';
 import { redactSensitive } from '../analysis/output';
-import { parseTarget } from '../analysis/request';
+import { parseTarget, usesCouncil } from '../analysis/request';
 import { tokenMeter } from '../analysis/token-usage';
 import type { AnalysisOptions, AnalysisOutput } from '../analysis/types';
 import { registry } from '../analyzers';
@@ -73,7 +73,7 @@ export async function readWorkloads() {
  * @returns Usage for each runtime, or null when it is unavailable.
  */
 export async function readUsage() {
-  const [kubernetes, docker] = await Promise.all([getK8sClusterStats().catch(() => null), getDockerSystemStats()]);
+  const [kubernetes, docker] = await Promise.all([getK8sClusterStats().catch(() => null), getDockerSystemStats({ requireComplete: true }).catch(() => null)]);
   return { kubernetes: kubernetes?.source === 'N/A' ? null : kubernetes, docker };
 }
 
@@ -87,8 +87,8 @@ export function readOptions() {
     filters: registry.list().map(analyzer => analyzer.name),
     activeFilters: activeFilters ?? [],
     profiles: [...analyzerProfiles],
-    providers: (ai?.providers ?? []).map(({ name, model }) => ({ name, model })),
-    defaultProvider: ai?.defaultProvider,
+    providers: (ai?.providers ?? []).filter(({ name }) => name.toLowerCase() !== 'noop').map(({ name, model }) => ({ name, model })),
+    defaultProvider: ai?.defaultProvider?.toLowerCase() === 'noop' ? undefined : ai?.defaultProvider,
     namespace: kubernetes?.namespace,
     multiAgent: Boolean(multi_agent),
   };
@@ -129,6 +129,12 @@ const analysisSchema = adapterSchema.omit({ output: true })
  */
 export function analysisRequest(input: unknown): AnalysisOptions {
   const request = analysisSchema.parse(input);
+  if (request.explain) {
+    const config = getConfig();
+    if (!usesCouncil(request, config.multi_agent) && (request.backend ?? config.ai?.defaultProvider)?.toLowerCase() === 'noop') {
+      throw new RequestError(400, 'Choose an AI provider in Settings to explain findings.');
+    }
+  }
   try {
     parseTarget(request.targetResource);
   } catch (error) {

@@ -8,7 +8,7 @@ import { scans, type StreamTask } from './web-actions';
 import { resourceName } from './web-data';
 import { Recent, RequestError } from './web-request';
 
-type Chat = Pick<PromptContext, 'backend' | 'options' | 'retained' | 'target'> & { busy?: boolean };
+type Chat = Pick<PromptContext, 'backend' | 'options' | 'retained' | 'target' | 'history'> & { busy?: boolean };
 
 const chats = new Recent<Chat>(10, 'This chat is no longer available. Start a new one.');
 
@@ -31,8 +31,9 @@ function limitTo(target: z.infer<typeof targetSchema>): TroubleshootTarget {
 function startChat({ scanId, target, ...choice }: z.infer<typeof startSchema>): string {
   const scan = scanId === undefined ? undefined : scans.get(scanId);
   const options = { ...scan?.options, ...choice };
+  options.backend ??= scan?.output.mode === 'council' ? 'ollama' : resolveBackend(options);
   return chats.add({
-    options, backend: resolveBackend(options), target: target && limitTo(target),
+    options, backend: options.backend, history: [], target: target && limitTo(target),
     retained: { current: scan ? new DiagnosticSession(scan.output, options) : null },
   });
 }
@@ -50,6 +51,11 @@ export function copilotTask(input: unknown): StreamTask {
   }
   const id = chatId ?? startChat(start);
   const chat = chats.get(id);
+  const needsAI = !command.startsWith('/') || command === '/ask' ||
+    (command === '/analyze' && ((typeof chat.target === 'object' && chat.target.kind === 'Container') || /^container\//i.test(args[0] ?? '')));
+  if (needsAI && chat.backend.toLowerCase() === 'noop') {
+    throw new RequestError(400, 'Choose an AI provider in Settings to chat.');
+  }
   if (chat.busy) throw new RequestError(409, 'Copilot is still answering the previous question.');
   chat.busy = true;
   registerInvestigator();
@@ -59,8 +65,10 @@ export function copilotTask(input: unknown): StreamTask {
     try {
       progress(command.startsWith('/') ? command.slice(1) : chat.backend);
       const context = { ...chat, prompt, args, signal, progress };
+      // Once a scan is in scope, even a short follow-up must use its evidence and masking.
+      const action = chat.retained.current && !command.startsWith('/') ? '/ask' : command;
       // AI providers cannot always be stopped. Do not keep the chat waiting for one that the user gave up on.
-      send({ type: 'answer', ...await interruptible(signal, () => answerPrompt({ command, context })) });
+      send({ type: 'answer', ...await interruptible(signal, () => answerPrompt({ command: action, context })) });
     } finally {
       chat.busy = false;
     }

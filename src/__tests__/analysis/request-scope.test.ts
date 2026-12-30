@@ -610,6 +610,24 @@ it('cancels a pending follow-up and closes the provider without issuing new scan
   expect(api.listNamespacedPod).toHaveBeenCalledTimes(reads);
 });
 
+it('cancels a Copilot rescan mid-read and keeps the previous report', async () => {
+  const { answerPrompt } = await import('../../agent/copilot');
+  const { DiagnosticSession } = await import('../../analysis/diagnostic-session');
+  const report = await runAnalysis(options);
+  const session = new DiagnosticSession(report, options);
+  const controller = new AbortController();
+  api.listNamespacedPod.mockImplementationOnce(() => {
+    controller.abort();
+    return { items: [pod('replacement')] };
+  });
+  const context = { prompt: '/rescan', args: [], backend: 'ollama', options, retained: { current: session },
+    signal: controller.signal, progress: vi.fn() };
+  await expect(answerPrompt({ command: '/rescan', context })).rejects.toThrow(/abort/i);
+  expect(session.report).toBe(report);
+  await session.tool(true).execute({});
+  expect(session.version).toBe(2);
+});
+
 it('enforces the per-scan request limit and the total explicit rescan allowance', async () => {
   const { DiagnosticSession } = await import('../../analysis/diagnostic-session');
   const session = new DiagnosticSession(await runAnalysis(options), { ...options, maxApiRequests: 1 });

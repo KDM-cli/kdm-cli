@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { analysisRequest } from '../server/web-data';
 import { registry } from '../analyzers';
 import {
   addCustomCheck, clearSettings, purgeCache, readCache, readCacheEntry, readSettings, removeCacheEntry, removeCustomCheck, removeProvider,
@@ -28,6 +29,16 @@ beforeEach(() => { store.data = {}; store.cache.clear(); });
 afterEach(() => vi.unstubAllEnvs());
 
 describe('providers', () => {
+  it.each([[true, ''], [false, '1'], [false, 'true']] as const)(
+    'allows council explanations with a noop default (configured %s, environment %s)', (configured, env) => {
+      store.data = { ai: { defaultProvider: 'noop', providers: [] }, multi_agent: configured };
+      vi.stubEnv('KDM_MULTI_AGENT', env);
+      expect(analysisRequest({ explain: true })).toMatchObject({ explain: true });
+      expect(() => analysisRequest({ explain: true, multiAgent: false })).toThrow('Choose an AI provider');
+      expect(() => analysisRequest({ explain: true, backend: 'noop' })).toThrow('Choose an AI provider');
+    },
+  );
+
   it('saves a provider and never returns its key or header values', () => {
     const settings = saveProvider({ ...provider, key: 'secret-key', headers: { 'X-Team': 'secret-header' }, maxTokens: 50 });
     expect(settings).toMatchObject({ defaultProvider: 'openai', providers: [{ name: 'openai', hasKey: true, headers: ['X-Team'], maxTokens: 50 }] });

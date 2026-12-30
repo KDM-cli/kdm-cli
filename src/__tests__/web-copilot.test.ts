@@ -33,6 +33,7 @@ it('starts a chat about a report from this server', async () => {
   const scanId = scans.add({ output, options: { namespace: 'shop' } });
   await ask({ prompt: 'why?', start: { scanId, backend: 'groq' } });
   expect(context().retained.current?.report).toBe(output);
+  expect(vi.mocked(answerPrompt).mock.lastCall![0].command).toBe('/ask');
   expect(() => copilotTask({ prompt: 'why?', start: { scanId: crypto.randomUUID() } })).toThrow('no longer available');
 });
 
@@ -49,6 +50,7 @@ it('frees the chat at once when the user stops waiting', async () => {
 
 describe('refuses', () => {
   it.each([
+    ['a canned answer from the test provider', { prompt: 'hello', start: { backend: 'noop' } }],
     ['an unknown command', { prompt: '/rm -rf' }], ['a command of the page', { prompt: '/quit' }], ['an empty prompt', { prompt: ' ' }],
     ['another chat', { prompt: 'a', chatId: crypto.randomUUID() }], ['a path as target', { prompt: 'a', start: { target: { kind: 'container', name: '../a' } } }],
   ])('%s', (_, input) => {
