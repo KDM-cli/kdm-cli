@@ -21,6 +21,10 @@ export function parseTarget(raw?: string) {
   return { kind: parts.length ? canonicalFilter(parts[0]) : undefined, name };
 }
 
+export function usesCouncil(options: AnalysisOptions, configured?: boolean): boolean {
+  return options.multiAgent ?? (!options.backend && (configured || /^(true|1)$/i.test(process.env.KDM_MULTI_AGENT ?? '')));
+}
+
 export function resolveRequest(options: AnalysisOptions) {
   const config = getConfig();
   const target = parseTarget(options.targetResource || options.resourceName);
@@ -32,7 +36,7 @@ export function resolveRequest(options: AnalysisOptions) {
   if (options.followUp && (!options.explain || options.output === 'json')) {
     throw new Error('Interactive follow-up requires --explain and text output');
   }
-  const council = options.multiAgent ?? (!options.backend && (config.multi_agent || /^(true|1)$/i.test(process.env.KDM_MULTI_AGENT ?? '')));
+  const council = usesCouncil(options, config.multi_agent);
   const mode: DiagnosticRequest['mode'] = explain
     ? { kind: 'explain', engine: council ? 'council' : 'provider', backend: options.backend, model: options.model, followUp: Boolean(options.followUp) }
     : { kind: 'scan', followUp: false };

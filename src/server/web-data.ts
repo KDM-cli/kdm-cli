@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { adapterSchema } from '../analysis/adapter';
 import { describeError } from '../analysis/evidence';
 import { redactSensitive } from '../analysis/output';
-import { parseTarget } from '../analysis/request';
+import { parseTarget, usesCouncil } from '../analysis/request';
 import { tokenMeter } from '../analysis/token-usage';
 import type { AnalysisOptions, AnalysisOutput } from '../analysis/types';
 import { registry } from '../analyzers';
@@ -129,8 +129,11 @@ const analysisSchema = adapterSchema.omit({ output: true })
  */
 export function analysisRequest(input: unknown): AnalysisOptions {
   const request = analysisSchema.parse(input);
-  if (request.explain && !request.multiAgent && (request.backend ?? getConfig().ai?.defaultProvider)?.toLowerCase() === 'noop') {
-    throw new RequestError(400, 'Choose an AI provider in Settings to explain findings.');
+  if (request.explain) {
+    const config = getConfig();
+    if (!usesCouncil(request, config.multi_agent) && (request.backend ?? config.ai?.defaultProvider)?.toLowerCase() === 'noop') {
+      throw new RequestError(400, 'Choose an AI provider in Settings to explain findings.');
+    }
   }
   try {
     parseTarget(request.targetResource);

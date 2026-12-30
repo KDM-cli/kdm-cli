@@ -149,6 +149,23 @@ describe('Copilot conversations', () => {
     method: 'POST', body: JSON.stringify({ prompt, ...options }), headers: { 'Content-Type': 'application/json' },
   }));
 
+  it('masks previous container identities when switching targets or following up without one', async () => {
+    completion.mockResolvedValueOnce('MASKED_0 exited.');
+    const first = await ask('/analyze Container/cache-private', { start: { anonymize: true } });
+    const { chatId } = first[0];
+    expect(first.at(-1).text).toBe('cache-private exited.');
+    await ask('What about cache-private?', { chatId });
+    expect(completion.mock.lastCall![0]).toContain('MASKED_0 exited.');
+    expect(completion.mock.lastCall![0]).not.toMatch(/cache-private|identities/);
+    await ask('/analyze Container/db-private', { chatId });
+    expect(completion.mock.lastCall![0]).toContain('What about MASKED_1?');
+    expect(completion.mock.lastCall![0]).not.toMatch(/cache-private|db-private|identities/);
+    // The initial analysis expires before the question that refers to it.
+    for (let i = 0; i < 5; i++) await ask('Continue', { chatId });
+    expect(completion.mock.lastCall![0]).toContain('What about MASKED_0?');
+    expect(completion.mock.lastCall![0]).not.toContain('cache-private');
+  });
+
   it('remembers successful turns within a chat, excluding local command results and failures', async () => {
     const [first] = await ask('Explain a deployment');
     const { chatId } = first;
